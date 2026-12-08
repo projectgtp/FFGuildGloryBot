@@ -24,6 +24,10 @@ tokens or passwords; option 5 shows only uid, name and region.
 import asyncio
 import json
 import os
+
+# Old-style _pb2 modules (MajorLogin etc.) need the pure-Python
+# protobuf implementation; set it before anything imports them.
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 import subprocess
 import sys
 from pathlib import Path
@@ -60,15 +64,26 @@ def _out(text, style=None):
         print(text)
 
 
-def _ask(prompt, default=""):
+def _ask(prompt, default="", hint="", choices=None):
+    """A pretty question: bold '?' + bold question + dim hint.
+
+    Yes/no questions pass choices=["y", "n"] so Rich validates them.
+    Falls back to plain input() when Rich is missing.
+    """
     if _RICH:
+        q = f"[bold green]?[/bold green] [bold white]{prompt}[/bold white]"
+        if hint:
+            q += f" [dim]({hint})[/dim]"
         try:
-            return Prompt.ask(f"[cyan]{prompt}[/cyan]", default=default)
+            if choices:
+                return Prompt.ask(q, choices=choices, default=default)
+            return Prompt.ask(q, default=default)
         except (EOFError, KeyboardInterrupt):
             print()
             raise SystemExit(0)
+    full = prompt + (f" ({hint})" if hint else "")
     try:
-        v = input(f"{prompt} [{default}]: ").strip()
+        v = input(f"{full} [{default}]: ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
         raise SystemExit(0)
@@ -121,19 +136,22 @@ def _run(cmd, extra_env=None):
 
 def _run_squad():
     _rule("Guild Glory", style="green")
-    fresh = _ask("Fresh bots? (y = create 4 new, n = use saved accounts)",
-                 "y").lower().startswith("y")
-    like = _ask("Like the profile? (y = like, n = already liked, skip)",
-                "y").lower().startswith("y")
-    guild = _ask("Guild ID", DEFAULT_GUILD)
-    hours = _ask("Hours to run", "2")
+    fresh = _ask("Fresh bots?", default="y",
+                 hint="y = create 4 new, n = use saved accounts",
+                 choices=["y", "n"]).lower().startswith("y")
+    like = _ask("Like the profile?", default="y",
+                hint="y = like, n = already liked, skip",
+                choices=["y", "n"]).lower().startswith("y")
+    guild = _ask("Guild ID", default=DEFAULT_GUILD)
+    hours = _ask("Hours to run", default="2")
     cmd = ["termux_runner.py", "--region", "BD", "--guild", guild,
            "--name", "ANIMEHUN", "--hours", hours]
     if fresh:
         cmd.append("--fresh")
     if not like:
         cmd.append("--no-like")
-    _out(f"\nStarting (live log below): {' '.join(cmd)}\n", style="green")
+    _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
+         style="bold green")
     _run(cmd)
 
 
@@ -149,35 +167,28 @@ def _like_submenu():
         if choice == "0":
             return
         if choice == "1":
-            uid = _ask("Profile UID to like", DEFAULT_UID)
-            count = _ask("How many accounts (0 = all in pool)", "0")
-            pool = _ask("Pool file", POOL)
+            uid = _ask("Profile UID to like", default=DEFAULT_UID)
+            count = _ask("How many accounts", default="0",
+                         hint="0 = all in pool")
+            pool = _ask("Pool file", default=POOL)
             cmd = ["like_system.py", "like", "--uid", uid, "--pool", pool]
             if count != "0":
                 cmd += ["--count", count]
-            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
         elif choice == "2":
-            count = _ask("How many accounts (10-9999)", "10")
-            pool = _ask("Pool file", POOL)
+            count = _ask("How many accounts", default="10",
+                         hint="10-9999")
+            pool = _ask("Pool file", default=POOL)
             cmd = ["like_system.py", "create", "--count", count,
                    "--pool", pool]
-            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
 
 
 def _check_likes():
     _rule("Check my likes", style="cyan")
-    uid = _ask("Profile UID", DEFAULT_UID)
-    pool_path = ROOT / POOL
-    if not pool_path.exists():
-        _out(f"No pool yet ({POOL}). Run option 2 first to make accounts.",
-             style="yellow")
-        return
-    pool = json.loads(pool_path.read_text())
-    if not pool:
-        _out(f"Pool is empty ({POOL}). Run option 2 first.", style="yellow")
-        return
+    uid = _ask("Profile UID", default=DEFAULT_UID)
     import aiohttp
     _Orig = aiohttp.ClientSession
 
@@ -189,10 +200,50 @@ def _check_likes():
     aiohttp.ClientSession = _P
     import gojo_like
 
+    async def _get_jwt():
+        # 1. A saved pool account's token, if the pool exists.
+        pool_path = ROOT / POOL
+        if pool_path.exists():
+            pool = json.loads(pool_path.read_text())
+            if pool:
+                return pool[0]["token"], pool[0].get("server_url")
+        # 2. Log in with a squad bot from account_bd.json.
+        try:
+            import gojo_storage
+            accs = gojo_storage.load_json_file("account_bd.json", default=[])
+            if isinstance(accs, dict):
+                accs = accs.get("accounts") or []
+        except Exception:
+            accs = []
+        if accs:
+            import br_engine
+            import nggl_core
+            acc = accs[0]
+            try:
+                open_id, access_token, platform = \
+                    await br_engine.GeNeRaTeAccEss(
+                        acc["uid"], acc.get("password") or acc.get("pass"))
+                full = await nggl_core._complete_major_and_getlogin(
+                    access_token, open_id, int(platform or 4),
+                    "1.132.21", "hi", "OB55",
+                    "https://loginbp.ppmainecoonghj.com", "BD")
+                if full and full[2]:
+                    return full[2], full[3] if len(full) > 3 else None
+            except Exception:
+                pass
+        # 3. No saved account at all: make one throwaway guest.
+        import like_system
+        acc = await like_system.make_one_account("BD")
+        if acc:
+            return acc["token"], acc.get("server_url")
+        return None, None
+
     async def _read():
-        return await gojo_like.get_like_count(
-            pool[0]["token"], uid, "BD",
-            base_url=pool[0].get("server_url"))
+        jwt, base_url = await _get_jwt()
+        if not jwt:
+            return None
+        return await gojo_like.get_like_count(jwt, uid, "BD",
+                                              base_url=base_url)
 
     try:
         got = asyncio.run(_read())
@@ -220,15 +271,15 @@ def _tokens_submenu():
         if choice == "0":
             return
         if choice == "1":
-            count = _ask("How many tokens", "44")
-            out = _ask("Save to", TOKENS)
+            count = _ask("How many tokens", default="44")
+            out = _ask("Save to", default=TOKENS)
             cmd = ["make_like_tokens.py", count, out]
-            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
         elif choice == "2":
-            pool = _ask("Pool file", POOL)
+            pool = _ask("Pool file", default=POOL)
             cmd = ["like_system.py", "refresh", "--pool", pool]
-            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
 
 
