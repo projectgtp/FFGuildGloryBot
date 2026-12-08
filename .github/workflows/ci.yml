@@ -1,3 +1,8 @@
+# CI runs on ubuntu-latest only (audit M13 blind spot): it cannot catch
+# Termux/Android-specific failures — pydantic/cryptography wheels that
+# fail to build on Termux, psutil absence, or fcntl behaviour. A green
+# run here proves the code imports and the tests pass on Linux, nothing
+# about a phone run. Verify Termux behaviour on a device separately.
 name: CI
 on:
   push:
@@ -12,7 +17,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+        run: pip install -r requirements.txt "pytest>=8,<9"
       - name: Run tests (static parse + import + DB checks, no network/bot)
         run: python -m pytest tests/ -q
