@@ -44,8 +44,13 @@ for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"
         os.environ.setdefault(k, v)
 
 import aiohttp
+import warnings
 
 _Orig = aiohttp.ClientSession
+# Subclassing ClientSession is discouraged by aiohttp (it works, but
+# prints a DeprecationWarning) — silence that one warning.
+warnings.filterwarnings(
+    "ignore", message=".*ClientSession is discouraged.*")
 
 
 class _P(_Orig):
