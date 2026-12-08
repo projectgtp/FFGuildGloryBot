@@ -120,18 +120,27 @@ def _ask(prompt, default=""):
 
 
 def _local_user():
-    """Web login ki zaroorat nahi — local TERMUX user use karo."""
+    """Web login ki zaroorat nahi — local TERMUX user use karo.
+
+    The owner runs this on his own phone, so the TERMUX user never
+    pays points: it is topped up to 999999 tokens on every start
+    (effectively unlimited). The web panel's token economy for other
+    users is untouched — this only affects the local runner's user.
+    """
     conn = db.get_db()
     try:
+        conn.execute(
+            "UPDATE users SET tokens = 999999 WHERE username = ?",
+            ("TERMUX",))
+        conn.commit()
         row = conn.execute("SELECT id FROM users WHERE username = ?", ("TERMUX",)).fetchone()
     finally:
         conn.close()
     if row:
         return db.get_user_by_id(row["id"])
-    # Audit M7: the local user starts with 1 token, mirroring the web
-    # signup grant (web_server.register initial_tokens=1). Each squad
-    # launch below deducts 1 via create_squad_task_and_deduct.
-    user = db.create_user("TERMUX", os.urandom(24).hex(), role="client", initial_tokens=1)
+    # First run: the local user starts with effectively unlimited
+    # tokens (not 1 like a web signup — the owner pays no points).
+    user = db.create_user("TERMUX", os.urandom(24).hex(), role="client", initial_tokens=999999)
     if not user:
         conn = db.get_db()
         try:
