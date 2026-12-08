@@ -6,7 +6,8 @@ on disk in this folder, so there is no temp-dir extraction and no
 60-second sync-back here - account files live next to this launcher.
 
 Usage:
-    python main.py                # Termux direct (default)
+    python main.py                # Menu (default, no args)
+    python main.py --menu
     python main.py --termux
     python main.py --web
     python main.py --cli
@@ -40,6 +41,7 @@ from gojo_env import load_dotenv
 load_dotenv()
 
 TARGETS = {
+    "menu": "gojo_menu.py",
     "termux": "termux_runner.py",
     "web": "web_server.py",
     "cli": "app.py",
@@ -49,6 +51,7 @@ TARGETS = {
 }
 
 ALIASES = {
+    "--menu": "menu", "menu": "menu",
     "--termux": "termux", "termux": "termux",
     "--direct": "termux", "direct": "termux",
     "--web": "web", "web": "web",
@@ -68,7 +71,7 @@ def main() -> None:
     if any(a in ("--check", "check") for a in args):
         from gojo_check import run_check
         raise SystemExit(run_check())
-    mode = "termux"
+    mode = "menu"
     rest = []
     for a in args:
         if a in ALIASES:
