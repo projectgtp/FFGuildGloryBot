@@ -302,6 +302,7 @@ def main():
     parser.add_argument("--name", default="", help="Guild display name (optional)")
     parser.add_argument("--hours", type=float, default=24.0, help="Auto-stop after N hours (default: 24)")
     parser.add_argument("--fresh", action="store_true", help="Ignore saved accounts and create 4 brand-new bots (default is to reuse the 4 saved bots for the same region/guild)")
+    parser.add_argument("--no-like", action="store_true", help="Skip the profile-like step (bots already liked the profile)")
     args = parser.parse_args()
 
     if args.hours <= 0:
@@ -309,6 +310,7 @@ def main():
 
     db.init_db()
     squad_runner.SQUAD_AUTO_STOP_SECONDS = int(args.hours * 3600)
+    squad_runner.SKIP_LIKE = bool(args.no_like)
 
     logger.info("GOJO SQUAD OS - TERMUX DIRECT (NO WEBPAGE) | Real 4-bot squad | Homer skill | 24H auto-stop")
 
