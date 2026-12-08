@@ -1,0 +1,96 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Reconstructed 2026-12-08 from the SINGLE use site:
+// ariyan_parallel_app.py fetch_clan_info_live() (~L2612-2677).
+// No captured clan packet, no hand-written clan parser, and no
+// clan response bytes exist anywhere in the project (searched
+// 2026-12-08: message_ids.py, br_engine.py, nggl_core.py,
+// homer_player/*, tests/, quarantine copies, MANIFEST.json —
+// nothing). The FIELD NAMES below are proven by the use site; the
+// FIELD NUMBERS are NOT proven by anything and are assigned
+// sequentially in first-use order inside that function. A live
+// GetClanMainPageInfo / GetClanMembers round-trip is the ONLY way to
+// confirm (or correct) the numbers — until then, the request this
+// schema serializes may be rejected by the server, and a response
+// parsed with it may mis-assign fields. Do not present this schema
+// as verified.
+//
+// package infoClan: keeps the symbols out of the default pool so a
+// future module defining e.g. GuildReq cannot collide (cf. audit M18).
+//
+// ------------------------------------------------------------------
+// EVIDENCE — field names, all from fetch_clan_info_live().
+// ------------------------------------------------------------------
+// GuildReq (request, POSTed to /GetClanMainPageInfo and re-used as
+// the body for /GetClanMembers):
+//   req_msg.guildId = int(cid)   -> guildId (int64: clan ids are
+//                                    large; cid arrives as a digit string)
+//   req_msg.garena = 1           -> garena (int32; constant 1)
+// GuildInfoResponse (response of BOTH endpoints — GetClanMembers is
+// parsed into the same message and iterated as m_pb.members):
+//   resp_pb.guildInfo            -> guildInfo (message GuildInfo)
+//   resp_pb.nextRewardAt         -> nextRewardAt (int64: used as a
+//                                    timestamp via int(... or 0))
+//   m_pb.members                 -> members (repeated GuildMember)
+// GuildInfo (gi = resp_pb.guildInfo; every field below is read with
+// a fallback, so each name is proven by direct attribute access):
+//   gi.clanId, gi.clanName, gi.captainUid, gi.clanLevel, gi.capacity,
+//   gi.memberNum, gi.slogan, gi.description (fallback for slogan),
+//   gi.region, gi.honorPoints, gi.totalActivity, gi.weeklyActivity
+// GuildMember (m in m_pb.members):
+//   m.basicInfo.uid              -> basicInfo (message) + uid (int64)
+//   m.weeklyActivity             -> weeklyActivity (int64; first choice)
+//   m.contribution               -> contribution (int64; fallback when
+//                                    weeklyActivity is 0/missing)
+// ------------------------------------------------------------------
+// FIELD NUMBERS — UNVERIFIED, sequential in first-use order.
+//   GuildReq: guildId=1 (matches the RequestJoinClan convention in
+//     this codebase — reqClan field 1 = clan id, br_engine.py:1960
+//     and ariyan_parallel_app.py _create_clan_payload — same
+//     "clan/guild id first" habit, but still a guess), garena=2.
+//   GuildInfoResponse: guildInfo=1, nextRewardAt=2, members=3.
+//   GuildInfo: clanId=1, clanName=2, captainUid=3, clanLevel=4,
+//     capacity=5, memberNum=6, slogan=7, description=8, region=9,
+//     honorPoints=10, totalActivity=11, weeklyActivity=12.
+//   GuildMember: basicInfo=1, weeklyActivity=2, contribution=3.
+//   MemberBasicInfo: uid=1.
+// Types: int64 for ids / glory / timestamps (values can exceed
+// 32 bits), int32 for level / capacity / member counts and garena.
+package infoClan;
+
+message GuildReq {
+  int64 guildId = 1; // UNVERIFIED number; name proven by use site.
+  int32 garena = 2;  // UNVERIFIED number; name proven by use site.
+}
+
+message GuildInfoResponse {
+  GuildInfo guildInfo = 1;      // UNVERIFIED number; name proven.
+  int64 nextRewardAt = 2;       // UNVERIFIED number; name proven.
+  repeated GuildMember members = 3; // UNVERIFIED number; name proven.
+}
+
+message GuildInfo {
+  int64 clanId = 1;        // UNVERIFIED number; name proven.
+  string clanName = 2;     // UNVERIFIED number; name proven.
+  int64 captainUid = 3;    // UNVERIFIED number; name proven.
+  int32 clanLevel = 4;     // UNVERIFIED number; name proven.
+  int32 capacity = 5;      // UNVERIFIED number; name proven.
+  int32 memberNum = 6;     // UNVERIFIED number; name proven.
+  string slogan = 7;       // UNVERIFIED number; name proven.
+  string description = 8;  // UNVERIFIED number; name proven.
+  string region = 9;       // UNVERIFIED number; name proven.
+  int64 honorPoints = 10;  // UNVERIFIED number; name proven.
+  int64 totalActivity = 11;  // UNVERIFIED number; name proven.
+  int64 weeklyActivity = 12; // UNVERIFIED number; name proven.
+}
+
+message GuildMember {
+  MemberBasicInfo basicInfo = 1; // UNVERIFIED number; name proven.
+  int64 weeklyActivity = 2;      // UNVERIFIED number; name proven.
+  int64 contribution = 3;        // UNVERIFIED number; name proven.
+}
+
+message MemberBasicInfo {
+  int64 uid = 1; // UNVERIFIED number; name proven (m.basicInfo.uid).
+}
