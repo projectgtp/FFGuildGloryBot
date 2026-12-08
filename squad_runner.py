@@ -271,6 +271,33 @@ async def execute_squad_pipeline(task_id: int):
             await asyncio.sleep(1.0)
 
             # ══════════════════════════════════════════════════════════
+            # STEP 1.5: Like the owner's profile (gojo_like)
+            # Flow: account creation, like, guild glory. Each bot likes
+            # GOJO_LIKE_UID (default 5722654114, BD) with its own login.
+            # Non-fatal: a failed like never stops the run.
+            # ══════════════════════════════════════════════════════════
+            try:
+                import gojo_like
+                db.update_squad_task(
+                    task_id,
+                    status="generating",
+                    log_message=f"Liking profile {gojo_like.TARGET_UID} ({gojo_like.TARGET_REGION}) with {len(accounts)} bots..."
+                )
+                like_results = await gojo_like.like_squad(accounts)
+                liked = sum(1 for r in like_results if r.get("ok"))
+                db.update_squad_task(
+                    task_id,
+                    log_message=f"[Like] {liked}/{len(like_results)} bots liked profile {gojo_like.TARGET_UID}: " +
+                    ", ".join(f"{r.get('name')}={'OK' if r.get('ok') else 'FAIL:' + str(r.get('detail'))[:60]}" for r in like_results)
+                )
+            except Exception as e:
+                db.update_squad_task(
+                    task_id,
+                    log_message=f"[Like] step failed (non-fatal): {type(e).__name__}: {e}"
+                )
+            await asyncio.sleep(1.0)
+
+            # ══════════════════════════════════════════════════════════
             # STEP 2: Real Guild Joining (Danger / nggl / br_engine)
             # ══════════════════════════════════════════════════════════
             db.update_squad_task(
