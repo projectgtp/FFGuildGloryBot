@@ -20,6 +20,10 @@ import ffcore
 from protodecoder import ProtoBytes, ProtobufDecoder, ProtoMessage, ProtoString
 from protoencoder import ProtobufEncoder, fields_to_protobuf
 
+# Depends on the project root (like gojo_secrets): this folder is no
+# longer fully standalone — see README "homer_player".
+import gojo_endpoints as _endpoints
+
 create_protobuf_packet = ffcore.create_protobuf_packet
 decrypt_api = ffcore.decrypt_api
 decrypt_packet = ffcore.decrypt_packet
@@ -40,7 +44,7 @@ def live_server_url():
         import autoupdate
         return autoupdate.server_url()
     except Exception:
-        return "https://loginbp.ppmainecoonghj.com"
+        return _endpoints.LOGINBP_BASE
 
 
 def random_uuid():
@@ -316,6 +320,9 @@ def find_handshake_offset(content: bytes) -> int:
     """
     if not content:
         return 0
+    # my_message_pb2 is reconstructed (see proto/my_message.proto) and
+    # now ships in the project root; when it is missing the generic
+    # ProtobufDecoder fallback below is used instead.
     try:
         import my_message_pb2
         for off in range(0, min(len(content), 128)):

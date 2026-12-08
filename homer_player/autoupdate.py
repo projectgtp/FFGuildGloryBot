@@ -6,11 +6,13 @@ from typing import Any, Dict, Optional
 import requests
 import urllib3
 
+import gojo_endpoints as _endpoints
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 def version_endpoint() -> str:
-    return "https://version.ggwhitehawk.com/live/ver.php"
+    return _endpoints.VERSION_URL
 
 
 def play_details_url() -> str:
@@ -49,7 +51,7 @@ def browser_headers() -> Dict[str, str]:
 
 
 def fallback_server_url() -> str:
-    return "https://loginbp.ppmainecoonghj.com"
+    return _endpoints.LOGINBP_BASE
 
 
 def fallback_release_version() -> str:

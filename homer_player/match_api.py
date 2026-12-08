@@ -29,9 +29,11 @@ import urllib3
 import config
 from tools import encrypt_api
 
+import gojo_endpoints as _endpoints
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-BASE_URL = "https://clientbp.ppmainecoonghj.com"
+BASE_URL = _endpoints.CLIENTBP_BASE
 
 
 def set_base_url(url):

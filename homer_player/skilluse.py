@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from gojo_secrets import SECRET, KEY, IV, AUTH_AES_KEY, AUTH_AES_IV, _AES_AK, _AES_IV
+import gojo_endpoints as _endpoints
 # -*- coding: utf-8 -*-
 """
 Squad CS Bot — FINAL v3
@@ -34,7 +35,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ═══════════════════════════════════════════════════════════════════
 BOT_NAME = "EREN"
-DANGER_JOIN_URL = "https://danger-guild-management-web.vercel.app/join"
+DANGER_JOIN_URL = _endpoints.DANGER_JOIN_URL
 
 DEBUG_ENABLED     = True
 DEBUG_CONSOLE     = True
@@ -221,16 +222,16 @@ REGION_GROUP = {
     "VN":"OTHERS","BD":"OTHERS","PK":"OTHERS","TW":"OTHERS","RU":"OTHERS","SG":"OTHERS",
 }
 REGION_URLS = {
-    "IND":    {"server":"https://loginbp.ggpolarbear.com/","client":"https://client.ind.freefiremobile.com/"},
-    "AMERICA":{"server":"https://loginbp.ggpolarbear.com/","client":"https://client.us.freefiremobile.com/"},
-    "OTHERS": {"server":"https://loginbp.ggpolarbear.com/","client":"https://clientbp.ggpolarbear.com/"},
+    "IND":    {"server": _endpoints.LOGINBP_POLARBEAR_BASE + "/", "client": _endpoints.CLIENT_IND_BASE + "/"},
+    "AMERICA":{"server": _endpoints.LOGINBP_POLARBEAR_BASE + "/", "client": _endpoints.CLIENT_US_BASE + "/"},
+    "OTHERS": {"server": _endpoints.LOGINBP_POLARBEAR_BASE + "/", "client": _endpoints.CLIENTBP_POLARBEAR_BASE + "/"},
 }
 REGION = "IND"; LANG_CODE = "hi"
 SERVER_URL = REGION_URLS["IND"]["server"]
 CLIENT_URL = REGION_URLS["IND"]["client"]
 
 APP_ID=100067
-VER_URL_BASE  = "https://version.ggwhitehawk.com/live/ver.php"
+VER_URL_BASE  = _endpoints.VERSION_URL
 PLAYSTORE_URL = "https://play.google.com/store/apps/details?id=com.dts.freefireth&hl=en&gl=US"
 USER_AGENT_WEB = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -540,7 +541,7 @@ async def _version_config_async():
     try:
         app_version = await _get_playstore_version()
         if not app_version: return None
-        url = (f"https://version.ggwhitehawk.com/live/ver.php?version={app_version}"
+        url = (f"{_endpoints.VERSION_URL}?version={app_version}"
                "&lang=hi&device=android&channel=android&appstore=googleplay"
                "&region=ID&whitelist_version=1.3.0&whitelist_sp_version=1.0.0")
         r = await _login_client.get(url); r.raise_for_status()
@@ -551,9 +552,9 @@ async def _version_config_async():
     except Exception: return None
 
 async def _get_access_token_async(uid, password):
-    url = "https://100067.connect.garena.com/oauth/guest/token/grant"
+    url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
     hdrs = {
-        "Host": "100067.connect.garena.com",
+        "Host": _endpoints.GARENA_OAUTH_HOST,
         "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B Build/SP1A.210812.016)",
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept-Encoding": "gzip, deflate, br",

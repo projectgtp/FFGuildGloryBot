@@ -1,4 +1,5 @@
 from gojo_secrets import AUTH_AES_KEY, AUTH_AES_IV
+import gojo_endpoints as _endpoints
 import socket
 import struct
 import random
@@ -6,6 +7,7 @@ import threading
 import time
 import zlib
 
+# udp_message_ids is optional: when missing, cmd_name falls back to CMD_<n>.
 try:
     from udp_message_ids import cmd_name
 except ImportError:
@@ -624,8 +626,7 @@ def _live_country():
 CLIENT_VERSION = _live_client_version()
 CLIENT_VERSION_CODE = _live_client_version_code()
 # Live capture ClientUrl (fallback when MajorLogin has not spoken yet).
-CLIENT_URL = ("csoversea.stronghold.freefiremobile.com;0.0.0.0;"
-              "34.126.76.45;34.87.177.14;34.87.170.230;35.185.183.57")
+CLIENT_URL = _endpoints.UDP_CLIENT_URLS
 
 
 def build_join_info_head(account_id, game_mode=15, match_mode=1, map_id=1,
