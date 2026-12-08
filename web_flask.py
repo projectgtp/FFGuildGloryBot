@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Flask Web Server for GOJO Squad OS - same routes as web_server.py.
+
+Used when FastAPI/pydantic are NOT installed (e.g. Termux, where
+pydantic-core needs Rust and cannot be built). Same URLs, methods,
+and JSON shapes as the FastAPI version; the business logic is the
+same db.* / squad_runner.* calls, not a reimplementation.
+
+Run:  python3 web_flask.py        (or: python3 main.py --web,
+       which picks this file when FastAPI is missing)
+"""
+
+import asyncio
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, request, send_from_directory
+
+try:
+    import psutil
+except ImportError:
+    # psutil cannot be pip-installed on Termux/Android - telemetry is optional
+    psutil = None  # type: ignore
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+
+try:
+    import crypto_compat
+    crypto_compat.ensure_crypto()
+except Exception:
+    pass
+
+import db
+import squad_runner
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
+
+# Live glory reader is optional (same as in termux_runner.py).
+try:
+    import glory_live
+except Exception:
+    glory_live = None  # type: ignore
+
+app = Flask(__name__)
+
+ALLOWED_ORIGINS = os.environ.get(
+    "ALLOWED_ORIGINS", "http://localhost:8000,http://localhost:25022").split(",")
+
+STATIC_DIR = ROOT / "static"
+
+
+# --- CORS (same policy as the FastAPI version) ---
+@app.after_request
+def _cors(resp):
+    origin = request.headers.get("Origin", "")
+    if origin in ALLOWED_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+    else:
+        resp.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGINS[0]
+    resp.headers["Access-Control-Allow-Methods"] = "*"
+    resp.headers["Access-Control-Allow-Headers"] = "*"
+    return resp
+
+
+@app.before_request
+def _cors_preflight():
+    if request.method == "OPTIONS":
+        return Response(status=200)
+
+
+# --- Errors (FastAPI returns {"detail": ...}) ---
+class ApiError(Exception):
+    def __init__(self, status, detail):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+@app.errorhandler(ApiError)
+def _api_error(err):
+    return jsonify({"detail": err.detail}), err.status
+
+
+@app.errorhandler(404)
+def _not_found(err):
+    return jsonify({"detail": "Not Found"}), 404
+
+
+@app.errorhandler(405)
+def _method_not_allowed(err):
+    return jsonify({"detail": "Method Not Allowed"}), 405
+
+
+@app.errorhandler(Exception)
+def _server_error(err):
+    logger.exception("Unhandled error in web_flask.py: %s", err)
+    return jsonify({"detail": "Internal server error"}), 500
+
+
+# --- Background asyncio loop (for squad_runner coroutines) ---
+# Flask handlers are sync; squad_runner is async. One dedicated loop
+# thread runs the coroutines (pipeline, delete, resume, glory refresh).
+_LOOP = None
+_LOOP_THREAD = None
+
+
+def _ensure_loop():
+    global _LOOP, _LOOP_THREAD
+    if _LOOP is not None:
+        return _LOOP
+    _LOOP = asyncio.new_event_loop()
+
+    def _run():
+        asyncio.set_event_loop(_LOOP)
+        _LOOP.run_forever()
+
+    _LOOP_THREAD = threading.Thread(target=_run, daemon=True)
+    _LOOP_THREAD.start()
+    return _LOOP
+
+
+def schedule(coro):
+    """Run a coroutine on the background loop; returns a Future."""
+    return asyncio.run_coroutine_threadsafe(coro, _ensure_loop())
+
+
+# --- Rate limiting (same policy as web_server.py) ---
+# Login/register: persistent 5-fails/15-min SQLite lock (db.py).
+# Other actions: in-memory per-IP window limiter, process-local only.
+_ACTION_RATE_LIMITS = {}  # (client_ip, action_key) -> [epoch timestamps]
+
+
+def _check_action_rate_limit(client_ip, action_key, max_calls, window_seconds):
+    now = time.time()
+    key = (str(client_ip), action_key)
+    hits = [t for t in _ACTION_RATE_LIMITS.get(key, []) if now - t < window_seconds]
+    if len(hits) >= max_calls:
+        raise ApiError(429, f"Too many {action_key} requests - try again later.")
+    hits.append(now)
+    _ACTION_RATE_LIMITS[key] = hits
+
+
+def _client_ip():
+    return request.remote_addr or "unknown"
+
+
+def check_login_rate_limit(client_ip):
+    locked, remaining = db.check_login_rate_limit_db(client_ip)
+    if locked:
+        raise ApiError(
+            429,
+            f"Security Alert: Too many failed login attempts! "
+            f"IP locked for {remaining} seconds.")
+
+
+def record_failed_login(client_ip):
+    if db.record_failed_login_db(client_ip):
+        logger.warning("IP locked for 15 minutes due to 5 failed attempts")
+
+
+def clear_failed_login(client_ip):
+    db.clear_failed_login_db(client_ip)
+
+
+# --- Input validation (same rules as web_server.py) ---
+SUPPORTED_REGIONS = {"IND", "BD", "ME", "ID", "SG", "TH", "MY", "VN", "PH"}
+_GUILD_NAME_RE = re.compile(r"^[\w .\-']{1,64}$")
+
+
+def _validate_guild_name(guild_name):
+    name = (guild_name or "").strip()
+    if len(name) > 64:
+        raise ApiError(400, "Guild name must be at most 64 characters")
+    if name and not _GUILD_NAME_RE.match(name):
+        raise ApiError(
+            400, "Guild name may only contain letters, digits, spaces, and . - _ '")
+    return name
+
+
+def _validate_launch_request(body):
+    region = (body.get("region") or "").strip().upper()
+    if region not in SUPPORTED_REGIONS:
+        raise ApiError(
+            400,
+            f"Unsupported region '{body.get('region')}' - supported regions: "
+            f"{', '.join(sorted(SUPPORTED_REGIONS))}")
+    guild_id = (body.get("guild_id") or "").strip()
+    if not guild_id.isdigit() or len(guild_id) > 20:
+        raise ApiError(400, "Guild ID must be 1-20 digits")
+    guild_name = _validate_guild_name(body.get("guild_name") or "")
+    mode = (body.get("mode") or "BR").strip().upper()
+    if mode not in ("BR", "CS"):
+        raise ApiError(400, "Mode must be BR or CS")
+    return region, guild_id, guild_name, mode
+
+
+# --- Auth (same as web_server.py get_current_user / require_admin) ---
+def get_current_user():
+    authorization = request.headers.get("Authorization")
+    if not authorization:
+        raise ApiError(401, "Missing Authorization Header")
+    token = authorization.replace("Bearer ", "").strip()
+    if not token or len(token) < 16:
+        raise ApiError(401, "Invalid session token")
+    user = db.get_user_by_session_token(token)
+    if user:
+        return user
+    raise ApiError(401, "Invalid or expired session token. Please re-authenticate.")
+
+
+def require_admin():
+    user = get_current_user()
+    if user.get("role") != "admin":
+        logger.warning("Unauthorized Admin attempt blocked for a user from an IP")
+        raise ApiError(403, "Forbidden: Master Admin privileges required")
+    _check_action_rate_limit(_client_ip(), "admin", 120, 60)
+    return user
+
+
+def _body():
+    return request.get_json(silent=True) or {}
+
+
+def _task_telemetry(tid):
+    live_info = squad_runner.TELEMETRY["running_tasks"].get(tid, {})
+    return {
+        "round": live_info.get("round", 1),
+        # Audit M8: ping/packets/homer-skill/movement are NOT measured
+        # anywhere in the code. Report them as unknown, not constants.
+        "ping_ms": live_info.get("ping_ms"),
+        "packets": live_info.get("packets"),
+        "homer_skill": live_info.get("homer_skill") or "unknown",
+        "movement": live_info.get("movement") or "unknown",
+        "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
+        "auto_stop_at": live_info.get("deadline_at"),
+        "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0,
+    }
+
+
+# --- Static / frontend ---
+@app.get("/sw.js")
+def service_worker():
+    return Response("", mimetype="application/javascript")
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status=204)
+
+
+@app.get("/static/<path:filename>")
+def static_files(filename):
+    return send_from_directory(str(STATIC_DIR), filename)
+
+
+@app.get("/")
+def index_page():
+    index_path = STATIC_DIR / "index.html"
+    if index_path.exists():
+        return send_from_directory(str(STATIC_DIR), "index.html")
+    return "<h1>GOJO SQUAD OS - Static index.html not found</h1>", 200, \
+        {"Content-Type": "text/html"}
+
+
+# --- 1. AUTH ROUTES ---
+@app.post("/api/auth/register")
+def register():
+    # Default is CLOSED (audit H6). Set ALLOW_PUBLIC_REGISTER=true to re-open.
+    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() in ("false", "0", "no"):
+        raise ApiError(403, "Registration is closed - ask the admin to create your account")
+    client_ip = _client_ip()
+    check_login_rate_limit(client_ip)
+    body = _body()
+    username = (body.get("username") or "").strip()
+    password = (body.get("password") or "").strip()
+    if len(username) < 3 or len(password) < 8:
+        raise ApiError(400, "Username min 3 chars, password min 8 chars")
+    user = db.create_user(username, password, role="client", initial_tokens=1)
+    if not user:
+        raise ApiError(400, "Username already exists")
+    token = user.get("session_token")
+    if not token:
+        raise ApiError(500, "Session token was not created")
+    return jsonify({"status": "ok", "user": user, "token": token})
+
+
+@app.post("/api/auth/login")
+def login():
+    client_ip = _client_ip()
+    check_login_rate_limit(client_ip)
+    body = _body()
+    username = body.get("username")
+    password = body.get("password")
+    if not username or not password:
+        raise ApiError(400, "Username and password are required")
+    user = db.authenticate_user(username, password)
+    if not user:
+        record_failed_login(client_ip)
+        raise ApiError(401, "Invalid username or password")
+    clear_failed_login(client_ip)
+    token = user.get("session_token")
+    if not token:
+        raise ApiError(500, "Session token was not created")
+    return jsonify({"status": "ok", "user": user, "token": token})
+
+
+@app.get("/api/auth/me")
+def get_me():
+    user = get_current_user()
+    return jsonify({"status": "ok", "user": user})
+
+
+@app.post("/api/auth/logout")
+def logout():
+    user = get_current_user()
+    db.invalidate_user_session(user["id"])
+    return jsonify({"status": "ok", "message": "Logged out - session token revoked."})
+
+
+# --- 2. CLIENT PANEL ROUTES ---
+@app.get("/api/client/status")
+def client_status():
+    user = get_current_user()
+    tasks = db.get_user_squad_tasks(user["id"])
+    fresh_user = db.get_user_by_id(user["id"])
+    enriched_tasks = []
+    for t in tasks:
+        td = dict(t)
+        td["telemetry"] = _task_telemetry(td["id"])
+        enriched_tasks.append(td)
+    return jsonify({"status": "ok", "tokens": fresh_user["tokens"], "tasks": enriched_tasks})
+
+
+@app.post("/api/client/launch-squad")
+def launch_squad():
+    user = get_current_user()
+    region, guild_id, guild_name, mode = _validate_launch_request(_body())
+    _check_action_rate_limit(_client_ip(), "launch-squad", 10, 3600)
+    fresh_user = db.get_user_by_id(user["id"])
+    if fresh_user["tokens"] < 1:
+        raise ApiError(400, "Insufficient points! You need at least 1 token per squad.")
+    _active_statuses = {"pending", "matching", "generating", "joining", "running"}
+    _my_tasks = db.get_user_squad_tasks(user["id"]) or []
+    _active = [t for t in _my_tasks if str(t.get("status") or "").lower() in _active_statuses]
+    if len(_active) >= 3:
+        raise ApiError(400, "You already have 3 active squads - stop/delete one first to launch another.")
+    try:
+        task = db.create_squad_task_and_deduct(
+            user["id"], region, guild_id, guild_name, mode=mode)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    except Exception as e:
+        raise ApiError(500, f"Failed to create squad task: {str(e)}")
+    schedule(squad_runner.execute_squad_pipeline(task["id"]))
+    return jsonify({
+        "status": "ok",
+        "message": "Squad verified & launched successfully! 1 token deducted.",
+        "task": task,
+    })
+
+
+@app.patch("/api/client/task/<int:task_id>/guild-name")
+def update_task_guild_name(task_id):
+    user = get_current_user()
+    guild_name = _validate_guild_name(_body().get("guild_name"))
+    task = db.get_squad_task(task_id)
+    if not task:
+        raise ApiError(404, "Task not found")
+    if task["user_id"] != user["id"] and user.get("role") != "admin":
+        raise ApiError(403, "Unauthorized")
+    updated = db.update_squad_guild_name(task_id, guild_name)
+    if task_id in squad_runner.TELEMETRY["running_tasks"]:
+        squad_runner.TELEMETRY["running_tasks"][task_id]["guild_name"] = guild_name
+    return jsonify({"status": "ok", "task": updated})
+
+
+@app.get("/api/client/task/<int:task_id>")
+def get_task_details(task_id):
+    user = get_current_user()
+    task = db.get_squad_task(task_id)
+    if not task:
+        raise ApiError(404, "Task not found")
+    if task["user_id"] != user["id"] and user.get("role") != "admin":
+        raise ApiError(403, "Unauthorized")
+    return jsonify({"status": "ok", "task": task})
+
+
+@app.delete("/api/client/task/<int:task_id>")
+def delete_task_route(task_id):
+    user = get_current_user()
+    task = db.get_squad_task(task_id)
+    if not task:
+        raise ApiError(404, "Task not found")
+    if task["user_id"] != user["id"] and user.get("role") != "admin":
+        raise ApiError(403, "Unauthorized")
+    fut = schedule(squad_runner.delete_squad(task_id))
+    try:
+        fut.result(timeout=60)
+    except Exception:
+        pass  # delete continues in the background; the task is gone either way
+    return jsonify({"status": "ok", "message": f"Squad #{task_id} and its 4 accounts deleted successfully."})
+
+
+@app.post("/api/client/clear-failed")
+def clear_failed_tasks():
+    user = get_current_user()
+    db.delete_failed_squad_tasks(user["id"])
+    return jsonify({"status": "ok", "message": "Failed tasks cleared"})
+
+
+@app.get("/api/client/history")
+def get_task_history():
+    user = get_current_user()
+    return jsonify({"status": "ok", "history": db.get_user_task_history(user["id"])})
+
+
+@app.post("/api/client/convert-points")
+def convert_points_to_coupon():
+    user = get_current_user()
+    points = _body().get("points")
+    if not isinstance(points, int) or points <= 0:
+        raise ApiError(400, "Points must be greater than 0")
+    try:
+        coupon = db.convert_points_to_coupon(user["id"], points)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return jsonify({
+        "status": "ok",
+        "message": f"Successfully converted {points} tokens into a coupon voucher!",
+        "coupon": coupon,
+    })
+
+
+@app.post("/api/client/redeem-coupon")
+def redeem_coupon():
+    user = get_current_user()
+    _check_action_rate_limit(_client_ip(), "redeem-coupon", 10, 900)
+    points, message = db.redeem_coupon_code(_body().get("code"), user["id"])
+    if not points:
+        raise ApiError(400, message)
+    fresh_user = db.get_user_by_id(user["id"])
+    return jsonify({
+        "status": "ok",
+        "message": f"Success! {points} token points added to your wallet.",
+        "points_added": points,
+        "new_balance": fresh_user["tokens"],
+    })
+
+
+@app.get("/api/client/glory")
+def client_glory():
+    """Live guild glory (new in the Flask version).
+
+    Reads the cached live value from glory_live.py (same reader the
+    runner ticker uses). Triggers a background refresh; the numbers
+    returned are the last ones read (null until the first read lands).
+    Guild: ?guild_id=, else the user's first active squad's guild.
+    """
+    user = get_current_user()
+    guild_id = (request.args.get("guild_id") or "").strip()
+    if not guild_id:
+        tasks = db.get_user_squad_tasks(user["id"]) or []
+        active = [t for t in tasks
+                  if str(t.get("status") or "").lower()
+                  in ("pending", "matching", "generating", "joining", "running")]
+        if active:
+            guild_id = str(active[0].get("guild_id") or "")
+    if not guild_id:
+        raise ApiError(400, "No active squad - pass ?guild_id=<digits>")
+    if glory_live is not None:
+        schedule(glory_live.refresh(guild_id))
+        total = glory_live.get_total()
+        per_bot = glory_live.get_per_bot()
+    else:
+        total, per_bot = None, {}
+    return jsonify({
+        "status": "ok",
+        "guild_id": guild_id,
+        "total_glory": total,
+        "per_bot": per_bot,
+        "note": "Live glory from the server (cached, refreshes every 60s). "
+                "Null until the first read lands.",
+    })
+
+
+# --- 3. ADMIN PANEL ROUTES ---
+@app.get("/api/client/stats")
+def client_stats():
+    user = get_current_user()
+    tasks = db.get_user_squad_tasks(user["id"]) or []
+    active = [t for t in tasks if str(t.get("status") or "").lower() in ("pending", "matching", "generating", "joining", "running")]
+    return jsonify({"status": "ok", "total_glory": None, "total_tasks": len(tasks),
+                    "active_squads": len(active), "glory_per_hour": None,
+                    "glory_note": "Glory is not measured: no server-parsed glory value exists in this build.",
+                    "tokens": db.get_user_by_id(user["id"])["tokens"]})
+
+
+@app.get("/api/shop/packs")
+def shop_packs():
+    user = get_current_user()
+    return jsonify({"status": "ok", "packs": db.list_token_packs(),
+                    "pay_to": os.environ.get("BKASH_NUMBER", ""),
+                    "pay_note": "Pay via bKash/Nagad to the admin number, then submit your txn ID below. Admin approves and tokens are added."})
+
+
+@app.post("/api/shop/buy")
+def shop_buy():
+    user = get_current_user()
+    _check_action_rate_limit(_client_ip(), "shop-buy", 5, 900)
+    body = _body()
+    if not (body.get("txn_id") or "").strip():
+        raise ApiError(400, "Transaction ID is required")
+    try:
+        pr = db.create_purchase_request(user["id"], body.get("pack_id"),
+                                        body.get("method") or "bkash",
+                                        body.get("txn_id"))
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return jsonify({"status": "ok", "message": "Purchase request sent - admin will approve and add your tokens.", "request": pr})
+
+
+@app.get("/api/client/purchases")
+def my_purchases():
+    user = get_current_user()
+    return jsonify({"status": "ok", "purchases": db.list_purchase_requests(user["id"])})
+
+
+@app.get("/api/admin/purchases")
+def admin_purchases():
+    admin = require_admin()
+    return jsonify({"status": "ok", "purchases": db.list_purchase_requests()})
+
+
+@app.post("/api/admin/purchase/<int:request_id>/decide")
+def admin_decide_purchase(request_id):
+    admin = require_admin()
+    try:
+        status = db.decide_purchase_request(request_id, bool(_body().get("approve")))
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return jsonify({"status": "ok", "decision": status})
+
+
+@app.post("/api/admin/packs")
+def admin_create_pack():
+    admin = require_admin()
+    body = _body()
+    pid = db.create_token_pack(body.get("name"), body.get("tokens"),
+                               body.get("price_bdt") or 0)
+    return jsonify({"status": "ok", "pack_id": pid})
+
+
+@app.get("/api/admin/users")
+def admin_get_users():
+    admin = require_admin()
+    return jsonify({"status": "ok", "users": db.get_all_users()})
+
+
+@app.post("/api/admin/user/<int:user_id>/tokens")
+def admin_adjust_tokens(user_id):
+    admin = require_admin()
+    target_user = db.get_user_by_id(user_id)
+    if not target_user:
+        raise ApiError(404, "User not found")
+    updated = db.update_user_tokens(user_id, _body().get("delta"))
+    return jsonify({"status": "ok", "user": updated})
+
+
+@app.post("/api/admin/user/<int:user_id>/set-tokens")
+def admin_set_tokens(user_id):
+    admin = require_admin()
+    target_user = db.get_user_by_id(user_id)
+    if not target_user:
+        raise ApiError(404, "User not found")
+    updated = db.set_user_tokens(user_id, _body().get("tokens"))
+    return jsonify({"status": "ok", "user": updated})
+
+
+@app.post("/api/admin/user/<int:user_id>/reset-password")
+def admin_reset_password(user_id):
+    admin = require_admin()
+    new_password = (_body().get("new_password") or "").strip()
+    if len(new_password) < 8:
+        raise ApiError(400, "Password must be at least 8 chars")
+    db.reset_user_password(user_id, new_password)
+    return jsonify({"status": "ok", "message": f"Password reset successfully for user ID {user_id}"})
+
+
+@app.post("/api/admin/reset-all-tokens")
+def admin_reset_all_tokens():
+    admin = require_admin()
+    db.reset_all_non_admin_tokens_to_zero()
+    return jsonify({"status": "ok", "message": "All non-admin users reset to 0 tokens"})
+
+
+@app.delete("/api/admin/user/<int:user_id>")
+def admin_delete_user(user_id):
+    admin = require_admin()
+    if user_id == admin["id"]:
+        raise ApiError(400, "Cannot delete your own admin account")
+    user_tasks = db.get_user_squad_tasks(user_id)
+    for t in user_tasks:
+        try:
+            fut = schedule(squad_runner.delete_squad(t["id"]))
+            fut.result(timeout=30)
+        except Exception:
+            pass
+    db.delete_user(user_id)
+    return jsonify({"status": "ok", "message": f"User ID {user_id} and associated squads deleted successfully"})
+
+
+@app.get("/api/admin/coupons")
+def admin_get_coupons():
+    admin = require_admin()
+    return jsonify({"status": "ok", "coupons": db.get_all_coupons()})
+
+
+@app.post("/api/admin/coupons/bulk-generate")
+def admin_bulk_coupons():
+    admin = require_admin()
+    body = _body()
+    created = db.bulk_create_coupons(body.get("count") if isinstance(body.get("count"), int) else 10,
+                                     body.get("points_each") if isinstance(body.get("points_each"), int) else 5,
+                                     body.get("prefix") or "GOJO",
+                                     created_by_id=admin["id"])
+    return jsonify({"status": "ok", "count": len(created), "coupons": created})
+
+
+@app.get("/api/admin/telemetry")
+def admin_telemetry():
+    admin = require_admin()
+    active_tasks = db.get_all_active_squad_tasks()
+    if psutil is not None:
+        mem = psutil.virtual_memory()
+        _mem_used = round(mem.used / (1024 * 1024), 1)
+        _mem_total = round(mem.total / (1024 * 1024), 1)
+        _mem_pct = mem.percent
+        _cpu_pct = psutil.cpu_percent(interval=None)
+    else:
+        # psutil missing (e.g. Termux) - telemetry shows 0, everything else works
+        _mem_used, _mem_total, _mem_pct, _cpu_pct = 0.0, 0.0, 0.0, 0.0
+
+    guild_stats = {}
+    for t in active_tasks:
+        gid = t["guild_id"]
+        gname = t.get("guild_name") or f"Guild #{gid}"
+        if gid not in guild_stats:
+            guild_stats[gid] = {
+                "guild_id": gid,
+                "guild_name": gname,
+                "region": t["region"],
+                "squads_count": 0,
+                # Audit C7: glory is not measured; null, not 0-as-measured.
+                "glory_gained": None,
+            }
+        guild_stats[gid]["squads_count"] += 1
+
+    enriched_active_tasks = []
+    for t in active_tasks:
+        td = dict(t)
+        td["telemetry"] = _task_telemetry(td["id"])
+        enriched_active_tasks.append(td)
+
+    return jsonify({
+        "status": "ok",
+        "active_bots": squad_runner.TELEMETRY["active_bots"],
+        "active_squads": squad_runner.TELEMETRY["active_squads"],
+        "guilds_boosted": list(guild_stats.values()),
+        # Audit C7: glory is not measured; null, not a fabricated total.
+        "total_glory_farmed": None,
+        "glory_note": "Glory is not measured: no server-parsed glory value exists in this build.",
+        "system_ram_mb": {
+            "used": _mem_used,
+            "total": _mem_total,
+            "percent": _mem_pct,
+        },
+        "system_cpu_percent": _cpu_pct,
+        "active_tasks": enriched_active_tasks,
+    })
+
+
+# --- Startup (db init at import; resume only when actually serving) ---
+db.init_db()
+if psutil is not None:
+    try:
+        psutil.cpu_percent(interval=None)  # Seed CPU measurement
+    except Exception:
+        pass
+
+
+def _startup():
+    """Same as the FastAPI lifespan: init DB + auto-resume 24/7 squads."""
+    logger.info("[STARTUP] Initializing database and auto-resuming 24/7 squads...")
+    db.init_db()
+    schedule(squad_runner.resume_all_active_squads())
+
+
+if __name__ == "__main__":
+    # Audit M6 (2026-12-08): load .env here too, not only via main.py.
+    from gojo_env import load_dotenv
+    load_dotenv()
+    import threading
+
+    _startup()
+
+    def run_secondary_port(p):
+        try:
+            app.run(host=os.environ.get("WEB_HOST", "127.0.0.1"), port=p,
+                    threaded=True, use_reloader=False)
+        except Exception:
+            pass
+
+    # Dual-port support: Local browser port 8000 + Cloudflare tunnel port 25022
+    sec_thread = threading.Thread(target=run_secondary_port, args=(8000,), daemon=True)
+    sec_thread.start()
+
+    PORT = int(os.environ.get("PORT", 25022))
+    logger.info("GOJO SQUAD OS WEB SERVER (Flask) STARTING")
+    logger.info("Access Dashboard at: http://localhost:8000 AND http://localhost:%s", PORT)
+    app.run(host=os.environ.get("WEB_HOST", "127.0.0.1"), port=PORT,
+            threaded=True, use_reloader=False)
