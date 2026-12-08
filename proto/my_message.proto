@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Generated from usage only, 2026-12-08. See README "Proto reconstruction".
+//
+// Evidence:
+//  - homer_player/tools.py find_handshake_offset(): the ONLY use of
+//    my_message_pb2 in the project. It builds MyMessage(), parses a
+//    MajorLogin response body, and checks ONLY:
+//        len(message.field22) == 16 and len(message.field23) == 16
+//    (the two 16-byte handshake keys). No other field of MyMessage is
+//    read anywhere in the project.
+//  - Field numbers 22 and 23 are in the attribute names themselves, so
+//    no field number is guessed here. Both are bytes (16-byte keys).
+//  - Any other fields present in a real MajorLogin response are kept as
+//    unknown fields on parse/serialize, so this minimal message is
+//    sufficient for the one use site. If another use site is added that
+//    reads more fields, extend this file from the original .proto.
+//  - The generic ProtobufDecoder fallback in tools.py does the same
+//    check without this module, so this module is an optimisation,
+//    not a new dependency: the code still works without it.
+message MyMessage {
+  bytes field22 = 22;
+  bytes field23 = 23;
+}
