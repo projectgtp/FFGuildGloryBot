@@ -29,6 +29,7 @@ warnings (protect.py quarantined, secrets now via env vars in
 gojo_secrets.py, missing *_pb2 modules, plaintext account files).
 Set the GOJO_* env vars in .env.example before running.
 """
+import importlib.util
 import runpy
 import sys
 from pathlib import Path
@@ -79,6 +80,12 @@ def main() -> None:
         else:
             rest.append(a)
     target = ROOT / TARGETS[mode]
+    if mode == "web" and importlib.util.find_spec("fastapi") is None:
+        # FastAPI is not installed (e.g. Termux: pydantic-core needs
+        # Rust and cannot be built) - use the Flask version instead.
+        # Same routes, same JSON shapes.
+        print("[GOJO] FastAPI not found - using the Flask dashboard (web_flask.py).")
+        target = ROOT / "web_flask.py"
     sys.argv = [str(target)] + rest
     runpy.run_path(str(target), run_name="__main__")
 
