@@ -534,7 +534,11 @@ def load_accounts(filepath=ACCOUNTS_FILE):
     for jp in ("accounts.json", "account_ind.json"):
         if os.path.exists(jp):
             try:
-                data = __import__("json").loads(open(jp, "r", encoding="utf-8").read())
+                # Audit C10 (2026-12-08): these files are now written
+                # encrypted via gojo_storage; load through it (legacy
+                # plaintext files still read).
+                import gojo_storage
+                data = gojo_storage.load_json_file(jp, default=None)
                 if isinstance(data, list):
                     for obj in data:
                         if isinstance(obj, dict):

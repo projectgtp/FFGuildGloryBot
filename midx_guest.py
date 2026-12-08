@@ -4,9 +4,10 @@ The supplied program is untrusted: it is not imported or executed. This small
 adapter reproduces its registration/MajorRegister/NewbieChoice flow and, by the
 user's explicit choice, its external activator call. The token step uses the
 pre-hybrid account generator's existing guest_token routine instead. The
-activator gets the freshly-created UID and password in a GET query and can
-therefore retain or use those credentials. Never use this with an account whose
-credentials you are unwilling to share. New generator calls verify TLS and refuse
+activator gets the freshly-created UID and password in a POST JSON body
+(audit C9: never in a URL query string) and can therefore retain or use
+those credentials. Never use this with an account whose credentials you are
+unwilling to share. New generator calls verify TLS and refuse
 redirects; the old token routine is retained with those same safeguards.
 
 No Tor rotation, auto-installer, remote configuration executable, original
@@ -90,7 +91,7 @@ _SOURCE_FIELD_22_HEX = (
 SOURCE_FIELD_22 = bytes.fromhex(_SOURCE_FIELD_22_HEX)
 _ALLOWED = frozenset({('POST', REGISTER_URL),
                       ('POST', MAJOR_REGISTER_URL), ('POST', NEWBIE_CHOICE_URL),
-                      ('POST', MAJOR_LOGIN_URL), ('GET', ACTIVATOR_URL)}) | frozenset(
+                      ('POST', MAJOR_LOGIN_URL), ('POST', ACTIVATOR_URL)}) | frozenset(
                           ('POST', url) for url in GET_LOGIN_URLS)
 
 
@@ -517,16 +518,19 @@ def verified_get_login_data(session, engine, open_id, token, platform, cfg, jwt,
 
 
 def activate(session, uid, password, region):
-    # The supplied source uses a GET query, so this service receives both
-    # credentials. No game cookies are shared with the separate session.
+    # Audit C9: the credentials used to be sent in a GET query string,
+    # so they landed in server access logs, proxies and error reports.
+    # They are now sent in a POST JSON body instead. UNVERIFIED: the live
+    # activator service may or may not accept POST — a live run must
+    # confirm. No game cookies are shared with the separate session.
     # RU is labelled CIS by that source; other unsupported choices are passed
     # through unchanged, without claiming that the service supports them.
     api_region = 'CIS' if region == 'RU' else region
     last = None
     for attempt in range(2):
         try:
-            response = _request(session, 'GET', ACTIVATOR_URL, 'Activator', 25,
-                                params={'uid': uid, 'password': password, 'region': api_region},
+            response = _request(session, 'POST', ACTIVATOR_URL, 'Activator', 25,
+                                json={'uid': uid, 'password': password, 'region': api_region},
                                 headers={'Accept': 'application/json'})
             data = _json(response, 'Activator')
             if data.get('success') is True:

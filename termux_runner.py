@@ -9,6 +9,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,7 +36,19 @@ _REQUIREMENT_MODULES = {
     "colorama": "colorama",
     "cryptography": "cryptography",
     "pydantic": "pydantic",
+    "pytest": "pytest",
 }
+
+
+def _requirement_name(line):
+    """Bare distribution name from a requirements.txt line.
+
+    Version specifiers, extras and environment markers are stripped, e.g.
+    'httpx>=0.27,<0.29' -> 'httpx'. The old code looked the whole line up
+    in _REQUIREMENT_MODULES, so .get() always returned None and the guard
+    silently checked nothing (audit H15).
+    """
+    return re.split(r"[<>=!~,\s;\[]", line.strip(), maxsplit=1)[0].strip()
 
 
 def _ensure_requirements():
@@ -50,7 +63,7 @@ def _ensure_requirements():
         return
     missing = []
     for line in req.read_text(encoding="utf-8").splitlines():
-        name = line.strip()
+        name = _requirement_name(line)
         if not name or name.startswith("#"):
             continue
         module = _REQUIREMENT_MODULES.get(name)
@@ -64,7 +77,7 @@ def _ensure_requirements():
             missing.append(name)
     if not missing:
         return
-    optional = {"psutil", "pydantic", "cryptography"}
+    optional = {"psutil", "pydantic", "cryptography", "pytest"}
     required = [m for m in missing if m not in optional]
     for _pkg in missing:
         if _pkg in optional:
@@ -112,7 +125,10 @@ def _local_user():
         conn.close()
     if row:
         return db.get_user_by_id(row["id"])
-    user = db.create_user("TERMUX", os.urandom(24).hex(), role="client", initial_tokens=0)
+    # Audit M7: the local user starts with 1 token, mirroring the web
+    # signup grant (web_server.register initial_tokens=1). Each squad
+    # launch below deducts 1 via create_squad_task_and_deduct.
+    user = db.create_user("TERMUX", os.urandom(24).hex(), role="client", initial_tokens=1)
     if not user:
         conn = db.get_db()
         try:
@@ -137,7 +153,9 @@ def _load_saved_accounts(region, count=4):
     if not fname.is_file():
         return []
     try:
-        data = json.loads(fname.read_text(encoding="utf-8"))
+        import gojo_storage
+        # Reads both legacy plaintext and encrypted (gojo_storage) files.
+        data = gojo_storage.load_json_file(fname, default=[])
     except Exception:
         return []
     if isinstance(data, dict):
@@ -217,7 +235,7 @@ async def _monitor(task_id, runner):
         status = str(task.get("status") or "starting").upper()
         print(
             f"\r\033[2K[TERMUX] {status} | Round {info.get('round', 0)} | "
-            f"Glory +{task.get('glory_gained', 0) or 0} | Auto-stop {_fmt(remaining)}",
+            f"Glory: unknown (not measured) | Auto-stop {_fmt(remaining)}",
             end="",
             flush=True,
         )
@@ -242,12 +260,16 @@ async def _run(task_id):
                 pass
 
     task = db.get_squad_task(task_id) or {}
-    logger.info("Final status: %s | Total glory: +%s | Last log: %s",
-                task.get("status", "unknown"), task.get("glory_gained", 0) or 0,
+    # Audit C7: glory is not measured in this build; never print a number.
+    logger.info("Final status: %s | Glory: unknown (not measured) | Last log: %s",
+                task.get("status", "unknown"),
                 task.get("log_message", ""))
 
 
 def main():
+    # Audit M6 (2026-12-08): load .env here too, not only via main.py.
+    from gojo_env import load_dotenv
+    load_dotenv()
     parser = argparse.ArgumentParser(
         description="GOJO SQUAD OS — direct Termux runner (no webpage)"
     )
@@ -278,7 +300,21 @@ def main():
         guild_name = _ask("Guild name (optional): ")
 
     user = _local_user()
-    task = db.create_squad_task(user["id"], region, guild_id, guild_name or "")
+    # Audit M7: Termux squad creation goes through the same capped,
+    # atomic function as the web path (max 3 active squads, 1 token
+    # deducted in the same transaction) — the old plain
+    # db.create_squad_task had no cap and no cost.
+    try:
+        task = db.create_squad_task_and_deduct(
+            user["id"], region, guild_id, guild_name or "")
+    except ValueError as e:
+        print(f"\nCannot launch squad: {e}", file=sys.stderr, flush=True)
+        print("Termux mode uses the same token rules as the web panel: "
+              "1 token per squad, max 3 active squads. Grant tokens to "
+              "the TERMUX user via the web admin, or delete that user "
+              "from gojo.db to re-bootstrap it with 1 free token.",
+              file=sys.stderr, flush=True)
+        raise SystemExit(1)
     task_id = task["id"]
 
     # Resume: reuse the 4 saved bots instead of creating 4 new ones.

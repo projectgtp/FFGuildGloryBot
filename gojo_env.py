@@ -9,8 +9,21 @@ from pathlib import Path
 
 
 def load_dotenv(path=None):
-    """Load .env next to this module (or at *path*). Returns names loaded."""
+    """Load .env next to this module (or at *path*). Returns names loaded.
+
+    Warns (does not crash) if the file is world-readable: .env holds
+    protocol secrets, so mode 0600 (owner only) is the safe setting.
+    """
     p = Path(path) if path else Path(__file__).resolve().parent / ".env"
+    try:
+        mode = p.stat().st_mode
+    except OSError:
+        mode = None
+    if mode is not None and mode & 0o004:
+        print(
+            f"WARNING: {p} is world-readable (mode {oct(mode & 0o777)}). "
+            "It holds secrets — run: chmod 600 " + str(p)
+        )
     loaded = []
     try:
         text = p.read_text(encoding="utf-8")

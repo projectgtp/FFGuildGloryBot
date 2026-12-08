@@ -9,11 +9,19 @@ Usage:
     python main.py                # Termux direct (default)
     python main.py --termux
     python main.py --web
-    python main.py --parallel
     python main.py --cli
     python main.py --gen
     python main.py --homer
     python main.py --check          # Validate env vars, imports, missing modules (no launch)
+    python main.py --parallel       # Ariyan parallel dashboard (ariyan_parallel_app.py)
+    python main.py --multi          # Alias for --parallel
+
+    --parallel / --multi were restored 2026-12-08: the Ariyan parallel
+    stack (ariyan_parallel_app.py + ariyan_br_engine.py) was quarantined
+    that morning (audit C8) and has since been rebuilt — its gameplay
+    modules (game.py, thunderFF_pb2, ARIYANFF_pb2, infoClan_pb2) are
+    provided by the rebuild — and its security holes (audit C4/H3/H4,
+    H11/H12, M21) fixed in place.
 
 Do NOT run this until you have read README.md - see the audit
 warnings (protect.py quarantined, secrets now via env vars in
@@ -34,21 +42,21 @@ load_dotenv()
 TARGETS = {
     "termux": "termux_runner.py",
     "web": "web_server.py",
-    "parallel": "ariyan_parallel_app.py",
     "cli": "app.py",
     "gen": "generate_accounts.py",
     "homer": "homer_auto_equip.py",
+    "parallel": "ariyan_parallel_app.py",
 }
 
 ALIASES = {
     "--termux": "termux", "termux": "termux",
     "--direct": "termux", "direct": "termux",
     "--web": "web", "web": "web",
-    "--parallel": "parallel", "parallel": "parallel",
-    "--multi": "parallel", "multi": "parallel",
     "--cli": "cli", "cli": "cli", "app": "cli",
     "--gen": "gen", "gen": "gen", "generate": "gen",
     "--homer": "homer", "homer": "homer",
+    "--parallel": "parallel", "parallel": "parallel",
+    "--multi": "parallel", "multi": "parallel",
 }
 
 

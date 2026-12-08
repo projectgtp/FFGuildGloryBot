@@ -1,21 +1,31 @@
-"""Shared BR constants for br.py, br_engine.py, anugl_match_engine.py.
+"""Shared BR constants for br_engine.py (the live engine).
 
-Every value here was verified source-identical in all three engines
-before extraction (44 names). They are read-only protocol / config
-constants — no engine mutates them (checked by AST: no subscript-store,
-aug-assign, or mutating method calls on any of them).
+Every value here was verified source-identical in the engines before
+extraction (44 names). They are read-only protocol / config constants —
+no engine mutates them (checked by AST: no subscript-store, aug-assign,
+or mutating method calls on any of them).
 
-REGION / LANG_CODE are defaults: br_engine.py and anugl_match_engine.py
-reassign them later in their own modules; that rebinding is local to
-each engine and does not touch this module.
+Note 2026-12-08: br.py and anugl_match_engine.py were deleted as dead
+duplicates of br_engine.py, and ariyan_br_engine.py was quarantined, so
+br_engine.py is now the only consumer of this module.
+
+REGION / LANG_CODE are defaults: br_engine.py reassigns them later in
+its own module; that rebinding is local to the engine and does not
+touch this module.
 
 NOT moved here (deliberately):
 - Secrets (SECRET / KEY / IV / AUTH_AES_*) — see gojo_secrets.py.
 - Per-engine locks, counters, and caches (_print_lock, _dd_*, etc.) —
   those are per-engine state, sharing them would be wrong.
-- Constants that differ between engines: MOVE_HZ, STEP_PER_TICK,
+- Constants that differ between engines: STEP_PER_TICK,
   STICK_DIST, JHUND_*, LEADER_DEADZONE, _PLAY_VERSION, ACCOUNTS_FILE,
-  UDP_CMD, _C_S1, and ariyan_br_engine.py's REGION_LANG.
+  UDP_CMD, and the quarantined ariyan_br_engine.py's REGION_LANG.
+
+MOVE_HZ and _C_S1 ARE defined here (fix for audit C1, 2026-12-08):
+- MOVE_HZ = 10.0 — the value used by br_engine.py (the live path).
+- _C_S1 is byte-identical wherever it appeared, so it is shared; the
+  engine still defines its own local copy after import (harmless
+  shadowing).
 """
 
 import gojo_endpoints as _endpoints
@@ -80,6 +90,8 @@ HARDCODED_CONFIG = {
     "server_url": _endpoints.LOGINBP_BASE_SLASH,
     "client_url": _endpoints.CLIENT_IND_BASE + "/",
 }
+
+MOVE_HZ = 10.0
 
 MOVE_INTERVAL = 1.0 / MOVE_HZ
 
@@ -165,6 +177,8 @@ CMD_TABLES = {3: MATCHMAKING_CMD, 4: STATS_CMD, 5: GROUP_CMD, 17: RECONNECTION_C
 
 LEAVE_REASONS = {0: "NORMAL", 1: "OFFLINE", 2: "DROPMATCH", 3: "ALLJOINROOM",
                  4: "SOLOJOINROOM", 5: "KICKOUT", 6: "MERGEGROUP", 7: "TIMEOUT"}
+
+_C_S1 = "0200044B122D3B02010000000000000000000000000000E3172CED00"
 
 _C_14_1 = b"\x32" + bytes([len(_C_S1)]) + _C_S1.encode() + b"\x30\x30" * 3
 

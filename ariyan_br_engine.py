@@ -10,7 +10,8 @@ logger = get_logger(__name__)
 # ===================================================================
 import sys, asyncio, httpx, random, json, socket, struct, time, os, uuid
 import itertools, secrets, traceback, base64, collections, math
-import requests, hmac, string, hashlib
+import requests, hmac, string, hashlib, ssl
+import aiohttp
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -46,11 +47,18 @@ import FYTFF_pb2
 try:
     import game
     _GAME_AVAILABLE = True
+    _GAME_IMPORT_ERROR = ""
 except ImportError as _game_exc:
+    # Audit H11 (2026-12-08): PEP 3110 deletes the `as` target at the
+    # end of the except suite, so _MissingGame.__getattr__ referencing
+    # _game_exc at call time raised NameError instead of the intended
+    # RuntimeError. Capture the message into a plain variable BEFORE
+    # the except suite ends; the stub reads that variable instead.
     _GAME_AVAILABLE = False
+    _GAME_IMPORT_ERROR = str(_game_exc)
     class _MissingGame:
         def __getattr__(self, _name):
-            raise RuntimeError(f"game module is missing ({_game_exc}). Restore the original game.py to enable parallel BR gameplay.")
+            raise RuntimeError(f"game module is missing ({_GAME_IMPORT_ERROR}). Restore the original game.py to enable parallel BR gameplay.")
     game = _MissingGame()  # type: ignore
 
 try:
@@ -59,7 +67,20 @@ try:
 except Exception:
     _CLAN_PB_AVAILABLE = False
 
-class _StubState:
+class _LocalBotState:
+    """Functional in-memory bot state for standalone engine runs.
+
+    Audit M21 (2026-12-08): the old _StubState implemented its nine
+    methods as pass-only no-ops, so run standalone the engine silently
+    dropped account registrations, status updates, match counts and
+    logs. This class implements them for real, mirroring
+    ariyan_parallel_app.BotState (same record shape, same uid mapping
+    and pause semantics, logs capped at 600). When the parallel app
+    imports this engine it still swaps in its own BotState via
+    set_bot_state() below, so the dashboard keeps the single shared
+    state; this class is only the standalone fallback — and now a
+    working one, not a silent drop.
+    """
     def __init__(self):
         self.accounts = {}
         self.account_workers = {}
@@ -67,20 +88,156 @@ class _StubState:
         self.refresh_callbacks = {}
         self.auth_to_game_id = {}
         self.game_to_auth_id = {}
+        self.writers = {}
         self.logs = []
-    def log(self, *a, **k): pass
-    def register_account(self, **k): pass
-    def update_status(self, *a, **k): pass
-    def update_exp(self, *a, **k): pass
-    def increment_match(self, *a, **k): pass
-    def increment_match_started(self, *a, **k): pass
-    def is_paused(self, *a): return False
-    def toggle_pause(self, *a): return False
-    def register_writer(self, *a, **k): pass
-    def unregister_writer(self, *a, **k): pass
-    def close_writers_for_account(self, *a, **k): pass
+        self.paused = set()
+        self.total_matches = 0
+        self.matches_started = 0
+        self.total_exp_gained = 0
 
-bot_state = _StubState()
+    def log(self, msg, level="info"):
+        try:
+            self.logs.append({"t": time.time(),
+                              "time": datetime.now().strftime("%H:%M:%S"),
+                              "message": str(msg), "level": level})
+            if len(self.logs) > 600:
+                self.logs = self.logs[-600:]
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+
+    def _resolve_uid(self, uid):
+        s = str(uid)
+        if s in self.accounts:
+            return s
+        mapped = self.auth_to_game_id.get(s)
+        if mapped and mapped in self.accounts:
+            return mapped
+        mapped2 = self.game_to_auth_id.get(s)
+        if mapped2 and mapped2 in self.accounts:
+            return mapped2
+        return mapped or s
+
+    def get_account(self, uid):
+        if not uid:
+            return {}
+        return self.accounts.get(self._resolve_uid(uid), {})
+
+    def register_account(self, uid, nickname, region="BD", level=1, exp=0,
+                         likes=0, token=None, auth_uid=None, group_id=None, clan_id=None):
+        uid = str(uid)
+        auth_s = str(auth_uid) if auth_uid else None
+        existing = dict(self.accounts.get(uid, {}))
+        if auth_s and auth_s != uid and auth_s in self.accounts:
+            old_rec = self.accounts.pop(auth_s)
+            for k, v in old_rec.items():
+                existing.setdefault(k, v)
+        if auth_s:
+            self.auth_to_game_id[auth_s] = uid
+            self.game_to_auth_id[uid] = auth_s
+            if auth_s in self.paused:
+                self.paused.add(uid)
+        prev_status = existing.get("status")
+        cur_status = prev_status if prev_status in ("PAUSED", "IN_MATCH", "SEARCHING", "IN_TEAM") else "ONLINE"
+        self.accounts[uid] = {
+            "uid": uid,
+            "account_id": uid,
+            "nickname": nickname,
+            "region": region,
+            "level": level,
+            "exp": exp,
+            "likes": likes,
+            "token": token or existing.get("token"),
+            "auth_uid": auth_s or existing.get("auth_uid"),
+            "group_id": group_id or existing.get("group_id"),
+            "clan_id": clan_id or existing.get("clan_id"),
+            "status": cur_status,
+            "current_exp": exp,
+            "initial_exp": existing.get("initial_exp", exp),
+            "gained_exp": existing.get("gained_exp", 0),
+            "matches": existing.get("matches", 0),
+            "matches_played": existing.get("matches", 0),
+            "active_matches": existing.get("active_matches", 0),
+            "last_match_time": existing.get("last_match_time", "Ready"),
+            "is_paused": (cur_status == "PAUSED"),
+            "updated_at": time.time(),
+        }
+
+    def update_status(self, uid, status, matches=0):
+        key = self._resolve_uid(uid)
+        if key in self.accounts:
+            self.accounts[key]["status"] = status
+            self.accounts[key]["active_matches"] = matches
+            self.accounts[key]["is_paused"] = (status == "PAUSED")
+            self.accounts[key]["updated_at"] = time.time()
+
+    def update_exp(self, uid, exp, level=None):
+        key = self._resolve_uid(uid)
+        if key in self.accounts:
+            a = self.accounts[key]
+            old = a.get("current_exp", 0)
+            if exp > old:
+                diff = exp - old
+                a["gained_exp"] = a.get("gained_exp", 0) + diff
+                self.total_exp_gained += diff
+            a["current_exp"] = exp
+            a["exp"] = exp
+            if level:
+                a["level"] = level
+            a["updated_at"] = time.time()
+
+    def increment_match(self, uid):
+        self.total_matches += 1
+        key = self._resolve_uid(uid)
+        if key in self.accounts:
+            m = self.accounts[key].get("matches", 0) + 1
+            self.accounts[key]["matches"] = m
+            self.accounts[key]["matches_played"] = m
+            self.accounts[key]["last_match_time"] = datetime.now().strftime("%H:%M:%S")
+            self.accounts[key]["updated_at"] = time.time()
+
+    def increment_match_started(self):
+        self.matches_started += 1
+
+    def is_paused(self, uid):
+        s = str(uid)
+        key = self._resolve_uid(s)
+        alt = self.game_to_auth_id.get(key)
+        return (s in self.paused) or (key in self.paused) or (bool(alt) and alt in self.paused)
+
+    def toggle_pause(self, uid, state=None):
+        s = str(uid)
+        key = self._resolve_uid(s)
+        alt = self.game_to_auth_id.get(key)
+        if state is None:
+            state = not self.is_paused(s)
+        targets = {x for x in (s, key, alt) if x}
+        if state:
+            self.paused.update(targets)
+            self.update_status(key, "PAUSED")
+        else:
+            self.paused.difference_update(targets)
+            self.update_status(key, "ONLINE")
+        return state
+
+    def register_writer(self, uid, w):
+        self.writers.setdefault(str(uid), []).append(w)
+
+    def unregister_writer(self, uid, w):
+        try:
+            self.writers.get(str(uid), []).remove(w)
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+
+    def close_writers_for_account(self, uid):
+        for w in list(self.writers.get(str(uid), [])):
+            try:
+                w.close()
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+        self.writers[str(uid)] = []
+
+
+bot_state = _LocalBotState()
 
 def set_bot_state(state):
     global bot_state
@@ -656,7 +813,7 @@ class Colors:
 
 def _pb(tag, t, color=Colors.WHITE):
     try:
-        if not isinstance(bot_state, _StubState):
+        if not isinstance(bot_state, _LocalBotState):
             return
         t_str = datetime.now().strftime("%H:%M:%S")
         print(f"{color}[{t_str}] [ARIYAN{tag}] {t}{Colors.RESET}", flush=True)
@@ -1095,9 +1252,22 @@ async def decode_protobuf(data):
     parsed = Parser().parse(data)
     return json.dumps(await parse_results(parsed))
 
+def _parser_input(data):
+    """Normalise protobuf input for this protobuf_decoder version.
+
+    Parser().parse() takes a hex *string* — raw bytes raise TypeError
+    (verified against the installed protobuf_decoder). Callers in this
+    module pass both, so bytes/bytearray are hex-encoded here and a
+    str is passed through unchanged (assumed already hex).
+    """
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data).hex()
+    return data
+
+
 def decode_protobuf_dict_safe(data):
     try:
-        parsed = Parser().parse(data)
+        parsed = Parser().parse(_parser_input(data))
         return _recursive_dict(parsed)
     except Exception: return {}
 
@@ -1784,6 +1954,29 @@ async def build_majorlogin_payload(open_id, access_token, platform, client_versi
 
 
 # ==================== GL Login HTTP (LEVEL-UP-OUT) ====================
+def _decode_protobuf_2(data):
+    """Parser-based protobuf decode (audit H12 repair).
+
+    Mirrors ariyan_parallel_app.decode_protobuf_2: {field_id: {"data":
+    value}} for each top-level field. Used as the second-chance
+    decoder in gl_major_login after decode_protobuf_dict_safe.
+    Accepts bytes or a hex string (see _parser_input).
+    """
+    try:
+        parsed = Parser().parse(_parser_input(data))
+        out = {}
+        for f in parsed:
+            # ParsedResult carries .field, not .id (the app's
+            # decode_protobuf_2 uses f.id and therefore always raises
+            # and returns {} — do not mirror that bug here).
+            fid = getattr(f, "field", getattr(f, "id", None))
+            val = getattr(f, "data", None) or getattr(f, "value", None)
+            out[fid] = {"data": val}
+        return out
+    except Exception:
+        return {}
+
+
 async def gl_major_login(payload, login_url, release_version):
     url = f"{login_url.rstrip('/')}/MajorLogin"
     _host = login_url.replace("https://", "").replace("http://", "").split("/")[0] or _endpoints.LOGINBP_HOST
@@ -1813,11 +2006,20 @@ async def gl_major_login(payload, login_url, release_version):
                     if offset >= len(response_content): continue
                     cb = response_content[offset:]
                     cand = None
-                    try: cand = decode_protobuf_dict(cb)
+                    # Audit H12 (2026-12-08): the old code called
+                    # decode_protobuf_dict / decode_protobuf_2, which do
+                    # not exist in this module (ssl/aiohttp were missing
+                    # too — now imported at module level). Repaired with
+                    # the module's real helpers: decode_protobuf_dict_safe
+                    # (defined later in this file) and the _decode_protobuf_2
+                    # Parser fallback above. gl_major_login has no callers
+                    # in this file, but it is repaired rather than deleted
+                    # so a future caller gets working code, not a trap.
+                    try: cand = decode_protobuf_dict_safe(cb)
                     except Exception: cand = None
                     if not cand:
                         try:
-                            c2 = decode_protobuf_2(cb)
+                            c2 = _decode_protobuf_2(cb)
                             if c2: cand = {str(k): {"data": v} for k, v in c2.items()}
                         except Exception: cand = None
                     if not cand: continue

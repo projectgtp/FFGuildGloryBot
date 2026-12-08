@@ -3,16 +3,22 @@
 AES-256-GCM via pycryptodome (already a dependency). Key comes only
 from env var GOJO_STORAGE_KEY as 64 hex chars (32 bytes).
 
+Audit H1: the key is MANDATORY. There is no plaintext mode anymore —
+storage_key() raises instead of returning None, and write_text_file() /
+save_json_file() always encrypt and raise (fail fast) when the key is
+unset or malformed, instead of silently writing plaintext.
+
 File format: b"GOJOENC1\n" + nonce(12) + tag(16) + ciphertext.
 Files without the magic header are treated as legacy plaintext and
-returned unchanged, so an existing plaintext token cache still loads
-and is re-written encrypted on the next save (one-time migration).
+returned unchanged on READ only, so an existing plaintext token cache
+still loads and is re-written encrypted on the next save (one-time
+migration). No write path ever produces plaintext.
 
 - require_storage_key(): raises RuntimeError if the key is unset/malformed.
-- storage_key(): returns the key bytes, or None when unset (plaintext mode).
-- load_json_file / save_json_file: JSON dict/list round-trip; encrypted
-  when a key is set, plaintext otherwise. Atomic write via tmp+replace,
-  file mode 0600 on POSIX.
+- storage_key(): returns the key bytes; raises RuntimeError when unset.
+- load_json_file / save_json_file: JSON dict/list round-trip; always
+  encrypted on write. Atomic write via tmp+replace, file mode 0600
+  on POSIX.
 - encrypt_bytes / decrypt_bytes: strict helpers, fail fast without a key.
 Never log or print keys, tokens, passwords, or decrypted values.
 """
@@ -42,10 +48,12 @@ def require_storage_key():
 
 
 def storage_key():
-    try:
-        return require_storage_key()
-    except RuntimeError:
-        return None
+    """Return the storage key bytes; raise RuntimeError when unset.
+
+    Audit H1: no plaintext fallback — callers must fail fast instead
+    of silently writing unencrypted cache files.
+    """
+    return require_storage_key()
 
 
 def encrypt_bytes(data: bytes) -> bytes:
@@ -105,25 +113,25 @@ def read_text_file(path) -> str:
 
 
 def write_text_file(path, text: str) -> bool:
-    """Write text atomically; encrypted when GOJO_STORAGE_KEY is set.
+    """Write text atomically, always encrypted (audit H1).
 
-    Returns True when the file was written encrypted.
+    Raises RuntimeError when GOJO_STORAGE_KEY is unset/malformed —
+    never writes plaintext. Returns True when the file was written.
     """
     data = text.encode("utf-8")
-    key = storage_key()
-    write_file_bytes(path, encrypt_bytes(data) if key else data)
-    return key is not None
+    write_file_bytes(path, encrypt_bytes(data))
+    return True
 
 
 def save_json_file(path, obj, default=None) -> bool:
-    """Save JSON; encrypted when GOJO_STORAGE_KEY is set, else plaintext.
+    """Save JSON, always encrypted (audit H1).
 
-    Returns True when the file was written encrypted.
+    Raises RuntimeError when GOJO_STORAGE_KEY is unset/malformed —
+    never writes plaintext. Returns True when the file was written.
     """
     text = json.dumps(obj, indent=2, default=default).encode("utf-8")
-    key = storage_key()
-    write_file_bytes(path, encrypt_bytes(text) if key else text)
-    return key is not None
+    write_file_bytes(path, encrypt_bytes(text))
+    return True
 
 
 def load_json_file(path, default=None):

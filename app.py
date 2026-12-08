@@ -4,6 +4,7 @@ from asyncio import create_task as _create_task, gather as _gather, shield as _s
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -40,14 +41,26 @@ _REQUIREMENT_MODULES = {
     'colorama': 'colorama',
     'cryptography': 'cryptography',
     'pydantic': 'pydantic',
+    'pytest': 'pytest',
 }
+
+
+def _requirement_name(raw):
+    """Bare distribution name from a requirements.txt line.
+
+    Version specifiers, extras and environment markers are stripped, e.g.
+    'httpx>=0.27,<0.29' -> 'httpx'. The old code compared the whole line
+    against _REQUIREMENT_MODULES, so the first specifier line raised
+    ValueError and the preflight never ran (audit H15).
+    """
+    return re.split(r"[<>=!~,\s;\[]", raw.strip(), maxsplit=1)[0].strip()
 
 
 def _missing_requirements(requirements_file):
     """Check the unpinned distributions listed in this project's requirements file."""
     missing = []
     for raw in requirements_file.read_text(encoding='utf-8').splitlines():
-        name = raw.strip()
+        name = _requirement_name(raw)
         if not name or name.startswith('#'):
             continue
         if name not in _REQUIREMENT_MODULES:
@@ -75,7 +88,7 @@ def ensure_requirements():
     missing = _missing_requirements(requirements_file)
     if not missing:
         return
-    optional = {"psutil", "pydantic", "cryptography"}
+    optional = {"psutil", "pydantic", "cryptography", "pytest"}
     required = [m for m in missing if m not in optional]
     for _pkg in missing:
         if _pkg in optional:
@@ -90,6 +103,9 @@ def ensure_requirements():
 # Install before any runtime network clients are constructed. Child workers
 # install the same hooks separately in their own Python processes.
 if __name__ == '__main__':
+    # Audit M6 (2026-12-08): load .env here too, not only via main.py.
+    from gojo_env import load_dotenv
+    load_dotenv()
     try:
         import crypto_compat
         crypto_compat.ensure_crypto()
@@ -102,8 +118,20 @@ if __name__ == '__main__':
         pass
     try:
         ensure_requirements()
+    except SystemExit:
+        # Missing REQUIRED dependency: ensure_requirements() already printed
+        # the loud error above. Let the exit stand — never swallow it and
+        # continue into a squad run with a broken environment (audit H15).
+        raise
     except Exception as exc:
-        print(f'  Could not install/check requirements: {exc}', file=sys.stderr)
+        # The preflight itself failed (e.g. an unsupported entry in
+        # requirements.txt), so the environment is unverified. Report loudly
+        # and stop instead of silently continuing. Optional-only gaps never
+        # reach here: they only warn inside ensure_requirements().
+        print(f'  ERROR: requirement check failed ({exc}); cannot verify required dependencies are installed.', file=sys.stderr)
+        print('  Fix requirements.txt, then re-run:', file=sys.stderr)
+        print(f'  {sys.executable} -m pip install -r requirements.txt', file=sys.stderr)
+        raise SystemExit(1)
 
 from shared_accounts import load_accounts
 import nggl_core as nggl
@@ -180,7 +208,11 @@ def _load_saved_accounts(preserve_slots=False):
         jp = ROOT / jname
         if jp.exists():
             try:
-                data = json.loads(jp.read_text(encoding='utf-8'))
+                # Audit C10 (2026-12-08): these files are now written
+                # encrypted via gojo_storage; load through it (legacy
+                # plaintext files still read).
+                import gojo_storage
+                data = gojo_storage.load_json_file(jp, default=None)
                 if isinstance(data, list) and data:
                     out = []
                     for item in data:

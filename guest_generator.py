@@ -522,3 +522,144 @@ def force_region_bind(region, jwt_token):
     except Exception:
         return None
 
+
+# ========== ACCOUNT GENERATOR (parallel-dashboard API) ==========
+# Added 2026-12-08 (AccountGenerator blocker fix): ariyan_parallel_app.py
+# imports AccountGenerator and build_login_and_data_payloads from this
+# module, but this tree only ever defined the module-level
+# create_account()/get_token()/major_login() functions. This class is a
+# thin wrapper over those exact functions — no login/generation logic is
+# reimplemented here. create_account() already performs the full chain
+# (guest register -> token grant -> MajorRegister -> MajorLogin) and
+# returns a complete account dict; generate_batch() just calls it once
+# per slot, normalises the keys the dashboard expects, and reports
+# progress through the callback. No in-tree caller of
+# build_login_and_data_payloads exists yet; it is defined here so the
+# dashboard import succeeds and so future login flows can reuse the
+# exact payload builders the guest flow uses.
+
+class AccountGenerator:
+    """Generate real Free Fire guest accounts for the parallel dashboard.
+
+    Called from ariyan_parallel_app.create_four_accounts() inside
+    run_in_executor (plain sync context) as::
+
+        AccountGenerator.generate_batch(
+            count=count, region=region, prefix="ARIYAN",
+            active_mode=True, callback=_prog)
+
+    Returns a list of account dicts (possibly shorter than `count` when
+    generation fails — the caller proceeds with however many accounts came
+    back; an empty list means every attempt failed). Each account carries
+    the keys create_account() returns (uid, password, name, game_uid,
+    open_id, token, jwt_token, region, region_verified, device_model,
+    device_id, created_at) plus the dashboard spellings "account_id"
+    (= game_uid) and "access_token" (= token), and "level"/"exp" (2/48 in
+    active mode, the "Active Guest: Level 2, 48 EXP" the dashboard
+    promises, else 1/0). No network behaviour is invented here.
+    """
+
+    MAX_ATTEMPTS_PER_ACCOUNT = 3
+    RETRY_DELAY_SECONDS = 1.5
+    _ACTIVE_LEVEL = 2
+    _ACTIVE_EXP = 48
+
+    @classmethod
+    def _emit(cls, callback, message):
+        if callback is None:
+            return
+        try:
+            callback(str(message))
+        except Exception:
+            pass
+
+    @classmethod
+    def _normalise(cls, raw, active_mode):
+        acc = dict(raw)
+        # create_account() returns "game_uid" (MajorLogin account id) and
+        # "token" (raw access token); the dashboard reads "account_id" and
+        # "access_token", so expose both spellings. Everything else passes
+        # through untouched.
+        acc["account_id"] = raw.get("game_uid") or raw.get("account_id") or str(raw.get("uid", ""))
+        acc["access_token"] = raw.get("token") or raw.get("access_token") or ""
+        acc["level"] = cls._ACTIVE_LEVEL if active_mode else 1
+        acc["exp"] = cls._ACTIVE_EXP if active_mode else 0
+        return acc
+
+    @classmethod
+    def generate_batch(cls, count=4, region="IND", prefix="ARIYAN",
+                       active_mode=True, callback=None, password_prefix=None):
+        """Generate `count` guest accounts in `region`.
+
+        `prefix` is both the in-game name prefix and the password prefix,
+        so accounts come out as name "ARIYAN<superscript digits>" (via
+        generate_random_name) and password "ARIYAN_<16 hex>".
+        `password_prefix` overrides the password prefix only, when given.
+        Each slot is tried up to MAX_ATTEMPTS_PER_ACCOUNT times (mirroring
+        gojox_gen.generate_squad's retry-until-it-works shape, but bounded
+        here so a dead network returns instead of looping forever); a slot
+        that fails all attempts is skipped and generation continues with
+        the next slot. Per-account failures never raise — only a
+        programming error (e.g. count <= 0) raises ValueError.
+        """
+        count = int(count)
+        if count <= 0:
+            raise ValueError("count must be a positive integer")
+        region = str(region or "IND").upper()
+        prefix = str(prefix or "ARIYAN")
+        pw_prefix = str(password_prefix) if password_prefix else prefix
+
+        accounts = []
+        for slot in range(1, count + 1):
+            created = None
+            for attempt in range(1, cls.MAX_ATTEMPTS_PER_ACCOUNT + 1):
+                try:
+                    created = create_account(region, prefix, pw_prefix)
+                except Exception:
+                    created = None
+                if created and created.get("uid"):
+                    break
+                created = None
+                if attempt < cls.MAX_ATTEMPTS_PER_ACCOUNT:
+                    time.sleep(cls.RETRY_DELAY_SECONDS)
+            if created and created.get("uid"):
+                acc = cls._normalise(created, active_mode)
+                accounts.append(acc)
+                cls._emit(callback, f"✅ Generated account {len(accounts)}/{count} (UID {acc['uid']})")
+            else:
+                cls._emit(callback, f"⚠️ Account {slot}/{count} failed after {cls.MAX_ATTEMPTS_PER_ACCOUNT} attempts; continuing with {len(accounts)}")
+            if slot < count:
+                time.sleep(0.5)
+        cls._emit(callback, f"🏁 Generation finished: {len(accounts)}/{count} accounts")
+        return accounts
+
+
+def build_login_and_data_payloads(access_token, open_id, region, account_uid=None, account_name=""):
+    """Build the payloads a guest login needs, without any network I/O.
+
+    Returns {"login_payload": bytes, "data_payload": bytes|None, "region": str}:
+    - "login_payload" is the serialised MajorLogin request built by
+      build_login_payload() for this access token / open id / region.
+    - "data_payload" is the serialised GetLoginData request (PorTs_pb2
+      schema, rebuilt 2026-12-08) when account_uid is given, else None.
+    Pure builder: performs no requests. No in-tree caller exists yet
+    (ariyan_parallel_app.py imports this name for API compatibility with
+    the original pack); defined here so the import succeeds and the
+    builder lives next to the code it wraps.
+    """
+    login_payload = build_login_payload(access_token, open_id, region)
+    data_payload = None
+    if account_uid is not None:
+        from PorTs_pb2 import GetLoginData
+        msg = GetLoginData()
+        msg.AccountUID = int(account_uid)
+        msg.Region = str(region).upper()
+        if account_name:
+            msg.AccountName = str(account_name)
+        data_payload = msg.SerializeToString()
+    return {
+        "login_payload": login_payload,
+        "data_payload": data_payload,
+        "region": str(region).upper(),
+    }
+

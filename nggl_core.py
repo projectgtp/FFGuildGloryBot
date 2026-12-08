@@ -538,6 +538,16 @@ def _load_token_cache():
         _token_cache_memo = _json_deserializer(data)
         _token_cache_memo_time = now
         return _token_cache_memo
+    except RuntimeError as exc:
+        # FAIL FAST (Group B1 follow-up): the cache file is encrypted
+        # but GOJO_STORAGE_KEY is unset/invalid, so it cannot be read.
+        # This must NOT fall into the memory-only path below — silently
+        # running without the cache would hide a config error and lose
+        # every saved session on restart. Surface it and stop.
+        raise RuntimeError(
+            "GOJO token cache cannot be read: GOJO_STORAGE_KEY is not set "
+            "or invalid. Set GOJO_STORAGE_KEY to the 64-hex-char storage "
+            "key and restart.") from exc
     except (OSError, ValueError, TypeError, RecursionError):
         _token_cache_memo = {}; _token_cache_memo_time = now
         _token_cache_disk_unreadable = True
@@ -558,6 +568,15 @@ def _save_token_cache(cache):
         import gojo_storage
         gojo_storage.write_text_file(
             TOKEN_CACHE_FILE, json.dumps(cache, indent=2, default=_json_serializer))
+    except RuntimeError as exc:
+        # FAIL FAST (Group B1 follow-up): no storage key, so the cache
+        # cannot be written encrypted — and no write path may produce
+        # plaintext. Do NOT fall back to memory-only here: that would
+        # silently hide the missing key and lose sessions on restart.
+        raise RuntimeError(
+            "GOJO token cache cannot be saved: GOJO_STORAGE_KEY is not set "
+            "or invalid. Set GOJO_STORAGE_KEY to the 64-hex-char storage "
+            "key and restart.") from exc
     except (OSError, ValueError, TypeError) as exc:
         # Do not discard unsaved entries when the normal short memo TTL ends.
         _token_cache_disk_unreadable = True
@@ -2823,7 +2842,7 @@ def _get_region_url(region):
 def _create_clan_payload(clan_id):
     if not _CLAN_PB_AVAILABLE: return None
     try:
-        msg = reqClan_pb2.MyMessage(); msg.field_1 = int(clan_id)
+        msg = reqClan_pb2.ReqClanMessage(); msg.field_1 = int(clan_id)
         return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(
             pad(msg.SerializeToString(), AES.block_size))
     except Exception: return None
@@ -3434,22 +3453,34 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             _prog("❌ No accounts created."); return []
 
         try:
-            existing = []
-            if os.path.exists(ACCOUNTS_FILE):
-                try:
-                    with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                        existing = json.load(f) or []
-                        if not isinstance(existing, list): existing = []
-                except Exception: existing = []
+            import gojo_storage
+            # Audit C10, with Group B1's H1 (key mandatory): accounts.json
+            # holds uid+password records and is written ENCRYPTED via
+            # gojo_storage (AES-256-GCM, atomic, 0600). save_json_file
+            # raises RuntimeError without GOJO_STORAGE_KEY — fail fast,
+            # never plaintext. load_json_file still reads legacy plaintext
+            # files (one-time migration). Raw json.load readers elsewhere
+            # (app.py:204-221, homer_auto_equip.py:534-545,
+            # homer_player/skilluse.py:141-164) cannot read an encrypted
+            # file; recorded as follow-up — they must switch to
+            # gojo_storage.load_json_file. They degrade gracefully today
+            # (each catches the parse error and returns no accounts).
+            try:
+                existing = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[])
+            except (OSError, ValueError):
+                existing = []
+            if not isinstance(existing, list):
+                existing = []
             known = {str(a.get("uid")) for a in existing if isinstance(a, dict)}
             for a in created:
                 u = str(a['auth_uid'])
                 if u not in known:
                     existing.append({"uid": u, "password": a['auth_password'],
                                      "region": region, "clan_id": clan_id})
-            with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-                json.dump(existing, f, indent=2)
+            gojo_storage.save_json_file(ACCOUNTS_FILE, existing)
             _prog(f"📦 {len(created)} accounts saved")
+        except RuntimeError:
+            raise
         except Exception as e:
             _prog(f"⚠️ save: {e}")
 
@@ -3476,9 +3507,15 @@ def load_accounts():
     accounts = []
     if os.path.exists(ACCOUNTS_FILE):
         try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list): accounts = [a for a in data if isinstance(a, dict)]
+            import gojo_storage
+            # Reads encrypted files (via gojo_storage) and legacy
+            # plaintext files alike. Raises RuntimeError when the file
+            # is encrypted but GOJO_STORAGE_KEY is unset — fail fast,
+            # never silently return no accounts.
+            data = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[])
+            if isinstance(data, list): accounts = [a for a in data if isinstance(a, dict)]
+        except RuntimeError:
+            raise
         except Exception as e: print_error(f"load: {e}")
     if not accounts and FALLBACK_UID and FALLBACK_PASSWORD:
         accounts.append({"uid": FALLBACK_UID, "password": FALLBACK_PASSWORD})

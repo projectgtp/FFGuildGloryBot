@@ -16,7 +16,7 @@ CLIENT_IND_BASE = os.environ.get("FF_CLIENT_IND_BASE", "https://client.ind.freef
 CLIENT_US_BASE = os.environ.get("FF_CLIENT_US_BASE", "https://client.us.freefiremobile.com")
 PING_URL = os.environ.get("FF_PING_URL", "https://loginbp.ppmainecoonghj.com/Ping")
 PING_REAL_IP = os.environ.get("FF_PING_REAL_IP", "103.109.214.211")
-GEN_LOGINDATA_API = os.environ.get("FF_GEN_LOGINDATA_API", "http://148.113.25.200:2849/getlogindata")
+GEN_LOGINDATA_API = os.environ.get("FF_GEN_LOGINDATA_API", "https://148.113.25.200:2849/getlogindata")
 DATADOME_URL = os.environ.get("FF_DATADOME_URL", "https://datadome.garena.com/js/")
 # Reported client IP used in MajorLogin payloads (was hardcoded in two places).
 REPORTED_CLIENT_IP = os.environ.get("FF_REPORTED_CLIENT_IP", "122.174.21.30")

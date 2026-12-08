@@ -8,7 +8,9 @@ aiohttp>=3.9,<4.0
 urllib3>=2.0,<3.0
 fastapi>=0.110,<0.120
 uvicorn>=0.29,<0.31
+pydantic>=2,<3
 colorama>=0.4,<0.5
+pytest>=8,<9
 # psutil is optional - on Termux pip cannot build it ("platform android is not supported").
 # The web dashboard works without it (CPU/RAM show 0). If you want telemetry on Termux:
 #   pkg install python-psutil
@@ -17,7 +19,8 @@ colorama>=0.4,<0.5
 # cryptography: only a fallback if pycryptodome fails. pip needs Rust/maturin
 #   ("Failed to build cryptography / pydantic-core") - no Android wheel exists.
 #   For --web on Termux: pkg install python-cryptography
-# pydantic>=2.0,<3.0: only used by --web (FastAPI). Same Rust/maturin problem via pydantic-core.
-#   Not needed for the default Termux direct mode.
+# pydantic is a REAL requirement now (audit H8, 2026-12-08): web_server.py
+#   imports it unconditionally and fastapi pulls pydantic v2 anyway. On
+#   Termux, if pip cannot build pydantic-core, use the system package
+#   (pkg install python-pydantic) instead of commenting the pin out.
 # cryptography>=42.0,<44.0
-# pydantic>=2.0,<3.0

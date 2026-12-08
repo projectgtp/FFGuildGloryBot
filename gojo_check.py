@@ -36,13 +36,24 @@ PROJECT_MODULES = [
     "nggl_core", "br_engine", "br_shared", "gojo_secrets",
     "gojo_endpoints", "gojo_storage", "gojo_logging",
     "FYTFF_pb2", "my_message_pb2",
+    # Restored 2026-12-08: the Ariyan parallel stack, re-enabled after
+    # its security fixes (audit C4/H3/H4, H11/H12, M21).
+    "ariyan_parallel_app", "ariyan_br_engine",
+    # Rebuilt 2026-12-08 (parallel workers): the gameplay modules the
+    # parallel stack needs. These files must exist for --parallel to
+    # run; until the rebuild lands them, --check reports them MISSING.
+    "game", "thunderFF_pb2", "ARIYANFF_pb2", "infoClan_pb2",
 ]
 # Modules the original pack never shipped; code paths that need them
 # fail fast with a clear error instead of an ImportError at startup.
 # FYTFF_pb2 and my_message_pb2 were reconstructed (see proto/) and are
 # no longer in this list.
-KNOWN_MISSING = ["ARIYANFF_pb2", "infoClan_pb2",
-                 "udp_message_ids", "game", "thunderFF_pb2"]
+# Restored 2026-12-08: game, thunderFF_pb2, ARIYANFF_pb2 and infoClan_pb2
+# left this list — they are now provided by the rebuild (see
+# PROJECT_MODULES above) instead of being known-missing.
+# udp_message_ids stays: homer_player/ff_udp.py imports it optionally
+# (guarded; falls back to CMD_<n> names when it is missing).
+KNOWN_MISSING = ["udp_message_ids"]
 
 
 def run_check():

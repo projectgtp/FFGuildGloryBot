@@ -3,6 +3,7 @@ Provides REST APIs for Auth, Client Panel, Coupon Engine, and Admin Command Cent
 """
 
 import os
+import re
 import sys
 try:
     import psutil
@@ -150,6 +151,72 @@ def clear_failed_login(client_ip: str):
     db.clear_failed_login_db(client_ip)
 
 
+# --- Per-action rate limiting (audit H6) ---
+# Login/register already have the persistent 5-fails/15-min SQLite lock
+# above. Coupon redeem, shop buy, squad launch, and admin endpoints had
+# none, so they share this simple in-memory per-IP window limiter:
+# same shape (a small attempt budget inside a time window), process-
+# local only — a restart clears it, unlike the login lock. Limits are
+# deliberately generous for real use and tight for guessing/brute force.
+_ACTION_RATE_LIMITS = {}  # (client_ip, action_key) -> [epoch timestamps]
+
+
+def _check_action_rate_limit(client_ip: str, action_key: str,
+                             max_calls: int, window_seconds: int):
+    now = time.time()
+    key = (str(client_ip), action_key)
+    hits = [t for t in _ACTION_RATE_LIMITS.get(key, []) if now - t < window_seconds]
+    if len(hits) >= max_calls:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many {action_key} requests - try again later.")
+    hits.append(now)
+    _ACTION_RATE_LIMITS[key] = hits
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+# --- Input validation for squad launch (audit M4) ---
+# Region must be one the code actually supports: nggl_core
+# REGION_ROTATION_LIST (IND/ID/SG/TH/MY/VN/PH) plus BD/ME, which
+# gojox_gen.set_server_region() handles explicitly. Anything else is
+# rejected here, before the region reaches squad_runner filenames or
+# protocol payloads. Guild IDs are digits only (db also strips to
+# digits); guild names are short plain text, no control characters.
+SUPPORTED_REGIONS = {"IND", "BD", "ME", "ID", "SG", "TH", "MY", "VN", "PH"}
+_GUILD_NAME_RE = re.compile(r"^[\w .\-']{1,64}$")
+
+
+def _validate_guild_name(guild_name: str) -> str:
+    name = (guild_name or "").strip()
+    if len(name) > 64:
+        raise HTTPException(status_code=400, detail="Guild name must be at most 64 characters")
+    if name and not _GUILD_NAME_RE.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Guild name may only contain letters, digits, spaces, and . - _ '")
+    return name
+
+
+def _validate_launch_request(req: "LaunchSquadRequest"):
+    region = (req.region or "").strip().upper()
+    if region not in SUPPORTED_REGIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported region '{req.region}' - supported regions: {', '.join(sorted(SUPPORTED_REGIONS))}")
+    guild_id = (req.guild_id or "").strip()
+    if not guild_id.isdigit() or len(guild_id) > 20:
+        raise HTTPException(
+            status_code=400, detail="Guild ID must be 1-20 digits")
+    guild_name = _validate_guild_name(req.guild_name or "")
+    mode = (req.mode or "BR").strip().upper()
+    if mode not in ("BR", "CS"):
+        raise HTTPException(status_code=400, detail="Mode must be BR or CS")
+    return region, guild_id, guild_name, mode
+
+
 # Cryptographic Session Auth Dependency (Anti-Cracking / Anti-ID Manipulation)
 def get_current_user(authorization: Optional[str] = Header(None)):
     if not authorization:
@@ -171,14 +238,19 @@ def require_admin(request: Request, user: dict = Depends(get_current_user)):
         client_ip = request.client.host if request.client else "unknown"
         logger.warning("Unauthorized Admin attempt blocked for a user from an IP")
         raise HTTPException(status_code=403, detail="Forbidden: Master Admin privileges required")
+    # Audit H6: admin endpoints are rate-limited too (120 calls/min/IP),
+    # so a stolen admin token cannot be hammered without limit.
+    _check_action_rate_limit(_client_ip(request), "admin", 120, 60)
     return user
 
 
 # --- 1. AUTH ROUTES ---
 @app.post("/api/auth/register")
 def register(req: RegisterRequest, request: Request):
-    # v7 multi-user: open signup can be closed with ALLOW_PUBLIC_REGISTER=false.
-    if os.environ.get("ALLOW_PUBLIC_REGISTER", "true").strip().lower() in ("false", "0", "no"):
+# v7 multi-user: open signup can be closed with ALLOW_PUBLIC_REGISTER=false.
+    # Default is CLOSED (audit H6): open registration let anyone claim
+    # the free signup token. Set ALLOW_PUBLIC_REGISTER=true to re-open.
+    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() in ("false", "0", "no"):
         raise HTTPException(status_code=403, detail="Registration is closed - ask the admin to create your account")
     client_ip = request.client.host if request.client else "unknown"
     check_login_rate_limit(client_ip)
@@ -234,10 +306,14 @@ def client_status(user: dict = Depends(get_current_user)):
         live_info = squad_runner.TELEMETRY["running_tasks"].get(tid, {})
         td["telemetry"] = {
             "round": live_info.get("round", 1),
-            "ping_ms": live_info.get("ping_ms", 36),
-            "packets": live_info.get("round", 1) * 380,
-            "homer_skill": "Armed (Skill 5506 / Char 102000037)",
-            "movement": "Combat Circling / Zone Patrol",
+            # Audit M8: ping/packets/homer-skill/movement are NOT measured
+            # anywhere in the code (squad_runner only ever set a static
+            # ping_ms). Report them as unknown instead of constants
+            # (previously ping_ms 36, packets round*380, fixed strings).
+            "ping_ms": live_info.get("ping_ms"),
+            "packets": live_info.get("packets"),
+            "homer_skill": live_info.get("homer_skill") or "unknown",
+            "movement": live_info.get("movement") or "unknown",
             "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
             "auto_stop_at": live_info.get("deadline_at"),
             "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0
@@ -251,7 +327,11 @@ def client_status(user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/client/launch-squad")
-async def launch_squad(req: LaunchSquadRequest, user: dict = Depends(get_current_user)):
+async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = Depends(get_current_user)):
+    region, guild_id, guild_name, mode = _validate_launch_request(req)
+    # Audit H6: squad launch is rate-limited (10/hour/IP) on top of the
+    # 3-active-squad cap enforced atomically in the DB.
+    _check_action_rate_limit(_client_ip(request), "launch-squad", 10, 3600)
     fresh_user = db.get_user_by_id(user["id"])
     if fresh_user["tokens"] < 1:
         raise HTTPException(status_code=400, detail="Insufficient points! You need at least 1 token per squad.")
@@ -270,7 +350,7 @@ async def launch_squad(req: LaunchSquadRequest, user: dict = Depends(get_current
     # (db.create_squad_task_and_deduct): either both land or neither does.
     try:
         task = db.create_squad_task_and_deduct(
-            user["id"], req.region, req.guild_id, req.guild_name or "", mode=req.mode or "BR")
+            user["id"], region, guild_id, guild_name, mode=mode)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -288,14 +368,15 @@ async def launch_squad(req: LaunchSquadRequest, user: dict = Depends(get_current
 
 @app.patch("/api/client/task/{task_id}/guild-name")
 def update_task_guild_name(task_id: int, req: UpdateGuildNameRequest, user: dict = Depends(get_current_user)):
+    guild_name = _validate_guild_name(req.guild_name)
     task = db.get_squad_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     if task["user_id"] != user["id"] and user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized")
-    updated = db.update_squad_guild_name(task_id, req.guild_name)
+    updated = db.update_squad_guild_name(task_id, guild_name)
     if task_id in squad_runner.TELEMETRY["running_tasks"]:
-        squad_runner.TELEMETRY["running_tasks"][task_id]["guild_name"] = req.guild_name
+        squad_runner.TELEMETRY["running_tasks"][task_id]["guild_name"] = guild_name
     return {"status": "ok", "task": updated}
 
 
@@ -336,14 +417,13 @@ def get_task_history(user: dict = Depends(get_current_user)):
 def convert_points_to_coupon(req: ConvertPointsRequest, user: dict = Depends(get_current_user)):
     if req.points <= 0:
         raise HTTPException(status_code=400, detail="Points must be greater than 0")
-    fresh_user = db.get_user_by_id(user["id"])
-    if fresh_user["tokens"] < req.points:
-        raise HTTPException(status_code=400, detail="Insufficient token balance")
-
-    # Deduct points from user
-    db.update_user_tokens(user["id"], -req.points)
-    # Create coupon
-    coupon = db.create_coupon(req.points, created_by_id=user["id"], prefix="GOJO")
+    # Audit H10: balance check + deduct + coupon create run inside one
+    # DB transaction (db.convert_points_to_coupon, BEGIN IMMEDIATE), so
+    # two concurrent converts cannot both pass the balance check.
+    try:
+        coupon = db.convert_points_to_coupon(user["id"], req.points)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     return {
         "status": "ok",
@@ -353,7 +433,11 @@ def convert_points_to_coupon(req: ConvertPointsRequest, user: dict = Depends(get
 
 
 @app.post("/api/client/redeem-coupon")
-def redeem_coupon(req: RedeemCouponRequest, user: dict = Depends(get_current_user)):
+def redeem_coupon(req: RedeemCouponRequest, request: Request, user: dict = Depends(get_current_user)):
+    # Audit H6: coupon codes are guessable strings; limit redeem
+    # attempts to 10 per 15 minutes per IP (same shape as the login
+    # 5-fails/15-min lock). The redeem itself is already atomic in db.
+    _check_action_rate_limit(_client_ip(request), "redeem-coupon", 10, 900)
     points, message = db.redeem_coupon_code(req.code, user["id"])
     if not points:
         raise HTTPException(status_code=400, detail=message)
@@ -370,16 +454,15 @@ def redeem_coupon(req: RedeemCouponRequest, user: dict = Depends(get_current_use
 @app.get("/api/client/stats")
 def client_stats(user: dict = Depends(get_current_user)):
     tasks = db.get_user_squad_tasks(user["id"]) or []
-    total_glory = sum(int(t.get("glory_gained") or 0) for t in tasks)
+    # Audit C7: glory is NOT measured anywhere in the code — the old
+    # total was fabricated (+100 per match from stdout/exit code) and
+    # has been removed. Report null/unknown until a server-parsed glory
+    # value exists. Live behaviour is UNVERIFIED: no such value exists
+    # in the codebase today.
     active = [t for t in tasks if str(t.get("status") or "").lower() in ("pending", "matching", "generating", "joining", "running")]
-    # Glory per hour: from live telemetry uptime of active tasks, fallback to total.
-    _hours = 0.0
-    for t in active:
-        _live = squad_runner.TELEMETRY["running_tasks"].get(t["id"], {})
-        if _live.get("started_at"):
-            _hours += max(0.0, (time.time() - _live["started_at"]) / 3600.0)
-    return {"status": "ok", "total_glory": total_glory, "total_tasks": len(tasks),
-            "active_squads": len(active), "glory_per_hour": round(total_glory / _hours, 1) if _hours > 0 else 0,
+    return {"status": "ok", "total_glory": None, "total_tasks": len(tasks),
+            "active_squads": len(active), "glory_per_hour": None,
+            "glory_note": "Glory is not measured: no server-parsed glory value exists in this build.",
             "tokens": db.get_user_by_id(user["id"])["tokens"]}
 
 @app.get("/api/shop/packs")
@@ -388,7 +471,9 @@ def shop_packs(user: dict = Depends(get_current_user)):
             "pay_to": os.environ.get("BKASH_NUMBER", ""), "pay_note": "Pay via bKash/Nagad to the admin number, then submit your txn ID below. Admin approves and tokens are added."}
 
 @app.post("/api/shop/buy")
-def shop_buy(req: BuyRequest, user: dict = Depends(get_current_user)):
+def shop_buy(req: BuyRequest, request: Request, user: dict = Depends(get_current_user)):
+    # Audit H6: limit purchase-request submissions to 5 per 15 min/IP.
+    _check_action_rate_limit(_client_ip(request), "shop-buy", 5, 900)
     if not req.txn_id.strip():
         raise HTTPException(status_code=400, detail="Transaction ID is required")
     try:
@@ -507,10 +592,10 @@ def admin_telemetry(admin: dict = Depends(require_admin)):
                 "guild_name": gname,
                 "region": t["region"],
                 "squads_count": 0,
-                "glory_gained": 0
+                # Audit C7: glory is not measured; null, not 0-as-measured.
+                "glory_gained": None
             }
         guild_stats[gid]["squads_count"] += 1
-        guild_stats[gid]["glory_gained"] += (t.get("glory_gained") or 0)
 
     enriched_active_tasks = []
     for t in active_tasks:
@@ -519,10 +604,11 @@ def admin_telemetry(admin: dict = Depends(require_admin)):
         live_info = squad_runner.TELEMETRY["running_tasks"].get(tid, {})
         td["telemetry"] = {
             "round": live_info.get("round", 1),
-            "ping_ms": live_info.get("ping_ms", 36),
-            "packets": live_info.get("round", 1) * 380,
-            "homer_skill": "Armed (Skill 5506 / Char 102000037)",
-            "movement": "Combat Circling / Zone Patrol",
+            # Audit M8: see client_status above — no measured values exist.
+            "ping_ms": live_info.get("ping_ms"),
+            "packets": live_info.get("packets"),
+            "homer_skill": live_info.get("homer_skill") or "unknown",
+            "movement": live_info.get("movement") or "unknown",
             "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
             "auto_stop_at": live_info.get("deadline_at"),
             "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0
@@ -534,7 +620,9 @@ def admin_telemetry(admin: dict = Depends(require_admin)):
         "active_bots": squad_runner.TELEMETRY["active_bots"],
         "active_squads": squad_runner.TELEMETRY["active_squads"],
         "guilds_boosted": list(guild_stats.values()),
-        "total_glory_farmed": squad_runner.TELEMETRY["total_glory_farmed"],
+        # Audit C7: glory is not measured; null, not a fabricated total.
+        "total_glory_farmed": None,
+        "glory_note": "Glory is not measured: no server-parsed glory value exists in this build.",
         "system_ram_mb": {
             "used": _mem_used,
             "total": _mem_total,
@@ -555,6 +643,9 @@ def index_page():
 
 
 if __name__ == "__main__":
+    # Audit M6 (2026-12-08): load .env here too, not only via main.py.
+    from gojo_env import load_dotenv
+    load_dotenv()
     import uvicorn
     import threading
 

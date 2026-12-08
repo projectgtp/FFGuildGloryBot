@@ -3,6 +3,20 @@
 JWT payloads are read only to reject obvious expiry or inconsistent account
 metadata. Their signature is not verified here and passing these checks does
 not establish that a server will still accept the cached session.
+
+LIMITATION (audit M1) — JWT SIGNATURES ARE NEVER VERIFIED: this module
+decodes the JWT payload with no signature check, so a cached entry whose
+payload was tampered with (or forged outright) passes as long as its
+claims look plausible. The TTL / exp / nbf / account-id / region checks
+below are enforced on every cache-read path, but they are NOT proof the
+token is genuine — only the game server can establish that, when the
+cached session is actually used. Verifying a signature would need the
+server's signing key, which this project does not have, so do NOT claim
+this module authenticates cached sessions. The only remaining consumer
+is nggl_core.py (cache_get and _cached_login_compatible); the ariyan
+consumers are quarantined. Both nggl_core read paths gate on
+valid_session() before trusting an entry, and matches_login() is only
+ever called after valid_session() passes.
 """
 import base64
 import binascii

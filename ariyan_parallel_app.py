@@ -65,13 +65,33 @@ try:
     import ARIYANFF_pb2
 except ImportError:
     ARIYANFF_pb2 = None
-import reqClan_pb2
+try:
+    import reqClan_pb2
+except ImportError:
+    # Audit C2 note (2026-12-08): this import sat unguarded between two
+    # guarded ones, so the dashboard failed to start when the module was
+    # missing. Guarded like its neighbours; reqClan_pb2 has no live use
+    # in this file (only nggl_core.py:2826 uses the rebuilt module), so
+    # None here only affects code that references it directly.
+    reqClan_pb2 = None
 try:
     import infoClan_pb2
 except ImportError:
     infoClan_pb2 = None
 from message_ids import MESSAGE_ID_TO_NAME
-from guest_generator import AccountGenerator, build_login_and_data_payloads
+# Fixed 2026-12-08 (AccountGenerator blocker): guest_generator.py now
+# defines AccountGenerator (thin wrapper over its module-level
+# create_account()/get_token()/major_login() flow) and
+# build_login_and_data_payloads, so this import succeeds. The guard stays
+# so the dashboard still starts when the guest module itself cannot load
+# (e.g. gojo_secrets raises RuntimeError when the GOJO_* env vars are
+# missing); generation then fails fast with a clear message while
+# AccountGenerator is None.
+try:
+    from guest_generator import AccountGenerator, build_login_and_data_payloads
+except (ImportError, RuntimeError):
+    AccountGenerator = None
+    build_login_and_data_payloads = None
 
 # ==================== CONFIGURATION ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -514,18 +534,29 @@ def save_users(users: dict):
 
 
 def load_coupons() -> dict:
-    if not os.path.exists(COUPONS_FILE):
-        default_coupons = {
-            "ARIYAN-PRO-GLORY": {"credits": 500, "created": time.time(), "used_by": None},
-            "ARIYAN-WELCOME": {"credits": 50, "created": time.time(), "used_by": None},
-        }
-        save_coupons(default_coupons)
-        return default_coupons
+    # Audit H3 (2026-12-08): NO seeded default coupons. This function
+    # used to create two redeemable coupons (500 and 50 credits) on
+    # first run; anyone with the public repo could register and claim
+    # them. Coupons now exist only when an admin creates them
+    # (api_admin_create_coupon). The two seeded codes are also stripped
+    # from an existing coupons.json, so a file written by the old code
+    # cannot keep honouring them.
     try:
         with open(COUPONS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            coupons = json.load(f)
     except Exception:
         return {}
+    if not isinstance(coupons, dict):
+        return {}
+    removed = [c for c in ("ARIYAN-PRO-GLORY", "ARIYAN-WELCOME") if c in coupons]
+    if removed:
+        for c in removed:
+            coupons.pop(c, None)
+        try:
+            save_coupons(coupons)
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
+    return coupons
 
 
 def save_coupons(coupons: dict):
@@ -564,19 +595,119 @@ def _verify_password(pw: str, stored: str) -> bool:
             return hmac.compare_digest(dk.hex(), expected)
         except Exception:
             return False
-    # Legacy unsalted SHA256 stored hashes
-    return hmac.compare_digest(hashlib.sha256(pw.encode()).hexdigest(), stored)
+    # FAIL CLOSED (audit M2, matching db.py): the old plain unsalted-
+    # SHA-256 fallback was removed. A legacy unsalted row no longer
+    # logs in; its owner must reset the password (admin creates a new
+    # account / change-password flow). Never accept a bare hex digest
+    # as a password hash again. Salted-SHA-256 legacy rows are still
+    # accepted and upgraded to PBKDF2 on login (see api_login).
+    if "$" in stored:
+        salt, expected_hash = stored.split("$", 1)
+        actual_hash = hashlib.sha256((salt + pw).encode()).hexdigest()
+        return hmac.compare_digest(actual_hash, expected_hash)
+    return False
 
 
 def _make_session_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+# ==================== SESSION AUTH & RATE LIMITING ====================
+# Audit C4/H4 (2026-12-08): every bot-control API now requires an
+# authenticated session, and sessions actually expire server-side.
+# Pattern mirrors web_server.py / db.py: Bearer token (also accepted
+# from the dashboard's "session" cookie), expiry-checked on every
+# call, admin role enforced where the route is admin-only.
+#   * SESSION_TTL_SECONDS = 7 days — the same 7-day default
+#     db.create_user_session() uses for the web server.
+#   * Auth rate limiting is IN-MEMORY (this app keeps its own JSON
+#     stores — users.json, not gojo.db — so there is no persistent
+#     login_attempts table to reuse). Same policy shape as the web
+#     server's persistent lock: 5 failed attempts = 15-minute lock
+#     per IP. A restart clears it, unlike the web server's SQLite lock.
+#   * Logout/invalidate deletes the token at once (api_logout).
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+_AUTH_FAIL_WINDOW_SECONDS = 900  # 15 minutes
+_AUTH_MAX_FAILS = 5
+_AUTH_ATTEMPTS: Dict[str, list] = {}  # client ip -> [epoch of failed auth attempt]
+
+
+def _client_ip(request) -> str:
+    try:
+        return str(request.remote or "unknown")
+    except Exception:
+        return "unknown"
+
+
+def _auth_locked(client_ip: str) -> bool:
+    now = time.time()
+    hits = [t for t in _AUTH_ATTEMPTS.get(client_ip, []) if now - t < _AUTH_FAIL_WINDOW_SECONDS]
+    _AUTH_ATTEMPTS[client_ip] = hits
+    return len(hits) >= _AUTH_MAX_FAILS
+
+
+def _record_auth_failure(client_ip: str) -> None:
+    now = time.time()
+    hits = [t for t in _AUTH_ATTEMPTS.get(client_ip, []) if now - t < _AUTH_FAIL_WINDOW_SECONDS]
+    hits.append(now)
+    _AUTH_ATTEMPTS[client_ip] = hits
+
+
+def _clear_auth_failures(client_ip: str) -> None:
+    _AUTH_ATTEMPTS.pop(client_ip, None)
+
+
+def _session_token_from_request(request) -> Optional[str]:
+    # Bearer token first (web_server.py pattern), dashboard cookie second.
+    auth = request.headers.get("Authorization", "") if request.headers is not None else ""
+    if auth:
+        parts = auth.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+    return request.cookies.get("session")
+
+
 def _current_user(request):
-    token = request.cookies.get("session")
+    token = _session_token_from_request(request)
     if not token or token not in _sessions:
         return None
-    return _sessions[token]
+    session = _sessions[token]
+    # Audit H4: the stored "created" timestamp is now actually checked.
+    # Sessions without one (pre-fix) are treated as expired — fail closed.
+    created = session.get("created")
+    if created is None or time.time() - float(created) > SESSION_TTL_SECONDS:
+        _sessions.pop(token, None)
+        return None
+    return session
+
+
+def _invalidate_session(request) -> None:
+    token = _session_token_from_request(request)
+    if token:
+        _sessions.pop(token, None)
+
+
+def _unauthorized_response():
+    return aiohttp.web.json_response(
+        {"ok": False, "error": "Not authenticated"}, status=401)
+
+
+def _forbidden_response():
+    return aiohttp.web.json_response(
+        {"ok": False, "error": "Admin privileges required"}, status=403)
+
+
+def _require_user(request):
+    """Return the session user, or None (caller returns 401)."""
+    return _current_user(request)
+
+
+def _require_admin(request):
+    """Return the session user if admin, else None (caller returns 403)."""
+    user = _current_user(request)
+    if not user or not user.get("is_admin"):
+        return None
+    return user
 
 
 # ==================== TEAMS STORAGE ====================
@@ -1799,6 +1930,10 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         bot_state.log(s, "info")
 
     try:
+        if AccountGenerator is None:
+            _prog("❌ Account generation unavailable: guest_generator could not be loaded (check the GOJO_* env vars are set).")
+            bot_state.create_meta["active"] = False
+            return []
         _prog(f"🚀 [ARIYAN GENERATOR] Initializing Active Guest Generation ({count} bots, Region: {region})...")
         bot_state.create_meta["step"] = 2
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
@@ -1983,6 +2118,9 @@ async def api_ping(request):
 
 
 async def api_stats(request):
+    # Audit C4: fleet state is authenticated — it lists live accounts.
+    if not _require_user(request):
+        return _unauthorized_response()
     accs = list(bot_state.accounts.values())
     online = sum(
         1 for a in accs
@@ -2055,6 +2193,9 @@ async def api_stats(request):
 
 
 async def api_state(request):
+    # Audit C4: fleet state is authenticated.
+    if not _require_user(request):
+        return _unauthorized_response()
     data = {
         "creating": bot_state.creating,
         "create_meta": bot_state.create_meta,
@@ -2066,6 +2207,9 @@ async def api_state(request):
 
 
 async def api_progress(request):
+    # Audit C4: creation progress is authenticated.
+    if not _require_user(request):
+        return _unauthorized_response()
     return aiohttp.web.json_response({
         "creating": bot_state.creating,
         "create_meta": bot_state.create_meta,
@@ -2074,11 +2218,17 @@ async def api_progress(request):
 
 
 async def api_logs_clear(request):
+    # Audit C4: admin-only — wiping the fleet log is a control action.
+    if not _require_admin(request):
+        return _forbidden_response()
     bot_state.logs = []
     return aiohttp.web.json_response({"ok": True})
 
 
 async def api_create_team(request):
+    # Audit C4: admin-only — spawns guest-account generation.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         region = str(body.get("region", "BD")).upper()
@@ -2094,6 +2244,9 @@ async def api_create_team(request):
 
 
 async def api_account_add(request):
+    # Audit C4: admin-only — starts a worker for an arbitrary uid+password.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
@@ -2108,6 +2261,9 @@ async def api_account_add(request):
 
 
 async def api_account_delete(request):
+    # Audit C4: admin-only — cancels workers and drops accounts.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
@@ -2130,6 +2286,9 @@ async def api_account_delete(request):
 
 
 async def api_account_refresh(request):
+    # Audit C4: admin-only — triggers a live profile refresh.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
@@ -2140,6 +2299,9 @@ async def api_account_refresh(request):
 
 
 async def api_account_pause(request):
+    # Audit C4: admin-only — pauses a bot worker.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
@@ -2150,6 +2312,9 @@ async def api_account_pause(request):
 
 
 async def api_account_pause_all(request):
+    # Audit C4: admin-only — pauses the whole fleet.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         accs = list(bot_state.accounts.keys())
         all_paused = all(bot_state.is_paused(u) for u in accs) if accs else False
@@ -2162,6 +2327,9 @@ async def api_account_pause_all(request):
 
 
 async def api_account_restart(request):
+    # Audit C4: admin-only — restarts a bot worker with stored credentials.
+    if not _require_admin(request):
+        return _forbidden_response()
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
@@ -2219,13 +2387,22 @@ async def api_account_restart(request):
 
 # User Auth APIs
 async def api_register(request):
+    # Audit H4: rate-limited (5 fails / 15 min per IP, in-memory —
+    # see _auth_locked) and password floor raised 4 -> 8 chars to match
+    # the web server (web_server.py login/register, min 8).
+    ip = _client_ip(request)
+    if _auth_locked(ip):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Too many failed attempts - try again later"}, status=429)
     body = await request.json()
     u = str(body.get("username", "")).strip().lower()
     p = str(body.get("password", "")).strip()
-    if not u or len(p) < 4:
-        return aiohttp.web.json_response({"ok": False, "error": "Invalid username or password"})
+    if not u or len(p) < 8:
+        _record_auth_failure(ip)
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid username or password (min 8 chars)"})
     users = load_users()
     if u in users:
+        _record_auth_failure(ip)
         return aiohttp.web.json_response({"ok": False, "error": "Username already exists"})
     users[u] = {
         "password": _hash_password(p),
@@ -2239,13 +2416,20 @@ async def api_register(request):
 
 
 async def api_login(request):
+    # Audit H4: rate-limited (5 fails / 15 min per IP, in-memory).
+    ip = _client_ip(request)
+    if _auth_locked(ip):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Too many failed login attempts - try again later"}, status=429)
     body = await request.json()
     u = str(body.get("username", "")).strip().lower()
     p = str(body.get("password", "")).strip()
     users = load_users()
     user_rec = users.get(u)
     if not user_rec or not _verify_password(p, user_rec.get("password", "")):
+        _record_auth_failure(ip)
         return aiohttp.web.json_response({"ok": False, "error": "Invalid credentials"})
+    _clear_auth_failures(ip)
     if not str(user_rec.get("password", "")).startswith("pbkdf2$"):
         try:
             users[u]["password"] = _hash_password(p)
@@ -2253,16 +2437,21 @@ async def api_login(request):
         except Exception as _exc:
             logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     tok = _make_session_token()
-    _sessions[tok] = {"username": u, "is_admin": user_rec.get("is_admin", False)}
+    # Audit H4: sessions carry their creation time; _current_user
+    # enforces the 7-day expiry (SESSION_TTL_SECONDS).
+    _sessions[tok] = {"username": u, "is_admin": user_rec.get("is_admin", False), "created": time.time()}
     resp = aiohttp.web.json_response({"ok": True, "is_admin": user_rec.get("is_admin", False)})
-    resp.set_cookie("session", tok, max_age=86400 * 7, httponly=True)
+    # SameSite=Lax like the admin cookie; no Secure flag — the default
+    # bind is loopback HTTP (WEB_HOST 127.0.0.1), where Secure would
+    # break the cookie outright.
+    resp.set_cookie("session", tok, max_age=86400 * 7, httponly=True, samesite="Lax")
     return resp
 
 
 async def api_logout(request):
-    tok = request.cookies.get("session")
-    if tok and tok in _sessions:
-        del _sessions[tok]
+    # Audit H4: logout invalidates the session at once, whether it
+    # arrived as a cookie or a Bearer token.
+    _invalidate_session(request)
     resp = aiohttp.web.json_response({"ok": True})
     resp.del_cookie("session")
     return resp
@@ -2330,6 +2519,9 @@ async def api_start_guild(request):
 
 
 async def api_teams(request):
+    # Audit C4: team/account listings are authenticated.
+    if not _require_user(request):
+        return _unauthorized_response()
     teams = load_all_team_files()
     hist = _load_clan_history()
     now = time.time()
@@ -2436,6 +2628,9 @@ async def api_teams(request):
 
 
 async def api_team_delete(request):
+    # Audit C4: admin-only — cancels workers and deletes team files.
+    if not _require_admin(request):
+        return _forbidden_response()
     body = await request.json()
     gid = str(body.get("group_id") or body.get("clan_id") or "").strip()
     if not gid:
@@ -2485,11 +2680,15 @@ async def api_change_password(request):
     new_pw = str(body.get("new_password", "")).strip()
     if not old_pw or not new_pw:
         return aiohttp.web.json_response({"ok": False, "error": "Password required"})
-    if len(new_pw) < 4:
-        return aiohttp.web.json_response({"ok": False, "error": "New password too short (min 4)"})
+    if len(new_pw) < 8:
+        return aiohttp.web.json_response({"ok": False, "error": "New password too short (min 8)"})
     users = load_users()
     u = users.get(s["username"])
-    if not u or u.get("password") != _hash_password(old_pw):
+    # Fixed 2026-12-08: the old code compared the stored hash against
+    # _hash_password(old_pw), which mints a fresh random salt every
+    # call, so the comparison could never match and password change
+    # always failed. Verify with the constant-time checker instead.
+    if not u or not _verify_password(old_pw, u.get("password", "")):
         return aiohttp.web.json_response({"ok": False, "error": "Incorrect current password"})
     u["password"] = _hash_password(new_pw)
     users[s["username"]] = u
@@ -2759,6 +2958,9 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
 
 
 async def api_clan_info(request):
+    # Audit C4: live clan info is authenticated.
+    if not _require_user(request):
+        return _unauthorized_response()
     clan_id = str(request.rel_url.query.get("clan_id", "")).strip()
     region = str(request.rel_url.query.get("region", "BD")).strip() or "BD"
     force = request.rel_url.query.get("refresh") in ("1", "true", "yes")
@@ -2768,14 +2970,22 @@ async def api_clan_info(request):
 
 # Admin Panel APIs
 async def api_admin_login(request):
+    # Audit H4: rate-limited like the user login (5 fails / 15 min/IP).
+    ip = _client_ip(request)
+    if _auth_locked(ip):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Too many failed login attempts - try again later"}, status=429)
     try:
         body = await request.json()
         if not hmac.compare_digest(str(body.get("password", "")), ADMIN_PASSWORD):
+            _record_auth_failure(ip)
             return aiohttp.web.json_response({"ok": False, "error": "Incorrect admin password"})
+        _clear_auth_failures(ip)
         token = _make_session_token()
         _sessions[token] = {"username": "__admin__", "is_admin": True, "created": time.time()}
         resp = aiohttp.web.json_response({"ok": True})
-        resp.set_cookie("session", token, max_age=86400, httponly=True, samesite="Lax")
+        # Cookie lifetime matches the 7-day server-side session TTL.
+        resp.set_cookie("session", token, max_age=86400 * 7, httponly=True, samesite="Lax")
         return resp
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})

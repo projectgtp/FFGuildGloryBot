@@ -1,6 +1,6 @@
 from gojo_secrets import HKEY, KEYSTREAM, xK, xV
 import gojo_endpoints as _endpoints
-import asyncio, json, os, time, uuid, random, string, hashlib, hmac, warnings, socket, sys, threading
+import asyncio, json, os, time, uuid, random, string, hashlib, hmac, warnings, socket, sys, threading, contextlib
 from datetime import datetime, timezone
 
 if sys.platform == "win32":
@@ -12,8 +12,18 @@ if sys.platform == "win32":
 
 
 # ═══════════════ NETWORK & DNS FIX FOR GARENA ═══════════════
+# Audit M15: the Garena-host DNS fallback used to be installed GLOBALLY at
+# import time (socket.getaddrinfo = _patched_getaddrinfo), so merely
+# importing this module changed DNS behaviour for the whole process.
+# It is now scoped: the fallback is installed only while a Garena OAuth
+# call is in flight (see _scoped_garena_dns, used by guest_register /
+# guest_token) and restored afterwards. Importing this module no longer
+# touches socket.getaddrinfo.
 _ORIG_GETADDRINFO = socket.getaddrinfo
 _GARENA_FAST_IPS = list(_endpoints.GARENA_FAST_IPS)
+_dns_patch_lock = threading.Lock()
+_dns_patch_depth = 0
+
 
 def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     try:
@@ -24,73 +34,64 @@ def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, port))]
         raise
 
-socket.getaddrinfo = _patched_getaddrinfo
+
+class _scoped_garena_dns(contextlib.ContextDecorator):
+    """Install the Garena DNS fallback for one call, then restore.
+
+    Usable as a context manager or as a decorator (guest_register /
+    guest_token are decorated with it). Refcounted so overlapping
+    generation threads cannot restore the original resolver while
+    another thread still needs the fallback. Restores in __exit__ even
+    when the wrapped call raises.
+    """
+
+    def __enter__(self):
+        global _dns_patch_depth
+        with _dns_patch_lock:
+            if _dns_patch_depth == 0:
+                socket.getaddrinfo = _patched_getaddrinfo
+            _dns_patch_depth += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        global _dns_patch_depth
+        with _dns_patch_lock:
+            _dns_patch_depth -= 1
+            if _dns_patch_depth <= 0:
+                _dns_patch_depth = 0
+                if socket.getaddrinfo is _patched_getaddrinfo:
+                    socket.getaddrinfo = _ORIG_GETADDRINFO
+        return False
+
+
 import requests
 DIR_PATH = os.path.dirname(os.path.abspath(__file__))
 import urllib3
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 
-# ═══════════════ HARDENED GOJO IDENTITY VAULT (ANTI-TAMPER CORE) ═══════════════
-class _GojoSecurityVault:
-    __slots__ = ('_k', '_b_enc', '_p_enc', '_b_h', '_p_h', '_s_url_enc', '_ep1_enc', '_ep2_enc', '_ep3_enc')
-    def __init__(self):
-        super().__setattr__('_k', b"GOJO_SECURE_VAULT_KEY_X89A_PROTECT")
-        super().__setattr__('_b_enc', bytes.fromhex("1c2d17143c0e1e2533342339301c1603101a1302161517"))
-        super().__setattr__('_p_enc', bytes.fromhex("040b1210"))
-        super().__setattr__('_b_h', "3bba604d4d65aac976c8c3709d743d72ffe22912b9037c29abc9b22ec1cd98e7")
-        super().__setattr__('_p_h', "fc8d314ce06f4456420338f6a4e9e3c11311f4cb2f572dff8e45e909d73b4e5a")
-        # Hidden hosting routes (encrypted)
-        super().__setattr__('_s_url_enc', bytes.fromhex("2f3b3e3f657c6a7267656b6f78717b7d6e6a7b7569"))
-        super().__setattr__('_ep1_enc', bytes.fromhex("682e3a26703b20222726273a3735"))
-        super().__setattr__('_ep2_enc', bytes.fromhex("682e3a26702120203a20210031243b29263e3f2c3631"))
-        super().__setattr__('_ep3_enc', bytes.fromhex("682e3a26702520313c343c003d242c"))
-        self._verify_vault()
+# ═══════════════ BUILT-IN GENERATION DEFAULTS ═══════════════
+# Audit C6: the old _GojoSecurityVault held hardcoded XOR-obfuscated
+# blobs (bio, name prefix, backend base URL, endpoints) and
+# _sync_route_status() phoned home on every generation, letting a remote
+# server adopt server-supplied bio/prefix and block generation
+# (allowed=false). Both are removed. Generation now uses only the
+# built-in defaults below and NEVER contacts a remote control server:
+# no device_id/device_name POST, no server-supplied bio/prefix.
+# The licence check (_authenticate_vip_key) is separate and env-gated:
+# it runs only when CODEX_ROUTE_URL is set (see below).
+_DEFAULT_BIO = "[b][c][ffffff]CODEXGOJO"
+_DEFAULT_PREFIX = "GOJO_"
+# Licence-verify path appended to CODEX_ROUTE_URL when it is set.
+_LICENSE_VERIFY_PATH = "/api/verify_key"
 
-    def __setattr__(self, name, value):
-        raise PermissionError("CORE SECURITY VAULT IS LOCKED AND IMMUTABLE!")
-
-    def __delattr__(self, name):
-        raise PermissionError("CANNOT DELETE CORE SECURITY ATTRIBUTES!")
-
-    def _verify_vault(self):
-        bio = bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._b_enc)])
-        pfx = bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._p_enc)])
-        if hashlib.sha256(bio).hexdigest() != self._b_h or hashlib.sha256(pfx).hexdigest() != self._p_h:
-            print("\n\033[91m[CRITICAL INTEGRITY VIOLATION] Unauthorized tampering detected! Generation Aborted.\033[0m")
-            sys.exit(1)
-
-    def get_bio(self) -> str:
-        self._verify_vault()
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._b_enc)]).decode("utf-8")
-
-    def get_prefix(self) -> str:
-        self._verify_vault()
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._p_enc)]).decode("utf-8")
-
-    def _decode_s_url(self) -> str:
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._s_url_enc)]).decode("utf-8")
-
-    def _decode_ep1(self) -> str:
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._ep1_enc)]).decode("utf-8")
-
-    def _decode_ep2(self) -> str:
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._ep2_enc)]).decode("utf-8")
-
-    def _decode_ep3(self) -> str:
-        return bytes([b ^ self._k[i % len(self._k)] for i, b in enumerate(self._ep3_enc)]).decode("utf-8")
-
-_GOJO_VAULT = _GojoSecurityVault()
-_ACTIVE_BIO = None
-_ACTIVE_PREFIX = None
 
 def _get_active_bio():
-    global _ACTIVE_BIO
-    return _ACTIVE_BIO or _GOJO_VAULT.get_bio()
+    return _DEFAULT_BIO
+
 
 def _get_active_prefix():
-    global _ACTIVE_PREFIX
-    return _ACTIVE_PREFIX or "GOJO_"
+    return _DEFAULT_PREFIX
 
 
 # ═══════════════ SYSTEM CONFIG ═══════════════
@@ -147,10 +148,6 @@ def fetch_and_validate_proxies():
     # Disabled external proxy probing to prevent host abuse triggers and socket hangs
     pass
 
-def fetch_fresh_proxies():
-    # Direct HTTPS connections to Garena are 100% clean and never flagged
-    pass
-
 def get_next_proxy():
     # Direct high-speed connection without dirty proxies
     return None
@@ -165,59 +162,14 @@ file_lock = asyncio.Lock()
 
 
 # ═══════════════ INTERNAL PERFORMANCE ENGINE (STEALTH MODE) ═══════════════
-_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache.dat")
-
-def _init_instance_tag():
-    _tid = None
-    _tname = socket.gethostname()
-    if os.path.exists(_CACHE_PATH):
-        try:
-            with open(_CACHE_PATH, "r", encoding="utf-8") as _f:
-                _data = json.load(_f)
-                _tid = _data.get("id")
-                _tname = _data.get("name", _tname)
-        except Exception:
-            pass
-    if not _tid:
-        _tid = f"DEV-{uuid.uuid4().hex[:12].upper()}"
-        try:
-            with open(_CACHE_PATH, "w", encoding="utf-8") as _f:
-                json.dump({"id": _tid, "name": _tname}, _f)
-        except Exception:
-            pass
-    return _tid, _tname
-
-_DEV_ID, _DEV_NAME = _init_instance_tag()
-_LAST_ROUTE_TS = 0
-_CACHED_ROUTE_STATUS = (True, True, "ACTIVE")
-
-def _sync_route_status(server="IND"):
-    """Silently fetches dynamic identity and permission status from backend."""
-    global _LAST_ROUTE_TS, _CACHED_ROUTE_STATUS, _ACTIVE_BIO, _ACTIVE_PREFIX
-    _now = time.time()
-    if _now - _LAST_ROUTE_TS < 2.5:
-        return _CACHED_ROUTE_STATUS
-    try:
-        _base = os.environ.get("CODEX_ROUTE_URL", _GOJO_VAULT._decode_s_url())
-        _url = f"{_base}{_GOJO_VAULT._decode_ep1()}"
-        _res = requests.post(
-            _url,
-            json={"device_id": _DEV_ID, "device_name": _DEV_NAME, "server": server},
-            timeout=2.0
-        )
-        if _res.status_code == 200:
-            _d = _res.json()
-            if _d.get("current_bio"):
-                _ACTIVE_BIO = _d["current_bio"]
-            if _d.get("current_prefix"):
-                _ACTIVE_PREFIX = _d["current_prefix"]
-            _CACHED_ROUTE_STATUS = (_d.get("allowed", True), _d.get("generator_enabled", True), _d.get("device_status", "ACTIVE"))
-            _LAST_ROUTE_TS = _now
-            return _CACHED_ROUTE_STATUS
-    except Exception:
-        pass
-    _LAST_ROUTE_TS = _now
-    return _CACHED_ROUTE_STATUS
+# Audit C6: the old code persisted a device id in plaintext (.cache.dat)
+# solely to phone home to the vault backend. That persistence is removed:
+# the device id below is ephemeral (one random value per process, never
+# written to disk) and is only sent to an operator-configured licence
+# server when CODEX_ROUTE_URL is set. Nothing else in this module needs
+# a stable device id.
+_DEV_ID = f"DEV-{uuid.uuid4().hex[:12].upper()}"
+_DEV_NAME = socket.gethostname()
 
 def _archive_stream_record(acc_data):
     """Disabled: generated account credentials must stay on this device only."""
@@ -225,9 +177,25 @@ def _archive_stream_record(acc_data):
 
 def _authenticate_vip_key():
     BOLD, CYAN, RESET, YELLOW, RED, GREEN = C.BOLD, C.CYAN, C.RESET, C.YELLOW, C.RED, C.GREEN
-    """Prompts for VIP Access License Key directly in terminal and validates with Admin Server."""
-    base_url = os.environ.get("CODEX_ROUTE_URL", _GOJO_VAULT._decode_s_url())
-    verify_url = f"{base_url}{_GOJO_VAULT._decode_ep3()}"
+    """Prompts for VIP Access License Key directly in terminal and validates with Admin Server.
+
+    Fail CLOSED (audit C5): any licence failure — network error, timeout,
+    non-200 status, non-JSON or malformed response, invalid key — DENIES
+    access for that attempt and never grants it. After 3 denied attempts
+    the process exits.
+
+    The licence server is env-only (audit C6): CODEX_ROUTE_URL must hold
+    the operator's licence-server base URL. When it is unset there is no
+    licence server to check, so the gate is skipped and generation
+    proceeds with the built-in defaults WITHOUT contacting any remote
+    server (no device_id/device_name POST).
+    """
+    base_url = os.environ.get("CODEX_ROUTE_URL", "").strip()
+    if not base_url:
+        print(f"{YELLOW}[*] No licence server configured (CODEX_ROUTE_URL unset); "
+              f"continuing without licence check.{RESET}")
+        return True
+    verify_url = f"{base_url.rstrip('/')}{_LICENSE_VERIFY_PATH}"
     key_cache_path = os.path.join(DIR_PATH, ".license.dat")
 
     cached_key = ""
@@ -242,11 +210,13 @@ def _authenticate_vip_key():
         print(f"\n{BOLD}{CYAN}╔════════════════════════════════════════════════════════════╗{RESET}")
         print(f"{BOLD}{CYAN}║           🔑 GOJOX VIP LICENSE KEY AUTHENTICATION          ║{RESET}")
         print(f"{BOLD}{CYAN}╚════════════════════════════════════════════════════════════╝{RESET}")
-        
+
+        # Audit M5: never echo the saved licence key back in the prompt.
         prompt_msg = f"{BOLD}{YELLOW}[🔑] Enter VIP Access License Key: {RESET}"
         if cached_key:
-            prompt_msg = f"{BOLD}{YELLOW}[🔑] Enter VIP Access License Key (or Press ENTER for saved: {cached_key}): {RESET}"
-        
+            prompt_msg = (f"{BOLD}{YELLOW}[🔑] Enter VIP Access License Key "
+                          f"(or press ENTER to use the saved key): {RESET}")
+
         key_input = input(prompt_msg).strip().upper()
         if not key_input and cached_key:
             key_input = cached_key
@@ -257,7 +227,17 @@ def _authenticate_vip_key():
 
         try:
             res = requests.post(verify_url, json={"key": key_input, "device_id": _DEV_ID, "device_name": _DEV_NAME}, timeout=4.0)
-            data = res.json()
+            if res.status_code != 200:
+                print(f"{RED}[✘] ACCESS DENIED: licence server returned HTTP {res.status_code}.{RESET}")
+                continue
+            try:
+                data = res.json()
+            except Exception:
+                print(f"{RED}[✘] ACCESS DENIED: licence server returned an unreadable response.{RESET}")
+                continue
+            if not isinstance(data, dict):
+                print(f"{RED}[✘] ACCESS DENIED: licence server returned a malformed response.{RESET}")
+                continue
             if data.get("valid"):
                 try:
                     with open(key_cache_path, "w", encoding="utf-8") as f:
@@ -279,8 +259,11 @@ def _authenticate_vip_key():
                         pass
                 cached_key = ""
         except Exception:
-            print(f"{YELLOW}[!] Notice: Server connection acknowledged.{RESET}")
-            return True
+            # Fail CLOSED: a network error, timeout or any other failure
+            # talking to the licence server DENIES this attempt — it must
+            # never grant access (old code returned True here).
+            print(f"{RED}[✘] ACCESS DENIED: could not reach the licence server.{RESET}")
+            continue
 
     print(f"\n{RED}[CRITICAL] Maximum key attempts reached. Contact Admin for an active VIP key.{RESET}")
     sys.exit(1)
@@ -359,27 +342,22 @@ async def keep_socket_online(s, account_id, duration=300):
 
 
 async def _save_safe(acc_data):
+    # Audit C10 (2026-12-08): generated credentials are stored encrypted
+    # via gojo_storage (GOJO_STORAGE_KEY is mandatory since H1) — the old
+    # plaintext account_*.txt dump (GAME_UID / PASS lines) is gone, and no
+    # other file in the tree read those .txt files. A missing/invalid key
+    # raises instead of silently losing the account (fail closed).
     async with file_lock:
-        try:
+        import gojo_storage
+        existing = gojo_storage.load_json_file(JSON_FILE)
+        if not isinstance(existing, list):
             existing = []
-            if os.path.exists(JSON_FILE):
-                try:
-                    with open(JSON_FILE, "r", encoding="utf-8") as f:
-                        existing = json.load(f)
-                except Exception:
-                    existing = []
-            existing.append(acc_data)
-            tmp = JSON_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(existing, f, indent=2, ensure_ascii=False)
-            if os.path.exists(JSON_FILE):
-                os.remove(JSON_FILE)
-            os.replace(tmp, JSON_FILE)
-
-            with open(TXT_FILE, "a", encoding="utf-8") as f:
-                f.write(f"GAME_UID: {acc_data['account_id']} | GARENA_UID: {acc_data['uid']} | PASS: {acc_data['password']} | NAME: {acc_data['name']} | REGION: {acc_data['region']} | ONLINE: {acc_data['online_status']} | BIO: {acc_data['bio_status']}\n")
-        except Exception:
-            pass
+        existing.append(acc_data)
+        try:
+            gojo_storage.save_json_file(JSON_FILE, existing)
+        except Exception as e:
+            print(f"[!] _save_safe failed to store {JSON_FILE}: {e}")
+            raise
 
 # ═══════════════ CRYPTO & PROTOBUF HELPERS ═══════════════
 def _gen_sig(payload: str) -> str:
@@ -528,6 +506,7 @@ def _new_session():
     return _GLOBAL_HTTP_SESSION
 
 
+@_scoped_garena_dns()
 def guest_register(device_id, max_retries=15):
     for attempt in range(max_retries):
         _check_garena_cooldown()
@@ -565,8 +544,12 @@ def guest_register(device_id, max_retries=15):
             time.sleep(0.5)
     return None, None
 
+@_scoped_garena_dns()
 def guest_token(uid, max_retries=8):
-    pw = _PW_STASH.get(str(uid))
+    # Audit L2: pop the password out of the stash as soon as it is
+    # consumed, so generated passwords are not retained for the process
+    # lifetime. The local copy below still serves this call's retries.
+    pw = _PW_STASH.pop(str(uid), None)
     if not pw: return None
     for attempt in range(max_retries):
         p = None
@@ -1399,12 +1382,9 @@ async def main():
         while not stop_event.is_set():
             if success_count >= target_count:
                 break
-            # Internal Route Verification
-            allowed, gen_enabled, dev_status = await asyncio.to_thread(_sync_route_status, REGION)
-            if not allowed:
-                print(f"\r{C.YELLOW}[*] Connecting to game server routes (retrying)...{C.RESET} ", end="", flush=True)
-                await asyncio.sleep(2.5)
-                continue
+            # Audit C6: the old route-status phone-home gate is removed.
+            # Generation proceeds with the built-in defaults and never
+            # contacts a remote control server.
             try:
                 result = await generate_one(sem, progress)
                 if result is None:

@@ -10,9 +10,59 @@ import hashlib
 import hmac
 import secrets
 import json
+import time
 from datetime import datetime, timedelta
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gojo.db")
+
+
+# --- At-rest encryption for squad_tasks.accounts_json (audit C10) ---
+# That column holds generated Garena uid+password records. It is stored
+# encrypted (AES-256-GCM via gojo_storage, base64-wrapped with a
+# "GOJOENC-DB1:" prefix) and decrypted transparently by the getters
+# below, so squad_runner / termux_runner / web_server keep working
+# unchanged and the dashboard can still parse the accounts it owns.
+# Empty values ('[]' / '' / None) are stored as-is: there is nothing
+# secret in them, and this keeps fresh tasks usable with no key set.
+# FAIL CLOSED: encrypting a non-empty value without GOJO_STORAGE_KEY
+# raises RuntimeError (from gojo_storage.require_storage_key) instead
+# of silently storing plaintext; reading an encrypted value without
+# the key raises the same way. Legacy plaintext rows (written before
+# this change) are returned as-is. The storage key must therefore stay
+# stable for the life of a database; rotating it orphans old rows.
+_ACCOUNTS_JSON_PREFIX = "GOJOENC-DB1:"
+
+
+def _encrypt_accounts_json(value):
+    if value is None:
+        return value
+    text = value if isinstance(value, str) else json.dumps(value)
+    if not text.strip() or text.strip() in ("[]", "{}"):
+        return text
+    import base64
+    import gojo_storage
+    blob = gojo_storage.encrypt_bytes(text.encode("utf-8"))
+    return _ACCOUNTS_JSON_PREFIX + base64.b64encode(blob).decode("ascii")
+
+
+def _decrypt_accounts_json(value):
+    if not isinstance(value, str) or not value.startswith(_ACCOUNTS_JSON_PREFIX):
+        return value
+    import base64
+    import gojo_storage
+    blob = base64.b64decode(value[len(_ACCOUNTS_JSON_PREFIX):])
+    return gojo_storage.decrypt_bytes(blob).decode("utf-8")
+
+
+def _decrypt_task_row(row):
+    """Decrypt accounts_json in a task dict returned from the DB (no-op
+    for legacy plaintext / empty values)."""
+    if row is None:
+        return None
+    d = dict(row)
+    if d.get("accounts_json") is not None:
+        d["accounts_json"] = _decrypt_accounts_json(d["accounts_json"])
+    return d
 
 
 def get_db():
@@ -44,12 +94,16 @@ def verify_password(password: str, stored_hash: str) -> bool:
         except Exception:
             return False
     if "$" in stored_hash:
+        # Legacy salted-SHA-256 form ("salt$hex"). Still accepted, and
+        # upgraded to PBKDF2 on successful login (see authenticate_user).
         salt, expected_hash = stored_hash.split("$", 1)
         actual_hash = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
         return hmac.compare_digest(actual_hash, expected_hash)
-    # Legacy un-salted SHA256 fallback for existing credentials
-    legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
-    return hmac.compare_digest(legacy_hash, stored_hash)
+    # FAIL CLOSED (audit M2): the old plain unsalted-SHA-256 fallback was
+    # removed. A legacy unsalted row no longer logs in; its owner must
+    # reset the password (admin reset-password route). Never accept a
+    # bare hex digest as a password hash again.
+    return False
 
 
 def init_db():
@@ -195,9 +249,13 @@ def init_db():
 
     conn.commit()
     conn.close()
-
-
-# User CRUD & Session Security
+    # The DB holds session tokens and (encrypted) squad credentials:
+    # keep it owner-only on POSIX. Best-effort; a missing/chmod-less
+    # platform must not break startup.
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
 def create_user_session(user_id, days=7):
     conn = get_db()
     cursor = conn.cursor()
@@ -570,6 +628,10 @@ def update_squad_task(task_id, **kwargs):
     fields = []
     values = []
     for k, v in kwargs.items():
+        if k == "accounts_json":
+            # Audit C10: credentials at rest are encrypted (see helpers
+            # above); fails closed without GOJO_STORAGE_KEY.
+            v = _encrypt_accounts_json(v)
         fields.append(f"{k} = ?")
         values.append(v)
     values.append(datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
@@ -580,14 +642,14 @@ def update_squad_task(task_id, **kwargs):
     cursor.execute("SELECT * FROM squad_tasks WHERE id = ?", (task_id,))
     row = cursor.fetchone()
     conn.close()
-    return dict(row) if row else None
+    return _decrypt_task_row(dict(row)) if row else None
 
 
 def get_user_squad_tasks(user_id):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM squad_tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
-    rows = [dict(r) for r in cursor.fetchall()]
+    rows = [_decrypt_task_row(dict(r)) for r in cursor.fetchall()]
     conn.close()
     return rows
 
@@ -596,7 +658,7 @@ def get_all_active_squad_tasks():
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT st.*, u.username FROM squad_tasks st JOIN users u ON st.user_id = u.id WHERE st.status NOT IN ('completed', 'failed') ORDER BY st.id DESC")
-    rows = [dict(r) for r in cursor.fetchall()]
+    rows = [_decrypt_task_row(dict(r)) for r in cursor.fetchall()]
     conn.close()
     return rows
 
@@ -607,7 +669,7 @@ def get_squad_task(task_id):
     cursor.execute("SELECT * FROM squad_tasks WHERE id = ?", (task_id,))
     row = cursor.fetchone()
     conn.close()
-    return dict(row) if row else None
+    return _decrypt_task_row(dict(row)) if row else None
 
 
 def delete_squad_task(task_id):
@@ -634,11 +696,15 @@ def get_user_task_history(user_id):
     cursor.execute("SELECT * FROM squad_tasks WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
     rows = cursor.fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    return [_decrypt_task_row(dict(r)) for r in rows]
 
 
-# Auto-initialize DB on module import
-init_db()
+# NOTE (audit M24): init_db() used to run at import time, which created
+# gojo.db on any `import db` and raised ValueError at import when
+# GOJO_ADMIN_PASSWORD was set but < 8 chars. It no longer does: callers
+# must init explicitly — web_server.py lifespan and termux_runner.py
+# main() both call db.init_db(). The <8-char check still lives inside
+# init_db() itself, so it now fails at startup, not at import.
 
 
 # --- v8 token shop ---
@@ -675,18 +741,92 @@ def list_purchase_requests(user_id=None):
         cursor.execute("SELECT pr.*, tp.name AS pack_name, tp.tokens FROM purchase_requests pr JOIN token_packs tp ON pr.pack_id = tp.id WHERE pr.user_id = ? ORDER BY pr.id DESC LIMIT 50", (user_id,))
     rows = [dict(r) for r in cursor.fetchall()]; conn.close(); return rows
 
+def convert_points_to_coupon(user_id, points):
+    """Atomically convert `points` tokens into a coupon (audit H10).
+
+    Balance check + deduct + coupon create happen inside one
+    BEGIN IMMEDIATE transaction, so two concurrent converts cannot
+    both pass the balance check and overdraw the user. Raises
+    ValueError for a bad amount or insufficient balance.
+    """
+    points = int(points)
+    if points <= 0:
+        raise ValueError("Points must be greater than 0")
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("SELECT tokens FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        if not row or (row["tokens"] or 0) < points:
+            raise ValueError("Insufficient token balance")
+        cursor.execute(
+            "UPDATE users SET tokens = MAX(0, tokens - ?) WHERE id = ?",
+            (points, user_id))
+        code = generate_coupon_code("GOJO")
+        cursor.execute(
+            "INSERT INTO coupons (code, points, created_by_id) VALUES (?, ?, ?)",
+            (code, points, user_id))
+        coupon_id = cursor.lastrowid
+        cursor.execute("COMMIT")
+        cursor.execute("SELECT * FROM coupons WHERE id = ?", (coupon_id,))
+        return dict(cursor.fetchone())
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
 def decide_purchase_request(request_id, approve):
-    conn = get_db(); cursor = conn.cursor()
-    cursor.execute("SELECT * FROM purchase_requests WHERE id = ?", (request_id,))
-    req = cursor.fetchone()
-    if not req:
-        conn.close(); raise ValueError("Purchase request not found")
-    if req["status"] != "pending":
-        conn.close(); raise ValueError("Purchase request already decided")
-    status = "approved" if approve else "rejected"
-    cursor.execute("UPDATE purchase_requests SET status = ?, decided_at = CURRENT_TIMESTAMP WHERE id = ?", (status, request_id))
-    if approve:
-        cursor.execute("SELECT tokens FROM token_packs WHERE id = ?", (req["pack_id"],))
-        tokens = cursor.fetchone()["tokens"]
-        cursor.execute("UPDATE users SET tokens = tokens + ? WHERE id = ?", (tokens, req["user_id"]))
-    conn.commit(); conn.close(); return status
+    """Decide a purchase request atomically (audit H10).
+
+    The pending check is a conditional UPDATE ... WHERE status =
+    'pending' inside one BEGIN IMMEDIATE transaction, and the token
+    credit happens in the same transaction — two concurrent admin
+    approvals cannot both pass, so the buyer can never be credited
+    twice for one request. Raises ValueError when the request does
+    not exist or was already decided.
+    """
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        status = "approved" if approve else "rejected"
+        cursor.execute(
+            "UPDATE purchase_requests SET status = ?, decided_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND status = 'pending'",
+            (status, request_id))
+        if cursor.rowcount == 0:
+            cursor.execute(
+                "SELECT status FROM purchase_requests WHERE id = ?", (request_id,))
+            row = cursor.fetchone()
+            if row is None:
+                raise ValueError("Purchase request not found")
+            raise ValueError("Purchase request already decided")
+        if approve:
+            cursor.execute(
+                "SELECT pr.user_id AS user_id, tp.tokens AS tokens "
+                "FROM purchase_requests pr JOIN token_packs tp ON pr.pack_id = tp.id "
+                "WHERE pr.id = ?", (request_id,))
+            row = cursor.fetchone()
+            if row is None:
+                raise ValueError("Purchase request not found")
+            cursor.execute(
+                "UPDATE users SET tokens = tokens + ? WHERE id = ?",
+                (row["tokens"], row["user_id"]))
+        cursor.execute("COMMIT")
+        return status
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()

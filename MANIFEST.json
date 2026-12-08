@@ -1,409 +1,385 @@
 [
   {
     "file": ".env.example",
-    "lines": 34,
-    "bytes": 1101,
-    "sha256": "c7a6032c3ed4cc7e1b8b9d04a25febff50880913b012bbd8c128e28cb32a4b78"
+    "lines": 72,
+    "bytes": 3155,
+    "sha256": "58a02c4d1b739d47fff2e5aa850ea8738360d84ed26bee3f9f8d04a3d8b5c2fb"
   },
   {
     "file": ".github/workflows/ci.yml",
-    "lines": 19,
-    "bytes": 453,
-    "sha256": "ca772d786943cff011cc1e34b803aa31b7a4d8aaa1e48c4aaf7e073c847bc898"
+    "lines": 25,
+    "bytes": 889,
+    "sha256": "096550f04837fa9e4a340a42ec02d3daa60414204ae45c30940cb5c842ef7c75"
   },
   {
     "file": ".gitignore",
-    "lines": 17,
-    "bytes": 237,
-    "sha256": "a4dfbbf58dffcb316a815e45f37e356972ae6f27ed5df361b0dbd590b8fc611a"
+    "lines": 27,
+    "bytes": 725,
+    "sha256": "cab63053df20e85b465095b2403daa4008924c83ff3ebcaf519fe9fef6f6e2b7"
+  },
+  {
+    "file": "ARIYANFF_pb2.py",
+    "lines": 34,
+    "bytes": 2569,
+    "sha256": "c45bcc1951378af833407b328c6ee41a8377e332eb6722094f0d8ece8cbf1e42"
   },
   {
     "file": "FYTFF_pb2.py",
-    "lines": 35,
+    "lines": 34,
     "bytes": 2514,
     "sha256": "01d488eb30af866f59f2cfc484b628835e50c2e49d79fe532b63537ec056b573"
   },
   {
-    "file": "MAJOR_LOGIN_RBC.json",
-    "lines": 101,
-    "bytes": 7374,
-    "sha256": "65bfef9b11d1a055700c93a8ad9836fe60852e91c1a48c5f1aea5becbc06cd3d"
-  },
-  {
-    "file": "MANIFEST.json",
-    "lines": 554,
-    "bytes": 14978,
-    "sha256": "f8b23f7d1cd530186bc55d02c2f41870d52d60a2ebd6181295c3c8992946bf62"
-  },
-  {
     "file": "MajorloginReqBuild_pb2.py",
-    "lines": 564,
+    "lines": 563,
     "bytes": 29870,
     "sha256": "206b8a3763ea39d5fbaeb1624d3a36407a51fa6c369b82ec298dc5d274cd53e9"
   },
   {
     "file": "MajorloginResp_pb2.py",
-    "lines": 482,
+    "lines": 481,
     "bytes": 21926,
     "sha256": "9411a6760cda0826a9b63c00158c219156c97105e517ffb4a1571b98437a977d"
   },
   {
     "file": "PorTs_pb2.py",
-    "lines": 37,
-    "bytes": 1570,
-    "sha256": "7f6662bd5d0cb43b4a08e34db5e16c9a7bed94f1d1cef6d8d194893fda0e779e"
+    "lines": 26,
+    "bytes": 1296,
+    "sha256": "f1fb9322342ff0708e8665e923e3613ee2d0ed5d39a4fab40997ae542cd30432"
   },
   {
     "file": "README.md",
-    "lines": 550,
-    "bytes": 28951,
-    "sha256": "0acd15b0320c928b7a3fb3334e99e20acdfc4989105fc5753dece9f5e098255a"
-  },
-  {
-    "file": "anugl_match_engine.py",
-    "lines": 3666,
-    "bytes": 146238,
-    "sha256": "4a4b5ce996c989bde20f7b319126f93db0991b0a95b79cd9a17b403b7ee21c5b"
+    "lines": 638,
+    "bytes": 33765,
+    "sha256": "12d2b8ccb00c39de9b36d1e191bf871abc882cdb07052c584eeb3c0a247fc6a7"
   },
   {
     "file": "app.py",
-    "lines": 716,
-    "bytes": 30847,
-    "sha256": "e3911bb238009f4adc6eaaac1c17ddc3dd59c06a6fad33f0c03efde60d8dc101"
+    "lines": 747,
+    "bytes": 32488,
+    "sha256": "a876ada183be6195c4ce5de35a14da27827795b7625b2ae8c7c2d1aa9e105f97"
   },
   {
     "file": "ariyan_br_engine.py",
-    "lines": 4955,
-    "bytes": 232925,
-    "sha256": "3448f028352f77ac7ba52f44aea8432113d91958cdf674ecb0635e78e28480b8"
+    "lines": 5156,
+    "bytes": 241308,
+    "sha256": "b832554ff3610c2441434f9ad566b5e17e63a0eac8ce821b28fa6d0e5e93a14e"
   },
   {
     "file": "ariyan_parallel_app.py",
-    "lines": 3978,
-    "bytes": 166110,
-    "sha256": "8c390bebbe1582cf7a1f4a76e06284c0a92658c08c075d34dfb3b367f23d8e76"
-  },
-  {
-    "file": "br.py",
-    "lines": 3504,
-    "bytes": 130724,
-    "sha256": "11b26a4821ad033cc22dd8e4bee0a4b6f9ecffcc883fff8d28f2247f61fb9351"
+    "lines": 4187,
+    "bytes": 175549,
+    "sha256": "f09e2d93490d4d2faed6f4e86972613c420f95dbe0830c76c385818f00e6ebd5"
   },
   {
     "file": "br_end_watch.py",
-    "lines": 115,
+    "lines": 114,
     "bytes": 6257,
     "sha256": "1551badc74e8c5c816814b75ba0214799a7c18135428f2ef064fdeadc10f1756"
   },
   {
     "file": "br_engine.py",
-    "lines": 5435,
-    "bytes": 246823,
-    "sha256": "4750579ed925899bda76cf0ac3fd23428ff7c74f636e22aaeac7210ac21ed784"
+    "lines": 5423,
+    "bytes": 246860,
+    "sha256": "96ae96b57387a108b38a982661c79a521f3e06ac67f6b976383131bbbf2cecc5"
   },
   {
     "file": "br_lifecycle.py",
-    "lines": 242,
+    "lines": 241,
     "bytes": 8636,
     "sha256": "1e1cda1e43f750dcdbc0c939dc377cf9a6624c349ae376aa78c4cce9ad9bb497"
   },
   {
     "file": "br_lifecycle_config.py",
-    "lines": 29,
+    "lines": 28,
     "bytes": 1408,
     "sha256": "b8c78d786d03e720695eb7e1c0ebf76ce57d576ac2f619dd338a2cea627a9718"
   },
   {
     "file": "br_match_deadline.py",
-    "lines": 135,
+    "lines": 134,
     "bytes": 5598,
     "sha256": "35d29d07183a0046eeec05b07ad6aa22dd0c2620b4ace97b78b9679860d6e487"
   },
   {
     "file": "br_rank_startup.py",
-    "lines": 167,
+    "lines": 166,
     "bytes": 7721,
     "sha256": "7a81b00ea4849bee9d5dc5c5a645472fcfb0cda451ac76af0cdc83d1269d8857"
   },
   {
     "file": "br_shared.py",
-    "lines": 188,
-    "bytes": 8834,
-    "sha256": "88fb80ae60f3127f3b34977eed1a1f3ade611f1d97b43adc44d69cc850d9a0b6"
+    "lines": 201,
+    "bytes": 9353,
+    "sha256": "47876b5a6de6361659e0e84158ab92c8bbcd412caa2b2fd12efe78c5a4c930f4"
   },
   {
     "file": "br_worker.py",
-    "lines": 78,
+    "lines": 77,
     "bytes": 3451,
     "sha256": "d6fdddb8883192e8dcf72ead29c3429381415ff2e0ad36fae9ff5a9ae34197f1"
   },
   {
     "file": "collision_recovery_movement_profiles.json",
-    "lines": 672,
+    "lines": 671,
     "bytes": 14859,
     "sha256": "d568ed262c382537b5d516ea16f016b15451fd2a670147ffbbcd874a2c3d7c89"
   },
   {
     "file": "crypto_compat.py",
-    "lines": 83,
+    "lines": 82,
     "bytes": 3029,
     "sha256": "fa8ef3e280cafa94581d19e53ae0d2f3b81a12ed40a69c30b87c513da0a23ea7"
   },
   {
     "file": "cs_homer_lifecycle.py",
-    "lines": 120,
-    "bytes": 4632,
-    "sha256": "f4230e5b932d2736523daf13090748569a6ebcdec78ac96688e12ef42493caec"
+    "lines": 133,
+    "bytes": 5199,
+    "sha256": "96dd269894039591636c297b63474dd58a10ae3606ddc6f55435646b2b8c6173"
   },
   {
     "file": "db.py",
-    "lines": 693,
-    "bytes": 24942,
-    "sha256": "7fddf4c8fe4abde06788fb513ec3882a3fc89a02f2b4cdb17ed6d3131d47cdf6"
+    "lines": 832,
+    "bytes": 30684,
+    "sha256": "22ee915fd8743686b2781f1577e28ab4643b00ca4c48887e6b6c992256ae4b45"
   },
   {
     "file": "device_profiles.py",
-    "lines": 42,
+    "lines": 41,
     "bytes": 1752,
     "sha256": "863f63d3b72ee2005166c729ae074563c770beef10b506604a4581c593e18294"
   },
   {
     "file": "equip.py",
-    "lines": 73,
+    "lines": 72,
     "bytes": 3217,
     "sha256": "72d7cb5d43b47384bfc1db26893100615e56b9a32266f6a6e6714a8a38adffd8"
   },
   {
     "file": "friend_request_api.py",
-    "lines": 92,
+    "lines": 91,
     "bytes": 3624,
     "sha256": "d3936168246a77aea63483f7d718d2aa48bd309599597f37ad63a0b95b957811"
   },
   {
+    "file": "game.py",
+    "lines": 909,
+    "bytes": 35515,
+    "sha256": "c4e54734c75634a14c28a21f7e6c8a65a78ce64e0c2524d4cf614afe801b822f"
+  },
+  {
     "file": "generate_accounts.py",
-    "lines": 23,
+    "lines": 22,
     "bytes": 812,
     "sha256": "a7a19d7d472e49a9e2b3f3ff57f9d6377cf4ed98407c651d136dc4387f37ef14"
   },
   {
     "file": "gojo_check.py",
-    "lines": 110,
-    "bytes": 4417,
-    "sha256": "7e43814681f8ff8405d54f515fc6eb3ef06c47e21e9d00d673b380b03334f347"
+    "lines": 120,
+    "bytes": 5114,
+    "sha256": "80982fd2ee3cd85ce8556d710d0ce8272a194c992af57233064580bd9be47f0b"
   },
   {
     "file": "gojo_endpoints.py",
-    "lines": 67,
-    "bytes": 3994,
-    "sha256": "ec66c6372abed82a3b6548331284ba56374e3397c686a22c2c083d5e3c750925"
+    "lines": 66,
+    "bytes": 3995,
+    "sha256": "d3cf03ebdb3807f6865c2c2da4eabc9609556247bf3033d365cc9c7864958e76"
   },
   {
     "file": "gojo_env.py",
-    "lines": 32,
-    "bytes": 1096,
-    "sha256": "7190ca2dd6f51b195e90005658b6855f60574c608cc2b18099012c6861262c89"
+    "lines": 44,
+    "bytes": 1523,
+    "sha256": "7d0444e37dc0ab826fb1d50bfd494f013fe934b4165cd993f75bfe80046fbdbd"
   },
   {
     "file": "gojo_logging.py",
-    "lines": 38,
-    "bytes": 1284,
-    "sha256": "4bcee27189fe905196f7cc702328f83a2f998cddf3ddcbdc787df92ed17a91e3"
+    "lines": 51,
+    "bytes": 2142,
+    "sha256": "3ce693fe6bd951df9622a73cf691b68721f4b5d162f96ad110e5b52409a856c6"
   },
   {
     "file": "gojo_secrets.py",
-    "lines": 84,
+    "lines": 83,
     "bytes": 3288,
     "sha256": "7fba76ee9773f7dcbb3f4a4c502ef4acb30ae93b76969136efef39bb5f78d7a0"
   },
   {
     "file": "gojo_storage.py",
-    "lines": 147,
-    "bytes": 4751,
-    "sha256": "4ad2f86ad1cebf394f360f6859af65c469fdca5856da23a9eca545b8cb743055"
+    "lines": 154,
+    "bytes": 5211,
+    "sha256": "66f2c93f5de1b2f59dc77e6dd9f187e4ce350978e59959cf224f54f9ee102a4b"
   },
   {
     "file": "gojox_gen.py",
-    "lines": 1454,
-    "bytes": 61784,
-    "sha256": "ef254b9bc1e9ddbe7a43afdb8a31bf83e8f87e4f76152a23ac54e300857322ce"
+    "lines": 1433,
+    "bytes": 61087,
+    "sha256": "cf0ebd79752c4fb835db50f8391aa940c15cba6ea91464c81e11c4918f15961f"
   },
   {
     "file": "google_dns.py",
-    "lines": 441,
+    "lines": 440,
     "bytes": 17710,
     "sha256": "66e92032bc9327087a36c2c8b29fd039e0479e208f661546972ea9dc414fab3c"
   },
   {
     "file": "guest_generator.py",
-    "lines": 525,
-    "bytes": 29536,
-    "sha256": "85563eb80c6ca4ee1a4c9116a92be87e37f82d376cd67c591cd21c3d0a6dcefb"
+    "lines": 665,
+    "bytes": 36138,
+    "sha256": "e837435b51fc7f74d41a1290ce464c927ee8611f71ee6c7309288439647eec50"
   },
   {
     "file": "homer_auto_equip.py",
-    "lines": 695,
-    "bytes": 24642,
-    "sha256": "05cb79050abc51ee64085fb2d56d02f54daabb38c666a419f37a33f8662eed2a"
+    "lines": 698,
+    "bytes": 24846,
+    "sha256": "9caab4ea4a89e55f57e750b26869401a352b04baa209a329490197606abd9bad"
   },
   {
     "file": "homer_config.py",
-    "lines": 21,
+    "lines": 20,
     "bytes": 788,
     "sha256": "a880e4137ba3a9031e0709198f35cdcbeb1aab6b7615dd0679691e1078fbbab7"
   },
   {
     "file": "homer_equip.py",
-    "lines": 201,
+    "lines": 200,
     "bytes": 6862,
     "sha256": "4969f6f5f32cd408e30144c715b457e990cc85b4eeb43f1b53f00aeaebf2f5c0"
   },
   {
     "file": "homer_player/autoupdate.py",
-    "lines": 317,
-    "bytes": 9479,
-    "sha256": "1bd84a204872b3456cfddcad0f5aa2f2e757bae0f606a09fd054ebde68f4dcf7"
+    "lines": 378,
+    "bytes": 11834,
+    "sha256": "3f979aae2c966ce4059906cb93b0d5b785c112cda39a2590fb457ee846861fee"
   },
   {
     "file": "homer_player/config.py",
-    "lines": 312,
-    "bytes": 11293,
-    "sha256": "5c3a81fbcd01dfbf96c034dd3982942d548fc45afcb9060afa00bbfc7dd4c398"
+    "lines": 321,
+    "bytes": 11808,
+    "sha256": "94e1d19a13aa206b9306208efa004c4b348640b9d81488ec350137a93070e76c"
   },
   {
     "file": "homer_player/cs_entity.py",
-    "lines": 62,
+    "lines": 61,
     "bytes": 1962,
     "sha256": "2168ef1c2fc961d353944976963ba6ee692614e1e11502d98b49219ce41cc91d"
   },
   {
     "file": "homer_player/cs_gameplay.py",
-    "lines": 128,
-    "bytes": 5969,
-    "sha256": "5cc8b8f4dbbb37c380f6cc5d240e9471be1eb86bacd5f4f208889c7c269ec33f"
+    "lines": 141,
+    "bytes": 6480,
+    "sha256": "b023f8724295ad669491138d0bb5c32bbfb63ff16b58b5d27f9582bf9de26a10"
   },
   {
     "file": "homer_player/cs_homer_lifecycle.py",
-    "lines": 21,
+    "lines": 20,
     "bytes": 1019,
     "sha256": "5b9d97efb86ce4619141e66d73d353d32ae5b06531deb357ab298aa59711030f"
   },
   {
     "file": "homer_player/ff_match.py",
-    "lines": 1657,
-    "bytes": 69970,
-    "sha256": "e4ec09a70352b6af06a3126f641a8db7d5557b325f97782586a62482515d3ba4"
+    "lines": 1679,
+    "bytes": 70989,
+    "sha256": "73b1733bc171301f25e1870189abb0ff0e248b4cdd4c5a0c1baac8ed82921264"
   },
   {
     "file": "homer_player/ff_udp.py",
-    "lines": 2336,
+    "lines": 2335,
     "bytes": 96010,
     "sha256": "6f17e2c3ed5d17b3d2d163557fbde5e3774102507b04d14ceddad2faabe70bd2"
   },
   {
     "file": "homer_player/ffcore.py",
-    "lines": 249,
-    "bytes": 8526,
-    "sha256": "0d4e04dc722c4df753d68c951a9239c653ee3c72d5e1fe5c8d078a067df039ba"
-  },
-  {
-    "file": "homer_player/homer_config.py",
-    "lines": 22,
-    "bytes": 941,
-    "sha256": "233f83d33b107a28c0be44b81d02177461b92077deb01a01eb712a6ecd2f15ad"
-  },
-  {
-    "file": "homer_player/homer_equip.py",
-    "lines": 189,
-    "bytes": 6561,
-    "sha256": "8a0de6f22688cf597643c821ec0019b41e557a11d9fd009013ad867cd021b495"
+    "lines": 262,
+    "bytes": 9086,
+    "sha256": "eecec0e0e3329bb5651e72b69e2d02c07957bf5dbb4192ab208f7c8f9bbfaeda"
   },
   {
     "file": "homer_player/homer_source.py",
-    "lines": 21,
+    "lines": 20,
     "bytes": 977,
     "sha256": "bfcb61fb61bdfa8862f8f9931588eb0d12b6a4dd0d5f5bb171a8084d1ddf6cad"
   },
   {
     "file": "homer_player/homer_worker.py",
-    "lines": 177,
-    "bytes": 7880,
-    "sha256": "d321e7244ee44bc026582233c7e7a8b515095ca2a928b779cd18b4438f45218e"
+    "lines": 190,
+    "bytes": 8620,
+    "sha256": "f5be2ccb22d088ea9b5a3ac151b62c5337bb622ffc074937386ed6c51a6f9260"
   },
   {
     "file": "homer_player/homor_rudp.py",
-    "lines": 21,
-    "bytes": 963,
-    "sha256": "ab99d1f1eb4cf123d1c6e3f162231a4770f7228ae210a82b938f97f0d52ccec4"
+    "lines": 25,
+    "bytes": 1265,
+    "sha256": "b78ebefa13730b4b92a2a02d127907ab3bd4f0d455bbd275ed51d57b39de365c"
   },
   {
     "file": "homer_player/match_api.py",
-    "lines": 177,
-    "bytes": 5848,
-    "sha256": "932a1aeb2bdaf1c6c18361d6b812cd8d6751ce8e5f6902cda3a3a088a5e3ad20"
+    "lines": 189,
+    "bytes": 6333,
+    "sha256": "6e057f352fa8e8d4b778e5a14866bab8a845cebbdb1f3fb526d8fad6f1abc11c"
   },
   {
     "file": "homer_player/protodecoder.py",
-    "lines": 160,
-    "bytes": 6451,
-    "sha256": "9b80bd69653d00388cd2c08872dbc4a5b1fa109f744383cdd56b867869f444f0"
+    "lines": 162,
+    "bytes": 6343,
+    "sha256": "d35beb465be35e543ce2c7f653aae604419986f254555e648f433baf63123546"
   },
   {
     "file": "homer_player/protoencoder.py",
-    "lines": 96,
-    "bytes": 3408,
-    "sha256": "0eb2b69e04e0a6be4b24e8d019c156cd25682b5004e301b893b4a6ee2358b611"
+    "lines": 99,
+    "bytes": 3427,
+    "sha256": "ea6462796ae93f0f0872456829b975e313204044405dc97592e88bd11691e46e"
   },
   {
     "file": "homer_player/skilluse.py",
-    "lines": 2329,
-    "bytes": 106491,
-    "sha256": "fb67ebfcf24bbac4dea96523a8d4e9b018ce7d48a30d09e8366eebc942924de6"
+    "lines": 2334,
+    "bytes": 106917,
+    "sha256": "4f71c068ee2eddd9849c5b2e117aafe74aaa89f7ddd36443bdf2fd7adad2199f"
   },
   {
     "file": "homer_player/tools.py",
-    "lines": 414,
-    "bytes": 12409,
-    "sha256": "d04cf623624638591b1fd9554f403436be2e318575a09968231dfe44be52fd53"
+    "lines": 421,
+    "bytes": 12828,
+    "sha256": "64a044b0e9dab5b967e095f0129a39dfaf5efbb6e86db13b8cdf365c125c77d4"
   },
   {
     "file": "homer_player/toolsudp.py",
-    "lines": 241,
+    "lines": 240,
     "bytes": 8775,
     "sha256": "13174707c491786a2ca218b1adb6af05a2de6e88a14f8854610d1aac60ac9321"
   },
   {
     "file": "homer_player/use_homer.py",
-    "lines": 21,
+    "lines": 20,
     "bytes": 956,
     "sha256": "e1e284b7b4889201f8d1de58f1e20e4d1ffcd50a3a982764cab3df4a40acbd4c"
   },
   {
     "file": "homer_source.py",
-    "lines": 68,
+    "lines": 67,
     "bytes": 2265,
     "sha256": "cb682197cb4eed985c06aadaf9e0d8e3a81f74bc1e4237b22649b5f667697c3a"
   },
   {
     "file": "homer_worker.py",
-    "lines": 17,
+    "lines": 16,
     "bytes": 841,
     "sha256": "3fec8255a8757104eae3aa8ed3b9191a4e504935c15ca1374f00721e65daa625"
   },
   {
-    "file": "homor_rudp.py",
-    "lines": 433,
-    "bytes": 15678,
-    "sha256": "429bf742562c5abf18906f29e36a962c99c576d8dc8c32424a32261999fcfae7"
+    "file": "infoClan_pb2.py",
+    "lines": 34,
+    "bytes": 2425,
+    "sha256": "ef66a2872af03c5ee78fe679e68ac9e26eaf2810a087a69409ba1db8c75e271a"
   },
   {
     "file": "main.py",
-    "lines": 77,
-    "bytes": 2211,
-    "sha256": "83dcd18d42e5421b1102a7eda254ff70d3f38c461bcd9a2ee674d827301edfa2"
+    "lines": 84,
+    "bytes": 2721,
+    "sha256": "540d0e6172cc2991418601e899a343b76c4b1e0cab1738ec9bb9e2e28be04c4e"
   },
   {
     "file": "major_login_profile.py",
-    "lines": 152,
+    "lines": 151,
     "bytes": 5453,
     "sha256": "23f45915cfefec12ffa602b57be245ff46f1ce6f46e491394d652b915fe3727c"
   },
@@ -415,128 +391,200 @@
   },
   {
     "file": "midx_guest.py",
-    "lines": 816,
-    "bytes": 38141,
-    "sha256": "d851ebf432fcadf47b16708602fd37c253b3a9e7fe98b3a3e26402d2435d7785"
+    "lines": 819,
+    "bytes": 38395,
+    "sha256": "6771a67279f8ed19f5771ea541ef8b6e12282419c3a743e3dfb3dce296e6afc7"
   },
   {
     "file": "my_message_pb2.py",
-    "lines": 27,
+    "lines": 26,
     "bytes": 1066,
     "sha256": "f40401c0ae6830903f86fe5bf58be33dcb02bcd3bbdc7938d06baab6956a9d27"
   },
   {
     "file": "nggl_core.py",
-    "lines": 3521,
-    "bytes": 171549,
-    "sha256": "7dc1644d2b9b780499091a166a4f53c2b5ba01bda7040b17124f74f2c6003c3f"
+    "lines": 3557,
+    "bytes": 173712,
+    "sha256": "f3a9ee691107ba8285a4b0d535afc1d77e88c1e1190f4c01399f197f21e47acd"
+  },
+  {
+    "file": "proto/ARIYANFF.proto",
+    "lines": 258,
+    "bytes": 14640,
+    "sha256": "0b3737ef6781164b66a7baf6d64bf789627f0d6095891edf181e30402852bb16"
   },
   {
     "file": "proto/FYTFF.proto",
-    "lines": 113,
+    "lines": 112,
     "bytes": 6500,
     "sha256": "964e019ffc439f9a963f8789f523567fef4f4ed2f702d71c7aad6ee678df9825"
   },
   {
+    "file": "proto/PorTs.proto",
+    "lines": 22,
+    "bytes": 906,
+    "sha256": "b517e79c7ed3ad1de4a9b20fd75ac0a0d8a001a3146bc79c62261a8edf87c97a"
+  },
+  {
+    "file": "proto/infoClan.proto",
+    "lines": 96,
+    "bytes": 5047,
+    "sha256": "43a9c80fb019d09c3f0e189bfd708ae3fb4499f5d06088681e4e18837dd8411f"
+  },
+  {
     "file": "proto/my_message.proto",
-    "lines": 26,
+    "lines": 25,
     "bytes": 1222,
     "sha256": "4628f557a51f820cd91e50cbdf200a5c0bfc555a709325cf7bc7c6b77c1315d1"
   },
   {
-    "file": "quarantine/protect.py.QUARANTINED.txt",
-    "lines": 5,
-    "bytes": 305,
-    "sha256": "d7d4db991e61f6cb242f8c235c00609acd1a273dbf53ffa5041f7d9bdf67ee62"
+    "file": "proto/reqClan.proto",
+    "lines": 24,
+    "bytes": 1294,
+    "sha256": "eb2b9ec2d81a17dd2c37b64251789f1a8d3d630efdc8c337c5315caa73c59417"
+  },
+  {
+    "file": "proto/thunderFF.proto",
+    "lines": 107,
+    "bytes": 6172,
+    "sha256": "0f0d8bea3c73885e79ac688f4574fe36fd806bee748e89cec1bfe1451754b29d"
   },
   {
     "file": "rank_config.py",
-    "lines": 14,
+    "lines": 13,
     "bytes": 484,
     "sha256": "e70f693266cfea2e9f5f188371027c73cd7bad5dfb58735aab018dcc8a6a6094"
   },
   {
     "file": "reqClan_pb2.py",
-    "lines": 37,
-    "bytes": 1252,
-    "sha256": "e1a0599a73f0dd5957115c9715c4f9e5a7ac9a83519ed7a435367622e811a8ae"
+    "lines": 26,
+    "bytes": 1030,
+    "sha256": "ff34dec3aac8cb6276b4c0893f5ad8a13d9bf8ccc23cad2ca04d777fcc983ed7"
   },
   {
     "file": "requirements.txt",
-    "lines": 24,
-    "bytes": 983,
-    "sha256": "1a92c79d1a99aeaaa1e1d600f6eb8c047b02ca868525c3d8c6e38be93a710ae7"
+    "lines": 26,
+    "bytes": 1128,
+    "sha256": "f6c0a3bdb570074d8ac09e7ccd0971231d420ed56c1bdb07b71dd32eb6d04e20"
   },
   {
     "file": "shared_accounts.py",
-    "lines": 113,
-    "bytes": 4984,
-    "sha256": "de94693f19ab3c691f9ddcea8df1f62abfce153b473f5a37464f30b759b06fff"
+    "lines": 148,
+    "bytes": 6599,
+    "sha256": "310d1ba9b6398fa374ffd2ff76f4d64ed101165bc73e3623c5ef7336f70927a7"
   },
   {
     "file": "skilluse.py",
-    "lines": 17,
+    "lines": 16,
     "bytes": 821,
     "sha256": "a5926ea8dfa012e07ec5035d464e0fbb1c035dac356cbbd89da74fc9f253db47"
   },
   {
     "file": "squad_runner.py",
-    "lines": 615,
-    "bytes": 28002,
-    "sha256": "a97175627dffd71e78b8a26407d2a8e770f0ed402bba1ff6f0aed50c71a24ff4"
+    "lines": 657,
+    "bytes": 29817,
+    "sha256": "5bff027ff1daf152074f1bc779c2813f8801b6e4e6b27ee85f093d67798f0655"
   },
   {
     "file": "static/index.html",
     "lines": 1415,
-    "bytes": 70499,
-    "sha256": "23f631ac6e101dc1c55b96d35304e81cebd79e821785bbbd502f9b9da6f287b0"
+    "bytes": 70655,
+    "sha256": "7ff00ab634fedbbe05eb7ffadad52a174b6ad515e743a8b5fd40a216049bd9f6"
   },
   {
     "file": "termux_runner.py",
-    "lines": 324,
-    "bytes": 11232,
-    "sha256": "59a030efd9eebf5afc422fb0c743392a2d6b44387ca9ead45cbc143e40e68bd4"
+    "lines": 359,
+    "bytes": 12941,
+    "sha256": "71745bb2402388a2ac77e946f36407f7a92bdddc1d8ce03eb89f75305b12bfa5"
+  },
+  {
+    "file": "tests/br_hex.txt",
+    "lines": 1,
+    "bytes": 2571,
+    "sha256": "39feb36a753d844366bd4db22b9070c4be35ba59670bc4aa2c731205e7d80570"
+  },
+  {
+    "file": "tests/conftest.py",
+    "lines": 27,
+    "bytes": 1126,
+    "sha256": "a488946bedebf054f86103333757913307241c41d0304ca21c8bebd8bc0c4317"
+  },
+  {
+    "file": "tests/test_accountgen.py",
+    "lines": 172,
+    "bytes": 6235,
+    "sha256": "8512957fab7bc6549158b226277396195a882d99de93b23c56b0d4d0e9ea11a2"
+  },
+  {
+    "file": "tests/test_ariyanff_proto.py",
+    "lines": 274,
+    "bytes": 10944,
+    "sha256": "2e804d72095e3ef82abbf0fd1e7330a0600816a7b0a2cb574913636461df8673"
   },
   {
     "file": "tests/test_db.py",
-    "lines": 78,
-    "bytes": 2888,
-    "sha256": "cb787e3270393c366a457f0c6fceb4ee17af756d466258242ae1177a4545e153"
+    "lines": 96,
+    "bytes": 3740,
+    "sha256": "ed8805549c9b5e91a54a6e077a4f445a3b51998b0b7c348af603bd15ae1e3404"
+  },
+  {
+    "file": "tests/test_engine_imports.py",
+    "lines": 84,
+    "bytes": 2987,
+    "sha256": "6450731ce002783791b4725e2a43cfbd1fbb8372115986af4d031d3faafbd5f6"
+  },
+  {
+    "file": "tests/test_game.py",
+    "lines": 313,
+    "bytes": 10748,
+    "sha256": "8202534c15182727fbd478fb3b343a63a53f6c3ddba5c2b7f5b15aafbe4e257f"
   },
   {
     "file": "tests/test_imports.py",
-    "lines": 63,
-    "bytes": 2202,
-    "sha256": "a64ed70fc16f955d08c844a159a2004739ac5f8a5631665f29466cd23af8b42a"
+    "lines": 92,
+    "bytes": 3620,
+    "sha256": "39287e6b431b892064f6eb8336f0f4f49dcad28a5e65fba3bdcdac6a8a5fbc1f"
   },
   {
     "file": "tests/test_parse.py",
-    "lines": 26,
+    "lines": 25,
     "bytes": 857,
     "sha256": "55e07d904a907b2c32632e609519d17ee6edb43df7eee6fe6133cc59615603b0"
   },
   {
     "file": "tests/test_proto.py",
-    "lines": 87,
-    "bytes": 3034,
-    "sha256": "60ba9f19a0a9e43d3352e9c749556f80c6ec758952a2223e70804fdf554210ad"
+    "lines": 84,
+    "bytes": 3125,
+    "sha256": "3159d4e0b57d32022df7a8fb696639b0def385d0888b9e1b934cbfc26b01d12f"
+  },
+  {
+    "file": "thunderFF_pb2.py",
+    "lines": 28,
+    "bytes": 1533,
+    "sha256": "16443c078fb4939979a72ddd168ad4fffc53c8453af080cfddfd8cec31a0336a"
   },
   {
     "file": "token_cache_policy.py",
-    "lines": 148,
-    "bytes": 5531,
-    "sha256": "94be4acd708ce4aced9df018eaa42a69f9e257d1e5b5170745b5969228365ad6"
+    "lines": 161,
+    "bytes": 6417,
+    "sha256": "72ad913412af4119b2865e1762dc2cd9654849f450269c4f87f971093f9c0b02"
   },
   {
     "file": "use_homer.py",
     "lines": 431,
-    "bytes": 14963,
-    "sha256": "2a18725631a97282048e53931c85027633c75cbfa1f37eacccfa6c3c8165198e"
+    "bytes": 14962,
+    "sha256": "a09428b52dee6937742529c62d377850634189e411c2ed74ef3ffbfa98e95d6c"
   },
   {
     "file": "web_server.py",
-    "lines": 577,
-    "bytes": 22570,
-    "sha256": "a72ca2064813f967dafcbb2c3a4a68aac994c1d4d893e4ef28ee09c530e49eca"
+    "lines": 667,
+    "bytes": 27248,
+    "sha256": "c76c33989112580320ea99f13e7bdb525772646330fc316408a43ce3f90e6dce"
+  },
+  {
+    "file": "MANIFEST.json",
+    "lines": 536,
+    "bytes": 14398,
+    "sha256": "82201be204198247d7e2a628330b23a64c3a2d44c8ded3fe0d0eac9f704acb07"
   }
 ]

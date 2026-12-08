@@ -14,3 +14,14 @@ __pycache__/
 *.pyc
 quarantine/
 .env
+# Captured protocol/credential material - never commit (audit H14).
+# MAJOR_LOGIN_RBC.json (captured MajorLogin request/response with an
+# Authorization field) was deleted from the tree 2026-12-08; these
+# entries stop it (or anything like it) coming back.
+MAJOR_LOGIN_RBC.json
+**/MAJOR_LOGIN_RBC.json
+*_RBC.json
+accs_recovery.txt
+account_*.lock
+# Captured packet samples embedded in code are follow-ups, not files:
+# homer_player/protodecoder.py:157, homer_player/protoencoder.py:84-85.

@@ -81,7 +81,10 @@ TELEMETRY = {
     "active_bots": 0,
     "active_squads": 0,
     "guilds_boosted": set(),
-    "total_glory_farmed": 0,
+    # Audit C7: glory is NOT measured anywhere in the code. The old
+    # counter was fabricated (+100 per match from stdout/exit code).
+    # It is None (unknown) until a server-parsed glory value exists.
+    "total_glory_farmed": None,
     "running_tasks": {}
 }
 
@@ -91,10 +94,60 @@ TELEMETRY = {
 # accounts from two different users/guilds into it.
 _GEN_LOCK = asyncio.Lock()
 
+try:
+    import fcntl
+except ImportError:  # e.g. Windows: no fcntl; degrade with a warning
+    fcntl = None  # type: ignore
+
+
+class _RegionFileLock:
+    """Cross-process lock (audit M12) for the shared per-region account
+    file. The asyncio lock above only serialises coroutines in THIS
+    process; a concurrent Termux run, web run, or second process would
+    still interleave writes. This lock uses fcntl.flock on a
+    `account_<region>.lock` file, acquired non-blockingly in a loop so
+    the event loop is never blocked. When fcntl is unavailable the
+    lock degrades to a logged warning (in-process lock only) rather
+    than crashing — the race is then unprotected, and the warning
+    says so.
+    """
+
+    def __init__(self, region: str):
+        self._path = Path(f"account_{str(region).lower()}.lock")
+        self._fd = None
+
+    async def __aenter__(self):
+        if fcntl is None:
+            logger.warning(
+                "fcntl unavailable: per-region account file lock is "
+                "in-process only; concurrent processes may interleave writes")
+            return self
+        self._fd = os.open(str(self._path), os.O_CREAT | os.O_RDWR, 0o600)
+        while True:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                await asyncio.sleep(0.05)
+
+    async def __aexit__(self, *exc):
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(self._fd)
+            except Exception:
+                pass
+            self._fd = None
+        return False
+
+
 async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int = None):
     """Generate 100% real Garena accounts using GOJOXGEN with live incremental database persistence."""
     saved_accounts = []
-    
+
     async def on_gen_progress(status, acc_data, idx):
         if not task_id:
             return
@@ -104,7 +157,7 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
                 acc_copy["slot"] = len(saved_accounts) + 1
                 acc_copy["is_leader"] = (len(saved_accounts) == 0)
                 saved_accounts.append(acc_copy)
-                
+
                 db.update_squad_task(
                     task_id,
                     status="generating",
@@ -118,17 +171,22 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
                 log_message=f"[Garena Gen] [{idx}/{count}] Generating Real Garena Bot #{idx}..."
             )
 
-    async with _GEN_LOCK:
+    # Both locks cover generation AND the per-task file write below:
+    # the asyncio lock serialises this process, the file lock (M12)
+    # serialises other processes sharing the per-region account file.
+    async with _GEN_LOCK, _RegionFileLock(region):
         accounts = await gojox_gen.generate_squad(region=region, count=count, progress_cb=on_gen_progress)
-    # v7: per-task backup, so one user's bots never overwrite another's.
-    # The launcher syncs account_*.json back every 60s.
-    if task_id is not None and accounts:
-        try:
-            import pathlib as _pl
-            _p = _pl.Path(f"account_{str(region).lower()}_task{task_id}.json")
-            _p.write_text(json.dumps(accounts, indent=2, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+        # v7: per-task backup, so one user's bots never overwrite another's.
+        # Audit C10: written encrypted via gojo_storage when a storage key
+        # is set (0600 atomic write either way); no live reader exists for
+        # this file — read it back with gojo_storage.load_json_file.
+        if task_id is not None and accounts:
+            try:
+                import gojo_storage
+                gojo_storage.save_json_file(
+                    f"account_{str(region).lower()}_task{task_id}.json", accounts)
+            except Exception:
+                logger.exception("Failed to write per-task account file")
     return accounts
 
 
@@ -143,8 +201,9 @@ async def execute_squad_pipeline(task_id: int):
     if mode == "CS":
         # v8: CS matchmaking is NOT verified in this build (no CS assignment
         # values in the code, BR engine is game_mode=1/match_mode=2 only).
-        # Run BR Ranked as a fallback so glory still counts, and log it.
-        db.update_squad_task(task_id, log_message="CS selected - CS matchmaking not verified yet, running BR Ranked fallback (glory still counts).")
+        # Run BR Ranked as a fallback, and log it. Glory is not measured
+        # in this build (audit C7), so no glory claim is made here.
+        db.update_squad_task(task_id, log_message="CS selected - CS matchmaking not verified yet, running BR Ranked fallback (glory is not measured in this build).")
         mode = "BR"
     guild_id = task["guild_id"]
     guild_name = task.get("guild_name") or f"Guild #{guild_id}"
@@ -163,10 +222,10 @@ async def execute_squad_pipeline(task_id: int):
         "started_at": squad_started_at,
         "deadline_at": squad_deadline,
         "round": 1,
-        "packets": 0,
-        "ping_ms": 38,
+        # Audit M8/C7: ping_ms, packets and glory_gained are NOT measured
+        # anywhere, so they are not set here (previously ping_ms: 38 was
+        # a constant). The dashboard reports them as unknown/null.
         "accounts": [],
-        "glory_gained": task.get("glory_gained", 0) or 0,
         "last_log": "Initializing squad..."
     }
 
@@ -253,8 +312,12 @@ async def execute_squad_pipeline(task_id: int):
         # STEP 3: 24/7 Non-Stop Continuous Match Loop (Runs until Delete Squad)
         # ══════════════════════════════════════════════════════════
         worker_file = ROOT / "br_worker.py"
-        glory_start = task.get("glory_start", 0) or 0
-        total_glory_gained = task.get("glory_gained", 0) or 0
+        # Audit C7: glory is not measured. There is no server-parsed
+        # glory value anywhere in the code (grep "glory" br_engine.py
+        # returns zero hits), so no glory total is kept here at all:
+        # glory_gained stays NULL/unknown in the DB and the dashboard
+        # reports null. Real measurement needs a server-parsed value
+        # that does not exist yet — live behaviour UNVERIFIED.
         match_round = 0
 
         cached_authenticated = None
@@ -312,9 +375,7 @@ async def execute_squad_pipeline(task_id: int):
                 db.update_squad_task(
                     task_id,
                     status="completed",
-                    glory_current=glory_start + total_glory_gained,
-                    glory_gained=total_glory_gained,
-                    log_message=f"[24H Auto-Stop] 24 hours complete — squad apne aap band ho gaya. Total: +{total_glory_gained} Glory."
+                    log_message="[24H Auto-Stop] 24 hours complete — squad apne aap band ho gaya. (Glory: unknown — not measured in this build.)"
                 )
                 break
 
@@ -322,7 +383,6 @@ async def execute_squad_pipeline(task_id: int):
             if task_id in TELEMETRY["running_tasks"]:
                 TELEMETRY["running_tasks"][task_id]["round"] = match_round
                 TELEMETRY["running_tasks"][task_id]["accounts"] = accounts
-                TELEMETRY["running_tasks"][task_id]["glory_gained"] = total_glory_gained
             try:
                 # High-speed session reuse or parallel instant auth (max 40 min TTL)
                 if not cached_authenticated or (time.time() - cached_auth_time > 2400):
@@ -448,7 +508,6 @@ async def execute_squad_pipeline(task_id: int):
                 await proc.stdin.drain()
                 proc.stdin.close()
 
-                round_glory_added = False
                 auto_stopped = False
 
                 # Read live real-time output from the match worker (capped at 8192 bytes per line)
@@ -476,17 +535,10 @@ async def execute_squad_pipeline(task_id: int):
                         status="running",
                         log_message=f"[24/7 R#{match_round}] {line}"
                     )
-
-                    if ("Match ended" in line or "Victory" in line or "glory" in line.lower()) and not round_glory_added:
-                        round_glory_added = True
-                        total_glory_gained += 100
-                        TELEMETRY["total_glory_farmed"] += 100
-                        db.update_squad_task(
-                            task_id,
-                            status="running",
-                            glory_current=glory_start + total_glory_gained,
-                            glory_gained=total_glory_gained
-                        )
+                    # Audit C7: worker stdout is NEVER glory evidence.
+                    # The old code credited +100 here when a line contained
+                    # "Match ended"/"Victory"/"glory", and +100 more on a
+                    # clean exit — both removed. Glory stays unknown.
 
                 if auto_stopped:
                     try:
@@ -496,18 +548,11 @@ async def execute_squad_pipeline(task_id: int):
                     db.update_squad_task(
                         task_id,
                         status="completed",
-                        glory_current=glory_start + total_glory_gained,
-                        glory_gained=total_glory_gained,
-                        log_message=f"[24H Auto-Stop] 24 hours complete — running match stop karke squad band kar diya. Total: +{total_glory_gained} Glory."
+                        log_message="[24H Auto-Stop] 24 hours complete — running match stop karke squad band kar diya. (Glory: unknown — not measured in this build.)"
                     )
                     break
 
                 rc = await proc.wait()
-                # Real glory accounting: only add glory if match completed successfully
-                if rc == 0 and not round_glory_added:
-                    round_glory_added = True
-                    total_glory_gained += 100
-                    TELEMETRY["total_glory_farmed"] += 100
 
                 # If worker exited with unexpected error code, refresh token cache on next round
                 if rc != 0:
@@ -516,9 +561,7 @@ async def execute_squad_pipeline(task_id: int):
                 db.update_squad_task(
                     task_id,
                     status="running",
-                    glory_current=glory_start + total_glory_gained,
-                    glory_gained=total_glory_gained,
-                    log_message=f"[24/7 Fast] Match #{match_round} Done (+100 Glory, Total: +{total_glory_gained}). Re-joining online lobby in 1.2s..."
+                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Glory not measured — no server-parsed value exists. Re-joining online lobby in 1.2s..."
                 )
 
             except Exception as e:
@@ -608,7 +651,7 @@ def get_telemetry_snapshot():
         "active_bots": TELEMETRY.get("active_bots", 0),
         "active_squads": TELEMETRY.get("active_squads", 0),
         "guilds_boosted": list(TELEMETRY.get("guilds_boosted", set())),
-        "total_glory_farmed": TELEMETRY.get("total_glory_farmed", 0),
+        "total_glory_farmed": TELEMETRY.get("total_glory_farmed"),
         "running_tasks": TELEMETRY.get("running_tasks", {})
     }
 

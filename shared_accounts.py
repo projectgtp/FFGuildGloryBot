@@ -2,6 +2,18 @@
 
 This module only handles local account records. It does not authenticate with
 or call any game/provider endpoint.
+
+Audit C10 note: accs.txt holds uid+password records. Full encryption is
+BLOCKED on this file by out-of-list raw access: midx_guest.py appends
+raw pipe-delimited lines to it (_open_private_append,
+_append_completed_atomically) and homer_auto_equip.py parses it with a
+direct open() — an encrypted whole file would be corrupted by the raw
+append and unreadable by the raw parser. So the format stays
+pipe-delimited, but every write path here forces mode 0600 (and this
+loader also accepts an encrypted file, via gojo_storage, so a future
+migration does not need a format flag). Follow-up for the coordinator:
+route midx_guest's appends and homer_auto_equip's parser through this
+module, then switch the file to gojo_storage.write_text_file.
 """
 import json, os, tempfile, threading
 from pathlib import Path
@@ -15,6 +27,27 @@ def _clean(value):
     # Legacy accs.txt is pipe-delimited; prevent malformed records.
     return str(value).replace("|", "_").replace("\n", " ").replace("\r", " ")
 
+def _chmod_private(path):
+    """Best-effort 0600 on a credential file; never fail the caller."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _read_lines(path):
+    """Read accs.txt lines, decrypting when the file carries the
+    gojo_storage magic header (forward-compatible with a future
+    encrypted migration); legacy plaintext reads as before. An
+    encrypted file without a usable key raises (fail closed) rather
+    than silently returning no accounts."""
+    raw = Path(path).read_bytes()
+    import gojo_storage
+    if raw.startswith(gojo_storage.MAGIC):
+        return gojo_storage.decrypt_bytes(raw).decode("utf-8").splitlines()
+    return raw.decode("utf-8").splitlines()
+
+
 def load_accounts(path="accs.txt", *, preserve_slots=False):
     """Load accounts; optionally keep each nonblank row as a squad position.
 
@@ -25,8 +58,9 @@ def load_accounts(path="accs.txt", *, preserve_slots=False):
     p = Path(path)
     if not p.exists(): return []
     rows, seen = [], set()
-    with _LOCK, p.open("r", encoding="utf-8") as f:
-        for line in f:
+    with _LOCK:
+        lines = _read_lines(p)
+        for line in lines:
             line = line.strip()
             if not line or line.startswith("#"): continue
             try:
@@ -78,6 +112,7 @@ def append_account(account, path="accs.txt"):
         with p.open("a", encoding="utf-8") as f:
             f.write("|".join(values) + "\n")
             f.flush(); os.fsync(f.fileno())
+        _chmod_private(p)  # Audit C10: credential file must be 0600.
 
 
 def update_account(uid, updates, path="accs.txt"):
@@ -107,6 +142,7 @@ def update_account(uid, updates, path="accs.txt"):
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.writelines(lines); f.flush(); os.fsync(f.fileno())
+            _chmod_private(temp_name)  # Audit C10: credential file must be 0600.
             os.replace(temp_name, p)
         finally:
             if os.path.exists(temp_name): os.unlink(temp_name)

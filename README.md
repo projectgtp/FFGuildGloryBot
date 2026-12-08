@@ -4,6 +4,45 @@ Split from the single 49,784-line bundle `GOJO_v8_-_all_upgrades_6_clrn.py`
 (2.13 MB). The original file is untouched — this folder is the extracted
 version, so each module can be audited and edited on its own.
 
+## Status after Wave 1 + Group B2 fixes (2026-12-08)
+
+- Deleted: `br.py`, `anugl_match_engine.py`, root `homor_rudp.py`
+  (use `use_homer.py` instead), `MAJOR_LOGIN_RBC.json` (captured
+  credential material, audit H14).
+- Restored 2026-12-08 (was quarantined that morning, audit C8):
+  `ariyan_br_engine.py`, `ariyan_parallel_app.py` are live code
+  again, with their gameplay modules rebuilt — `game.py`,
+  `thunderFF_pb2.py`, `ARIYANFF_pb2.py`, `infoClan_pb2.py` (plus
+  `proto/ARIYANFF.proto`, `proto/thunderFF.proto`,
+  `proto/infoClan.proto`). Only `protect.py` stays quarantined
+  (see `quarantine/protect.py.QUARANTINED.txt`).
+  Anything below that still names the parallel files as quarantined
+  or missing is a historical note, not the current layout.
+- Glory is not measured: the old +100-per-match glory figures were
+  fabricated and removed (audit C7); the API now reports glory as null.
+- Registration is closed by default (`ALLOW_PUBLIC_REGISTER=false`).
+
+## Parallel-stack restore (2026-12-08)
+
+The Ariyan parallel stack quarantined the morning of 2026-12-08
+(audit C8) is restored: `ariyan_parallel_app.py` +
+`ariyan_br_engine.py` are live code again, the missing gameplay
+modules are rebuilt (`game.py`, `thunderFF_pb2.py`,
+`ARIYANFF_pb2.py`, `infoClan_pb2.py`; `proto/ARIYANFF.proto`,
+`proto/thunderFF.proto`, `proto/infoClan.proto`, protoc 25.1), and
+the parallel-mode security holes (audit C4/H3/H4, H11/H12, M21) are
+fixed in place. Verified 2026-12-08 (dummy env vars only, no live
+server): `python main.py --check` reports READY (exit 0);
+`python main.py --parallel --autoload` serves the dashboard on
+127.0.0.1:20000 (`/api/ping` 200, unauthenticated `/api/stats`
+401); full suite `python -m pytest tests/ -q` — 55 passed, 0
+skipped (run with `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python`,
+which the live entry points set); pyflakes 0 undefined names.
+What still needs a live run: a real matchmaking attempt (the
+ARIYANFF capture is truncated — only a full-length packet plus a
+live attempt proves the server accepts it), and a phone test of
+the parallel dashboard with real accounts.
+
 ## What was done (split)
 
 - 69 embedded files found by static AST parsing (no code was run or imported
@@ -119,15 +158,18 @@ parallel).
 - Shared: `gojo_secrets.py`, `br_shared.py`
 - Web + squad: `web_server.py`, `db.py`, `squad_runner.py`,
   `termux_runner.py`, `static/index.html`
-- Game engines: `nggl_core.py`, `br_engine.py`, `br.py`,
-  `anugl_match_engine.py`, `ariyan_br_engine.py`,
-  `ariyan_parallel_app.py`
-- Homer: `homer_*.py`, `homor_rudp.py`, `homer_player/` (20 files)
+- Game engines: `nggl_core.py`, `br_engine.py`,
+  `ariyan_br_engine.py`, `ariyan_parallel_app.py` (restored
+  2026-12-08 — see status note above; `br.py`,
+  `anugl_match_engine.py` deleted)
+- Homer: `homer_*.py`, `homer_player/` (20 files)
+  (root `homor_rudp.py` deleted; `use_homer.py` is canonical)
 - Accounts: `generate_accounts.py`, `gojox_gen.py`,
   `guest_generator.py`, `midx_guest.py`, `shared_accounts.py`
 - Protocol: `MajorloginReqBuild_pb2.py`, `MajorloginResp_pb2.py`,
   `PorTs_pb2.py`, `reqClan_pb2.py`, `message_ids.py`,
-  `MAJOR_LOGIN_RBC.json`, `collision_recovery_movement_profiles.json`
+  `collision_recovery_movement_profiles.json`
+  (`MAJOR_LOGIN_RBC.json` deleted 2026-12-08 — captured material)
 - Config: `requirements.txt`, `.env.example`, `homer_config.py`,
   `rank_config.py`, `br_lifecycle*.py`, `device_profiles.py`,
   `token_cache_policy.py`
@@ -163,26 +205,19 @@ python main.py --cli          # Terminal CLI
    commit them. `token_cache.json` IS encrypted now (round 2,
    `gojo_storage.py`); the account files are NOT — see round 3 for
    why a half-migration would corrupt them.
-5. Missing modules — still missing, not invented, except the two
-   reconstructed in round 3 (below). All are guarded
-   (`try/except ImportError` → `None`, or a fallback), so startup
-   should not crash, but the feature that needs them degrades or
-   fails at call time:
-   - `ARIYANFF_pb2` — used in `ariyan_parallel_app.py:1073`
-     (`StartMatch()` in `start_game_battle_royale`).
-   - `infoClan_pb2` — used in `ariyan_parallel_app.py:2630, 2649, 2670`
-     (guild info / members). Wrapped in `try/except: pass`.
-   - `thunderFF_pb2` — used in `ariyan_br_engine.py:1879, 1909, 1918`
-     (`MajorLoginRes` / `GetLoginDataRes`); functions return `None`
-     when it is missing.
-   - `game` (original `game.py`) — used throughout
-     `ariyan_br_engine.py` (e.g. `:2175, :2306, :2586, :2645` —
-     `parse_udp_mask`, `CLIP_SIZE`, `CMD_PLAYER_JOIN`, …). Its
-     `_MissingGame` stub raises at call time, so parallel BR gameplay
-     is blocked without the original `game.py`.
-   - `FYTFF_pb2` and `my_message_pb2` — RECONSTRUCTED in round 3
-     (see "Proto reconstruction" below). They now ship as generated
-     files; the fail-fast guards for them were removed.
+5. Missing modules — only one still missing. The four parallel-stack
+   modules were rebuilt 2026-12-08 (RECONSTRUCTED, UNVERIFIED — see
+   their `proto/*.proto` headers) and now ship as generated files:
+   `ARIYANFF_pb2` (used in `ariyan_parallel_app.py`
+   `start_game_battle_royale`), `infoClan_pb2` (guild info /
+   members), `thunderFF_pb2` (`MajorLoginRes` / `GetLoginDataRes`
+   in `ariyan_br_engine.py`), and `game.py` (UDP decoders/builders
+   used throughout `ariyan_br_engine.py`). `FYTFF_pb2` and
+   `my_message_pb2` were RECONSTRUCTED in round 3 (see "Proto
+   reconstruction" below). The fail-fast guards stay in the code
+   (they raise a clear `RuntimeError` naming the module if it is
+   ever missing again), but with the files present the parallel
+   paths no longer hit them.
    - `udp_message_ids` — used in `homer_player/ff_udp.py:10`
      (`cmd_name`); already has a fallback (`"CMD_%d"`), so this one
      is not a blocker.
@@ -199,6 +234,56 @@ python main.py --cli          # Terminal CLI
    parse pass does not prove the engines still work end to end —
    especially the env-var import (fails fast if unset) and TLS-on.
 
+## Fresh checkout, CS mode, and test coverage (2026-12-08, Group D)
+
+### Fresh-checkout bootstrap (audit M16)
+
+A fresh checkout has no runtime data files — `accounts.json`,
+`accs.txt`, `accounts.txt`, `token_cache.json`, `devices.json`,
+`device_rotation.json`, `account_ind/bd.json`, `used_accounts.json`,
+`running_accounts.json`, `clan_state.json`, `glory.json` are all absent
+from the repo and are expected to be user-supplied (created by running
+the generator / first login / first match). Most loaders tolerate the
+absence (e.g. `shared_accounts.py` returns `[]` when a file does not
+exist), so a fresh checkout starts with nothing to run rather than
+crashing — but there is nothing to run until accounts exist. Generate
+accounts first (`python main.py --gen` or the account generator), then
+launch. These files are gitignored; never commit them.
+
+### CS mode is not implemented (audit M23)
+
+Selecting CS mode does not run CS matchmaking: `squad_runner.py`
+logs "CS matchmaking not verified yet" and falls back to BR Ranked so
+glory still counts. `rank_config.py` is BR-only and rejects any other
+mode. Do not expect CS matches from this build.
+
+### Test suite coverage
+
+`tests/` now covers: static parse of every `.py` file + `protect.py`
+stays quarantined (`test_parse.py`); new-module imports with dummy env
+vars, storage round-trip, and plaintext-migration behaviour
+(`test_imports.py`, with dummy env vars set at collection time by
+`tests/conftest.py` so results do not depend on file order);
+engine imports for `br_shared`, `br_engine`, `web_server`,
+`ariyan_parallel_app`, `ariyan_br_engine`, `game`, `thunderFF_pb2`,
+`ARIYANFF_pb2`, and `infoClan_pb2` (`test_engine_imports.py` — the
+Ariyan imports are asserted unconditionally since the parallel
+stack was restored 2026-12-08);
+DB session expiry/logout, persistent rate limiting, and the atomic
+3-squad cap (`test_db.py`, including an explicit expired-session
+test); and the FYTFF/`my_message` protobuf round-trips, including the
+byte-identical captured-packet check against the `tests/br_hex.txt`
+fixture (`test_proto.py`, which fails — never skips — if protobuf is
+missing); plus the restored parallel-stack schemas
+(`test_ariyanff_proto.py` — ARIYANFF truncated-packet failure,
+length-repaired byte-identical round-trip, thunderFF/infoClan
+round-trips) and `game.py` decoders/builders on synthetic packets
+(`test_game.py`). Run with `python -m pytest tests/ -q` (with
+`PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python`, as the live entry
+points set — the old-style Majorlogin gencode needs it). CI runs the
+same suite on ubuntu-latest only and cannot catch Termux/Android-specific
+failures.
+
 ## Next clean-up (not done)
 
 - Merge the four BR engines into one (beyond the shared constants
@@ -212,13 +297,14 @@ python main.py --cli          # Terminal CLI
   others. A safe migration needs a single storage abstraction used
   by ALL call sites first — that refactor is not done, and cannot be
   verified without running the code.
-- Restore the missing `*_pb2` modules / `game.py` from the original
-  source to re-enable the disabled parallel paths (see below).
-  `FYTFF_pb2` and `my_message_pb2` are done (reconstructed, round 3);
-  `ARIYANFF_pb2` is a follow-up candidate — it uses the same
-  `StartMatch` shape but a different, shorter captured packet in
-  `ariyan_parallel_app.py` (1398 hex chars) that still needs its own
-  decode.
+- ~~Restore the missing `*_pb2` modules / `game.py` from the original
+  source to re-enable the disabled parallel paths~~ — DONE
+  2026-12-08 (parallel-stack restore): `ARIYANFF_pb2`,
+  `infoClan_pb2`, `thunderFF_pb2`, and `game.py` are rebuilt and
+  ship as generated files (RECONSTRUCTED, UNVERIFIED — a live
+  matchmaking attempt is still the only proof the server accepts
+  them). `FYTFF_pb2` and `my_message_pb2` were done earlier
+  (reconstructed, round 3).
 - Rotate the protocol keys now that the old values were in a shared
   file — env vars make rotation possible, but the values themselves
   were not changed here.
@@ -361,10 +447,10 @@ Verification). No push was made — these fixes are local only.
   allowed test files), or pushed.
 
 ### Still open
-- Missing `ARIYANFF_pb2` / `infoClan_pb2` / `thunderFF_pb2` /
-  `game.py` (parallel BR paths fail fast until the originals are
-  restored); `udp_message_ids` has a fallback. `FYTFF_pb2` and
-  `my_message_pb2` were reconstructed in round 3 (below).
+- ~~Missing `ARIYANFF_pb2` / `infoClan_pb2` / `thunderFF_pb2` /
+  `game.py`~~ — restored 2026-12-08 (parallel-stack restore;
+  reconstructed, unverified live); `udp_message_ids` still has a
+  fallback. `FYTFF_pb2` and `my_message_pb2` were reconstructed in round 3 (below).
 - Plaintext account files listed above (decision in round 3: no
   half-migration); DataDome session cookie and captured protocol
   blobs left alone; TLS-on and env-var import are still
@@ -456,11 +542,14 @@ ones that bypass any single helper:
 - `accs.txt`: `shared_accounts.py` (load/append/update),
   `midx_guest.py` (raw byte-append + `O_APPEND` preflight +
   recovery file), `homer_auto_equip.py` (its own `load_accounts()`
-  with direct `open()`), plus `br_engine.py` / `anugl_match_engine.py`
+  with direct `open()`), plus `br_engine.py`
   via `shared_accounts`.
-- `accounts.json`: `ariyan_br_engine.py`, `ariyan_parallel_app.py`,
-  `br.py`, `gojox_gen.py`, `homer_player/skilluse.py`,
-  `squad_runner.py`, `termux_runner.py` (direct `json.load`/`dump`).
+- `accounts.json`: `nggl_core.py` (encrypted via `gojo_storage`),
+  `gojox_gen.py`, `homer_player/skilluse.py`, `app.py`,
+  `homer_auto_equip.py` (raw `json.load` — follow-up: switch to
+  `gojo_storage.load_json_file`, since the file is now encrypted).
+  Removed readers: `ariyan_br_engine.py`, `ariyan_parallel_app.py`,
+  `br.py` (deleted/quarantined 2026-12-08).
 - `devices.json`: `ariyan_br_engine.py`, `ariyan_parallel_app.py`,
   `nggl_core.py`, `homer_player/skilluse.py`.
 - `glory.json`: `ariyan_br_engine.py`, `ariyan_parallel_app.py`.
@@ -538,10 +627,10 @@ the redacted view — their prefix is the Garena OAuth base.
 
 ### Still open (after round 3)
 
-- Missing `ARIYANFF_pb2` / `infoClan_pb2` / `thunderFF_pb2` /
-  `game.py` (parallel BR paths fail fast until the originals are
-  restored); `udp_message_ids` has a fallback. `FYTFF_pb2` and
-  `my_message_pb2` are reconstructed (unverified live).
+- ~~Missing `ARIYANFF_pb2` / `infoClan_pb2` / `thunderFF_pb2` /
+  `game.py`~~ — restored 2026-12-08 (parallel-stack restore;
+  reconstructed, unverified live); `udp_message_ids` still has a
+  fallback. `FYTFF_pb2` and `my_message_pb2` are reconstructed (unverified live).
 - Plaintext account files (decision above); DataDome + captured
   blobs (documented above); TLS-on, env-var import, token-cache
   encryption, atomic launch, and the new proto round-trips are

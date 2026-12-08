@@ -180,22 +180,11 @@ CMD_AUTOFLIGHTBOMB_STATE = 542
 CMD_PUSH_AUTOFLIGHT_ENEMY = 543
 CMD_DRONE_HIT = 168
 
-def _pput_varint(out, v):
-    v = int(v)
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v & 0x7F)
-
-def _pput_zig(out, v):
-    v = int(v)
-    z = (v << 1) ^ (v >> 63)
-    _pput_varint(out, z)
-
-def _pzag(v):
-    v = int(v)
-    return (v >> 1) ^ (-(v & 1))
-
+# Audit M22: the first definitions of _pput_varint/_pput_zig/_pzag
+# (which used to live here) were deleted — the second definitions
+# (~line 2792) are the live ones at runtime and are behaviour-identical
+# for callers (module-level defs all execute before any call), so this
+# removal is behaviour-neutral. Kept: _rd_varint below.
 def _rd_varint(b, p):
     res = 0
     shift = 0
