@@ -164,7 +164,7 @@
           <div>
             <label class="block text-xs font-bold text-slate-500 mb-1.5">Match Mode</label>
             <select id="squad-mode" class="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="BR" selected>BR Ranked - Bermuda (verified, glory counts)</option>
+              <option value="BR" selected>BR Ranked - Bermuda</option>
               <option value="CS">Clash Squad - experimental (runs BR fallback for now)</option>
             </select>
           </div>
@@ -286,8 +286,8 @@
         </div>
         <div class="glass-card rounded-xl p-4 border border-slate-200">
           <span class="text-xs font-semibold text-slate-500 uppercase">Total Glory Farmed</span>
-          <div class="text-2xl font-black text-emerald-600 mt-1" id="adm-total-glory">0</div>
-          <span class="text-[11px] text-slate-400">Verified server points</span>
+          <div class="text-2xl font-black text-emerald-600 mt-1" id="adm-total-glory">—</div>
+          <span class="text-[11px] text-slate-400">Not measured — no server value is read</span>
         </div>
         <div class="glass-card rounded-xl p-4 border border-slate-200">
           <span class="text-xs font-semibold text-slate-500 uppercase">Server RAM Usage</span>
@@ -937,7 +937,7 @@
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80 text-xs">
               <div>
                 <span class="text-slate-400 block text-[10px] uppercase font-bold">Total Glory</span>
-                <span class="font-black text-emerald-600 text-sm">+${t.glory_gained || 0} pts</span>
+                <span class="font-black text-emerald-600 text-sm">${t.glory_gained == null ? 'not measured' : '+'+t.glory_gained+' pts'}</span>
               </div>
               <div>
                 <span class="text-slate-400 block text-[10px] uppercase font-bold">Current Match</span>
@@ -1173,7 +1173,7 @@
           if (data.status === 'ok') {
             document.getElementById('adm-active-bots').innerText = data.active_bots;
             document.getElementById('adm-active-squads').innerText = data.active_squads;
-            document.getElementById('adm-total-glory').innerText = '+' + data.total_glory_farmed;
+            document.getElementById('adm-total-glory').innerText = data.total_glory_farmed == null ? 'not measured' : '+' + data.total_glory_farmed;
             document.getElementById('adm-ram-usage').innerText = data.system_ram_mb.used + ' MB';
             document.getElementById('adm-cpu-usage').innerText = 'CPU: ' + data.system_cpu_percent + '%';
 
@@ -1210,7 +1210,7 @@
           <td class="py-2.5 px-3 font-mono text-slate-600 text-xs">${g.guild_id}</td>
           <td class="py-2.5 px-3 font-semibold text-slate-700 uppercase text-xs">${g.region}</td>
           <td class="py-2.5 px-3 font-bold text-indigo-700">${g.squads_count} Squad (${g.squads_count * 4} Bots)</td>
-          <td class="py-2.5 px-3 font-black text-emerald-600">+${g.glory_gained}</td>
+          <td class="py-2.5 px-3 font-black text-emerald-600">${g.glory_gained == null ? '—' : '+'+g.glory_gained}</td>
           <td class="py-2.5 px-3 text-right">
             <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">● ACTIVE 24/7</span>
           </td>
@@ -1237,7 +1237,7 @@
               👑 ${t.guild_name || 'Guild #' + t.guild_id} <span class="text-slate-400 text-xs">(${t.guild_id})</span>
             </td>
             <td class="py-2.5 px-3 font-bold text-indigo-600">Round #${telem.round || 1}</td>
-            <td class="py-2.5 px-3 font-extrabold text-emerald-600">+${t.glory_gained || 0}</td>
+            <td class="py-2.5 px-3 font-extrabold text-emerald-600">${t.glory_gained == null ? '—' : '+'+t.glory_gained}</td>
             <td class="py-2.5 px-3 text-right">
               <button onclick="deleteSquad(${t.id})" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg transition border border-rose-200">
                 Terminate
