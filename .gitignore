@@ -1,0 +1,16 @@
+# GOJO v8 multi-file - never commit accounts, tokens, or the DB
+account_*.json
+account_*.txt
+acc.txt
+accs.txt
+accounts.json
+accounts.txt
+token_cache.json
+device_rotation.json
+gojo.db
+*.db
+*.db-journal
+__pycache__/
+*.pyc
+quarantine/
+.env

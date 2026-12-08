@@ -1,0 +1,1415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GOJO SQUAD OS — Automated Guild Glory Platform</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { font-family: 'Plus Jakarta Sans', sans-serif; }
+    .glass-card { background: #ffffff; border: 1px solid #e2e8f0; box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05); }
+    .badge-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col antialiased">
+
+  <!-- TOP NAVIGATION -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-50">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <div class="flex items-center space-x-3">
+        <div class="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white font-extrabold text-xl shadow-md shadow-indigo-100">
+          G
+        </div>
+        <div>
+          <span class="text-xl font-extrabold tracking-tight text-slate-900">GOJO <span class="text-indigo-600">SQUAD OS</span></span>
+          <span class="ml-2 text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">v2.0 OB55</span>
+        </div>
+      </div>
+
+      <!-- Logged In Nav -->
+      <div id="nav-user-area" class="hidden flex items-center space-x-3 sm:space-x-4">
+        <!-- Tab Navigation -->
+        <nav class="flex space-x-1 bg-slate-100 p-1 rounded-xl text-sm font-semibold">
+          <button onclick="switchTab('client')" id="tab-btn-client" class="px-3 py-1.5 rounded-lg bg-white text-indigo-600 shadow-sm">Client Panel</button>
+          <button onclick="switchTab('coupons')" id="tab-btn-coupons" class="px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900">Coupons</button>
+          <button onclick="switchTab('admin')" id="tab-btn-admin" style="display: none;" class="hidden px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 items-center space-x-1">
+            <span>Admin</span>
+            <span class="text-[10px] bg-indigo-100 text-indigo-700 px-1 rounded">MASTER</span>
+          </button>
+        </nav>
+
+        <!-- Balance Pill -->
+        <div class="flex items-center space-x-2 bg-indigo-50 border border-indigo-100 px-3 py-1.5 rounded-xl">
+          <span class="text-amber-500 font-bold text-base">★</span>
+          <span id="user-token-count" class="font-bold text-indigo-900 text-sm">0</span>
+          <span class="text-xs font-medium text-indigo-600">Tokens</span>
+        </div>
+
+        <!-- User Info & Logout -->
+        <div class="flex items-center space-x-2 border-l border-slate-200 pl-3">
+          <span id="user-display-name" class="text-sm font-bold text-slate-800">User</span>
+          <button onclick="logout()" title="Logout" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-rose-600 transition">
+            <i data-lucide="log-out" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN CONTAINER -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1 w-full">
+
+    <!-- 1. AUTHENTICATION VIEW -->
+    <div id="view-auth" class="max-w-md mx-auto my-12">
+      <div class="glass-card rounded-2xl p-8 border border-slate-200">
+        <div class="text-center mb-6">
+          <div class="w-14 h-14 bg-indigo-600 rounded-2xl mx-auto flex items-center justify-center text-white text-2xl font-black mb-3 shadow-lg shadow-indigo-100">
+            G
+          </div>
+          <h2 class="text-2xl font-black tracking-tight text-slate-900" id="auth-title">Welcome to GOJO OS</h2>
+          <p class="text-sm text-slate-500 mt-1" id="auth-subtitle">Sign in to manage your automated squad glory farm</p>
+        </div>
+
+        <!-- Auth Tabs: Sign In vs Create Account -->
+        <div class="flex border-b border-slate-200 mb-6">
+          <button type="button" onclick="setAuthMode('login')" id="auth-tab-login" class="flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition">Sign In</button>
+          <button type="button" onclick="setAuthMode('register')" id="auth-tab-register" class="flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition">Create Account</button>
+        </div>
+
+        <form onsubmit="handleAuthSubmit(event)" class="space-y-4">
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">Username</label>
+            <input type="text" id="auth-username" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm font-medium" placeholder="Enter username (min 3 chars)">
+          </div>
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">Password</label>
+            <input type="password" id="auth-password" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm font-medium" placeholder="•••••••• (min 4 chars)">
+          </div>
+          <button type="submit" id="auth-submit-btn" class="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-200 transition text-sm">
+            Sign In
+          </button>
+        </form>
+
+        <div class="mt-6 text-center text-xs text-slate-600">
+          <span id="auth-toggle-prompt">Don't have an account?</span>
+          <button type="button" onclick="toggleAuthMode()" id="auth-toggle-btn" class="font-bold text-indigo-600 hover:underline ml-1">Create an account</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. CLIENT PANEL VIEW -->
+    <div id="view-client" class="hidden space-y-8">
+      <!-- Quick Action / Launch Station -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        <!-- Squad Launcher Form -->
+        <div class="lg:col-span-1 glass-card rounded-2xl p-6 border border-slate-200">
+          <div class="flex items-center space-x-2 mb-4">
+            <div class="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+              <i data-lucide="zap" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Launch Isolated Squad</h3>
+              <p class="text-xs text-slate-500">1 Token = 1 Dedicated 4-Bot Squad</p>
+            </div>
+          </div>
+
+          <form onsubmit="handleLaunchSquad(event)" class="space-y-4">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Select Server / Region</label>
+              <select id="squad-region" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold bg-white focus:ring-2 focus:ring-indigo-500">
+                <option value="IND" selected>🇮🇳 India (IND)</option>
+                <option value="BR">🇧🇷 Brazil (BR)</option>
+                <option value="US">🇺🇸 North America (US)</option>
+                <option value="ID">🇮🇩 Indonesia (ID)</option>
+                <option value="TH">🇹🇭 Thailand (TH)</option>
+                <option value="ME">🇸🇦 Middle East (ME)</option>
+                <option value="EUROPE">🇪🇺 Europe</option>
+                <option value="VN">🇻🇳 Vietnam (VN)</option>
+                <option value="BD">🇧🇩 Bangladesh (BD)</option>
+                <option value="PK">🇵🇰 Pakistan (PK)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Target Guild Name (Optional)</label>
+              <input type="text" id="squad-guild-name" placeholder="e.g. TEAM_GOJO, GODS, etc." class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:ring-2 focus:ring-indigo-500">
+              <span class="text-[11px] text-slate-400 mt-0.5 block">Custom name displayed on squad cards, history & admin matrix</span>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Target Guild ID</label>
+              <input type="text" id="squad-guild-id" required placeholder="e.g. 1002349182" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:ring-2 focus:ring-indigo-500">
+              <span class="text-[11px] text-slate-400 mt-0.5 block">All 4 generated bots will auto-join this Guild ID</span>
+            </div>
+
+            <div class="bg-indigo-50/60 border border-indigo-100 rounded-xl p-3 text-xs text-indigo-900 space-y-1">
+              <div class="flex justify-between font-medium">
+                <span>Squad Format:</span>
+                <span class="font-bold">4-Bot Private Team</span>
+              </div>
+              <div class="flex justify-between font-medium">
+                <span>Homer Active Skill:</span>
+                <span class="font-bold text-emerald-600">Enabled (OB55)</span>
+              </div>
+              <div class="flex justify-between font-medium">
+                <span>Token Cost:</span>
+                <span class="font-extrabold text-indigo-700">1 Token</span>
+              </div>
+            </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-500 mb-1.5">Match Mode</label>
+            <select id="squad-mode" class="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <option value="BR" selected>BR Ranked - Bermuda (verified, glory counts)</option>
+              <option value="CS">Clash Squad - experimental (runs BR fallback for now)</option>
+            </select>
+          </div>
+            <button type="submit" id="btn-launch-squad" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-100 text-sm transition flex items-center justify-center space-x-2">
+              <i data-lucide="play" class="w-4 h-4"></i>
+              <span>Verify & Launch Squad</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- Real-Time Activity Feed -->
+        <div class="lg:col-span-2 glass-card rounded-2xl p-6 border border-slate-200">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center space-x-2">
+              <div class="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
+                <i data-lucide="activity" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Active Squad Monitor</h3>
+                <p class="text-xs text-slate-500">Real-time status of your automated glory farming tasks</p>
+              </div>
+            </div>
+            <div class="flex items-center space-x-2">
+              <button onclick="openSquadHistoryModal()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center space-x-1.5 transition border border-slate-200">
+                <i data-lucide="history" class="w-3.5 h-3.5"></i>
+                <span>Squad History</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="tasks-list" class="space-y-4 max-h-[460px] overflow-y-auto pr-1">
+            <!-- Dynamically injected tasks -->
+            <div class="text-center py-12 text-slate-400 text-sm">
+              <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-50"></i>
+              No active squads launched yet. Fill in the form and launch your first squad!
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- 3. COUPON CENTER VIEW -->
+    <div id="view-coupons" class="hidden space-y-6">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        
+        <!-- Redeem Voucher -->
+        <div class="glass-card rounded-2xl p-6 border border-slate-200">
+          <div class="flex items-center space-x-3 mb-4">
+            <div class="p-2.5 bg-amber-50 text-amber-600 rounded-xl">
+              <i data-lucide="gift" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Redeem Voucher Card</h3>
+              <p class="text-xs text-slate-500">Enter a voucher code to top up tokens</p>
+            </div>
+          </div>
+
+          <form onsubmit="handleRedeemCoupon(event)" class="space-y-3">
+            <div>
+              <input type="text" id="redeem-code" placeholder="e.g. GOJO-ABCD-1234" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm uppercase tracking-wider font-semibold focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <button type="submit" class="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl shadow-md shadow-amber-100 text-sm transition">
+              Redeem Code
+            </button>
+          </form>
+        </div>
+
+        <!-- Convert Points to Voucher -->
+        <div class="glass-card rounded-2xl p-6 border border-slate-200">
+          <div class="flex items-center space-x-3 mb-4">
+            <div class="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
+              <i data-lucide="share-2" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Convert Tokens into Voucher</h3>
+              <p class="text-xs text-slate-500">Generate a giftable coupon card from your own balance</p>
+            </div>
+          </div>
+
+          <form onsubmit="handleConvertPoints(event)" class="space-y-3">
+            <div>
+              <input type="number" id="convert-points-input" min="1" max="100" placeholder="Points to convert (e.g. 5)" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <button type="submit" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-100 text-sm transition">
+              Generate Voucher Code
+            </button>
+          </form>
+        </div>
+
+      </div>
+
+      <!-- Generated Coupon Alert Box -->
+      <div id="new-coupon-alert" class="hidden glass-card rounded-2xl p-4 border border-emerald-200 bg-emerald-50/50 flex items-center justify-between">
+        <div>
+          <span class="text-xs font-bold text-emerald-800 uppercase tracking-wider block">Generated Voucher Code:</span>
+          <span id="new-coupon-code" class="text-lg font-mono font-extrabold text-emerald-900"></span>
+        </div>
+        <button onclick="copyGeneratedCoupon()" class="px-3 py-1.5 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg shadow-sm">
+          Copy Code
+        </button>
+      </div>
+    </div>
+
+    <!-- 4. ADMIN COMMAND CENTER VIEW -->
+    <div id="view-admin" class="hidden space-y-6">
+      
+      <!-- Live Telemetry KPI Cards -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="glass-card rounded-xl p-4 border border-slate-200">
+          <span class="text-xs font-semibold text-slate-500 uppercase">Active Bots</span>
+          <div class="text-2xl font-black text-slate-900 mt-1" id="adm-active-bots">0</div>
+          <span class="text-[11px] text-emerald-600 font-bold">● In match sessions</span>
+        </div>
+        <div class="glass-card rounded-xl p-4 border border-slate-200">
+          <span class="text-xs font-semibold text-slate-500 uppercase">Active Squads</span>
+          <div class="text-2xl font-black text-indigo-600 mt-1" id="adm-active-squads">0</div>
+          <span class="text-[11px] text-slate-400">4 Bots / squad</span>
+        </div>
+        <div class="glass-card rounded-xl p-4 border border-slate-200">
+          <span class="text-xs font-semibold text-slate-500 uppercase">Total Glory Farmed</span>
+          <div class="text-2xl font-black text-emerald-600 mt-1" id="adm-total-glory">0</div>
+          <span class="text-[11px] text-slate-400">Verified server points</span>
+        </div>
+        <div class="glass-card rounded-xl p-4 border border-slate-200">
+          <span class="text-xs font-semibold text-slate-500 uppercase">Server RAM Usage</span>
+          <div class="text-2xl font-black text-slate-900 mt-1" id="adm-ram-usage">-- MB</div>
+          <span class="text-[11px] text-slate-400" id="adm-cpu-usage">CPU: --%</span>
+        </div>
+      </div>
+
+      <!-- Boosted Guilds Matrix -->
+      <div class="glass-card rounded-2xl p-6 border border-slate-200">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center space-x-2">
+            <div class="p-2 bg-amber-50 text-amber-600 rounded-xl">
+              <i data-lucide="crown" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Active Boosted Guilds Matrix</h3>
+              <p class="text-xs text-slate-500">Live breakdown of guilds currently farming glory</p>
+            </div>
+          </div>
+          <span id="adm-guild-count-badge" class="text-xs font-bold px-2.5 py-1 bg-amber-100 text-amber-800 rounded-lg">0 Guilds Boosting</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-xs font-bold uppercase">
+                <th class="py-3 px-3">Guild Name</th>
+                <th class="py-3 px-3">Guild ID</th>
+                <th class="py-3 px-3">Server Region</th>
+                <th class="py-3 px-3">Active Squads</th>
+                <th class="py-3 px-3">Farmed Glory</th>
+                <th class="py-3 px-3 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody id="admin-guilds-table" class="divide-y divide-slate-100">
+              <tr><td colspan="6" class="text-center py-6 text-slate-400 text-xs">No active guilds boosting right now</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Master Active Squads Monitor -->
+      <div class="glass-card rounded-2xl p-6 border border-slate-200">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center space-x-2">
+            <div class="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+              <i data-lucide="swords" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Master Active Squads Monitor</h3>
+              <p class="text-xs text-slate-500">Global real-time overview of all 24/7 squads running across users</p>
+            </div>
+          </div>
+          <span id="adm-squad-count-badge" class="text-xs font-bold px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-lg">0 Active</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-xs font-bold uppercase">
+                <th class="py-3 px-3">Task ID</th>
+                <th class="py-3 px-3">Owner</th>
+                <th class="py-3 px-3">Guild Target</th>
+                <th class="py-3 px-3">Match Round</th>
+                <th class="py-3 px-3">Glory Gained</th>
+                <th class="py-3 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-master-squads-table" class="divide-y divide-slate-100">
+              <tr><td colspan="6" class="text-center py-6 text-slate-400 text-xs">No active squads running</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Bulk Coupon Generator -->
+      <div class="glass-card rounded-2xl p-6 border border-slate-200">
+        <h3 class="font-bold text-slate-900 text-base mb-1">Bulk Coupon Voucher Generator</h3>
+        <p class="text-xs text-slate-500 mb-4">Generate batches of redemption cards for sales, gifts or promotions</p>
+        
+        <form onsubmit="handleBulkGenerateCoupons(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Count</label>
+            <input type="number" id="bulk-count" value="10" min="1" max="100" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Points Each</label>
+            <input type="number" id="bulk-points" value="5" min="1" max="1000" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Prefix</label>
+            <input type="text" id="bulk-prefix" value="GOJO" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold uppercase">
+          </div>
+          <button type="submit" class="py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-100 text-sm transition">
+            Generate Batch
+          </button>
+        </form>
+
+        <div id="bulk-results-box" class="hidden mt-4 pt-4 border-t border-slate-100">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-slate-700">Generated Codes (<span id="bulk-generated-count">0</span>):</span>
+            <button onclick="copyAllBulkCodes()" class="text-xs font-bold text-indigo-600 hover:underline">Copy All Codes</button>
+          </div>
+          <textarea id="bulk-codes-area" readonly rows="4" class="w-full font-mono text-xs p-3 bg-slate-50 rounded-xl border border-slate-200"></textarea>
+        </div>
+      </div>
+
+      <!-- User Management Table -->
+      <div class="glass-card rounded-2xl p-6 border border-slate-200">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+          <div>
+            <h3 class="font-bold text-slate-900 text-base">Registered Users & Token Wallets</h3>
+            <p class="text-xs text-slate-500">Fine-grained token control: Add (+), Deduct (-), Set Balance, or Reset Passwords</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <input type="text" id="admin-user-search" oninput="adminFilterUsers()" placeholder="Search user..." class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-indigo-500 w-36 sm:w-44">
+            <button onclick="adminResetAllTokens()" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg border border-rose-200 transition">
+              Reset All to 0
+            </button>
+          </div>
+        </div>
+        
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-xs font-bold uppercase">
+                <th class="py-3 px-3">UID</th>
+                <th class="py-3 px-3">Username</th>
+                <th class="py-3 px-3">Role</th>
+                <th class="py-3 px-3">Tokens</th>
+                <th class="py-3 px-3">Quick Adjust (+ / -)</th>
+                <th class="py-3 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-users-table" class="divide-y divide-slate-100">
+              <!-- Dynamically injected -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <!-- Live Launch Progress Modal -->
+  <div id="launch-progress-modal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center space-x-3 pb-3 border-b border-slate-100">
+        <div class="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl">
+          <i data-lucide="zap" class="w-6 h-6 animate-bounce"></i>
+        </div>
+        <div>
+          <h3 class="font-bold text-slate-900 text-base">Launching Dedicated Squad</h3>
+          <p class="text-xs text-slate-500">Live account generation & 24/7 guild binding</p>
+        </div>
+      </div>
+
+      <!-- Live Step Progress Tracker -->
+      <div class="space-y-3">
+        <!-- 4 Account Generation Cards -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs font-bold text-slate-700">
+            <span>1. Real Garena IDs Generation:</span>
+            <span id="modal-gen-count" class="text-indigo-600">Generating 4 Accounts...</span>
+          </div>
+          <div id="modal-accounts-grid" class="grid grid-cols-2 gap-2">
+            <div id="modal-slot-1" class="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2">
+              <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+              <span class="text-slate-500 font-mono text-[11px] truncate">Bot 1 (Leader)...</span>
+            </div>
+            <div id="modal-slot-2" class="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2">
+              <span class="w-2 h-2 rounded-full bg-slate-300"></span>
+              <span class="text-slate-400 font-mono text-[11px] truncate">Bot 2...</span>
+            </div>
+            <div id="modal-slot-3" class="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2">
+              <span class="w-2 h-2 rounded-full bg-slate-300"></span>
+              <span class="text-slate-400 font-mono text-[11px] truncate">Bot 3...</span>
+            </div>
+            <div id="modal-slot-4" class="p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2">
+              <span class="w-2 h-2 rounded-full bg-slate-300"></span>
+              <span class="text-slate-400 font-mono text-[11px] truncate">Bot 4...</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Guild Joining Step -->
+        <div id="modal-guild-step" class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center space-x-3 text-xs">
+          <div id="modal-guild-icon" class="p-1.5 bg-slate-200 text-slate-500 rounded-lg">
+            <i data-lucide="shield" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1">
+            <p class="font-bold text-slate-800">2. Guild Join Dispatch</p>
+            <p id="modal-guild-status" class="text-slate-500 font-mono text-[11px]">Waiting for account generation...</p>
+          </div>
+        </div>
+
+        <!-- Match Execution Step -->
+        <div id="modal-match-step" class="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center space-x-3 text-xs">
+          <div id="modal-match-icon" class="p-1.5 bg-slate-200 text-slate-500 rounded-lg">
+            <i data-lucide="swords" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1">
+            <p class="font-bold text-slate-800">3. 24/7 Matchmaker & Homer Skill</p>
+            <p id="modal-match-status" class="text-slate-500 font-mono text-[11px]">Pending squad formation...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Action Button -->
+      <div class="pt-2">
+        <button id="modal-close-btn" disabled onclick="closeLaunchProgressModal()" class="w-full py-2.5 bg-slate-200 text-slate-400 font-bold rounded-xl text-sm transition cursor-not-allowed">
+          Generating Squad...
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Squad History Modal -->
+  <div id="squad-history-modal" class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div class="flex items-center space-x-2">
+          <div class="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+            <i data-lucide="history" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-bold text-slate-900 text-base">Squad History Log</h3>
+            <p class="text-xs text-slate-500">Record of your past and completed squads</p>
+          </div>
+        </div>
+        <button onclick="closeSquadHistoryModal()" class="text-slate-400 hover:text-slate-600 p-1">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div id="history-squads-list" class="space-y-2.5 overflow-y-auto flex-1 pr-1">
+        <!-- Injected dynamically -->
+      </div>
+
+      <div class="pt-3 border-t border-slate-100 flex justify-end">
+        <button onclick="closeSquadHistoryModal()" class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition">
+          Close History
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentUser = null;
+    let authMode = 'login'; // 'login' or 'register'
+    let currentTab = 'client';
+    let pollInterval = null;
+
+    // Initialize App
+    document.addEventListener('DOMContentLoaded', () => {
+      lucide.createIcons();
+      checkAuth();
+    });
+
+    function checkAuth() {
+      const savedToken = localStorage.getItem('gojo_token');
+      if (savedToken) {
+        fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + savedToken } })
+          .then(r => r.json())
+          .then(data => {
+            if (data.status === 'ok') {
+              currentUser = data.user;
+              onLoginSuccess();
+            } else {
+              showAuthView();
+            }
+          })
+          .catch(() => showAuthView());
+      } else {
+        showAuthView();
+      }
+    }
+
+    function setAuthMode(mode) {
+      authMode = mode;
+      const isLogin = mode === 'login';
+      document.getElementById('auth-title').innerText = isLogin ? 'Welcome to GOJO OS' : 'Create New Account';
+      document.getElementById('auth-subtitle').innerText = isLogin ? 'Sign in to manage your automated squad glory farm' : 'Register a new account (Instant Access)';
+      document.getElementById('auth-submit-btn').innerText = isLogin ? 'Sign In' : 'Create Account';
+      document.getElementById('auth-toggle-prompt').innerText = isLogin ? "Don't have an account?" : "Already have an account?";
+      document.getElementById('auth-toggle-btn').innerText = isLogin ? "Create an account" : "Sign In";
+
+      const tabLogin = document.getElementById('auth-tab-login');
+      const tabReg = document.getElementById('auth-tab-register');
+      if (tabLogin && tabReg) {
+        tabLogin.className = isLogin ? 'flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition' : 'flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition';
+        tabReg.className = !isLogin ? 'flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition' : 'flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition';
+      }
+    }
+
+    function toggleAuthMode() {
+      setAuthMode(authMode === 'login' ? 'register' : 'login');
+    }
+
+    async function handleAuthSubmit(e) {
+      e.preventDefault();
+      const u = document.getElementById('auth-username').value.trim();
+      const p = document.getElementById('auth-password').value.trim();
+      const url = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+
+      if (u.length < 3) {
+        alert('Username must be at least 3 characters');
+        return;
+      }
+      if (p.length < 4) {
+        alert('Password must be at least 4 characters');
+        return;
+      }
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: u, password: p })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.status === 'ok') {
+          localStorage.setItem('gojo_token', data.token);
+          currentUser = data.user;
+          onLoginSuccess();
+        } else {
+          const detail = data.detail || (authMode === 'login' ? 'Login failed' : 'Registration failed');
+          alert(detail);
+          if (authMode === 'login' && detail.toLowerCase().includes('invalid')) {
+            if (confirm("Account not found. Would you like to create an account with this username and password?")) {
+              setAuthMode('register');
+            }
+          }
+        }
+      } catch (err) {
+        alert('Network Error: ' + err.message);
+      }
+    }
+
+    function onLoginSuccess() {
+      document.getElementById('view-auth').classList.add('hidden');
+      document.getElementById('nav-user-area').classList.remove('hidden');
+      document.getElementById('user-display-name').innerText = currentUser.username;
+      document.getElementById('user-token-count').innerText = currentUser.tokens;
+
+      const adminBtn = document.getElementById('tab-btn-admin');
+      if (currentUser && currentUser.role === 'admin') {
+        adminBtn.classList.remove('hidden');
+        adminBtn.style.display = 'inline-flex';
+      } else {
+        adminBtn.classList.add('hidden');
+        adminBtn.style.display = 'none';
+      }
+
+      switchTab('client');
+      startPolling();
+    }
+
+    function logout() {
+      localStorage.removeItem('gojo_token');
+      currentUser = null;
+      if (pollInterval) clearInterval(pollInterval);
+      location.reload();
+    }
+
+    function showAuthView() {
+      document.getElementById('view-auth').classList.remove('hidden');
+      document.getElementById('nav-user-area').classList.add('hidden');
+      document.getElementById('view-client').classList.add('hidden');
+      document.getElementById('view-coupons').classList.add('hidden');
+      document.getElementById('view-admin').classList.add('hidden');
+      const adminBtn = document.getElementById('tab-btn-admin');
+      if (adminBtn) {
+        adminBtn.classList.add('hidden');
+        adminBtn.style.display = 'none';
+      }
+    }
+
+    function switchTab(tab) {
+      const isAdmin = currentUser && currentUser.role === 'admin';
+      if (tab === 'admin' && !isAdmin) {
+        tab = 'client';
+      }
+      currentTab = tab;
+
+      const adminBtn = document.getElementById('tab-btn-admin');
+      if (adminBtn) {
+        adminBtn.classList.toggle('hidden', !isAdmin);
+      }
+
+      ['client', 'coupons', 'admin'].forEach(t => {
+        if (t === 'admin' && !isAdmin) {
+          const v = document.getElementById('view-admin');
+          if (v) v.classList.add('hidden');
+          return;
+        }
+        const v = document.getElementById('view-' + t);
+        const b = document.getElementById('tab-btn-' + t);
+        if (v) v.classList.toggle('hidden', t !== tab);
+        if (b) {
+          if (t === tab) {
+            b.className = 'px-3 py-1.5 rounded-lg bg-white text-indigo-600 shadow-sm font-bold flex items-center space-x-1';
+          } else {
+            b.className = 'px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 font-semibold flex items-center space-x-1';
+          }
+        }
+      });
+      lucide.createIcons();
+
+      if (tab === 'client') loadClientTasks();
+      if (tab === 'admin' && isAdmin) loadAdminData();
+    }
+
+    function getTokenHeader() {
+      return { 'Authorization': 'Bearer ' + localStorage.getItem('gojo_token'), 'Content-Type': 'application/json' };
+    }
+
+    // Client Actions
+    let launchPollTimer = null;
+
+    function handleLaunchSquad(e) {
+      e.preventDefault();
+      const region = document.getElementById('squad-region').value;
+      const guild_id = document.getElementById('squad-guild-id').value.trim();
+      const guild_name = (document.getElementById('squad-guild-name')?.value || '').trim();
+
+      // Open Pop-up modal immediately
+      openLaunchProgressModal(guild_id, region, guild_name);
+
+      fetch('/api/client/launch-squad', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ region, guild_id, guild_name, mode: (document.getElementById('squad-mode')||{value:'BR'}).value })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.status === 'ok') {
+          const taskId = data.task.id;
+          pollLaunchProgress(taskId, guild_id);
+          loadClientTasks();
+        } else {
+          closeLaunchProgressModal();
+          alert('Launch failed: ' + (data.detail || 'Unknown error'));
+        }
+      })
+      .catch(err => {
+        closeLaunchProgressModal();
+        alert('Error: ' + err);
+      });
+    }
+
+    function openLaunchProgressModal(guildId, region) {
+      const modal = document.getElementById('launch-progress-modal');
+      if (!modal) return;
+      modal.classList.remove('hidden');
+
+      // Reset slots
+      document.getElementById('modal-gen-count').innerText = 'Generating 4 Accounts...';
+      for (let i = 1; i <= 4; i++) {
+        const slot = document.getElementById(`modal-slot-${i}`);
+        slot.className = 'p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2';
+        slot.innerHTML = `
+          <span class="w-2 h-2 rounded-full ${i === 1 ? 'bg-amber-400 animate-ping' : 'bg-slate-300'}"></span>
+          <span class="text-slate-500 font-mono text-[11px] truncate">Bot ${i}${i === 1 ? ' (Leader)' : ''}...</span>
+        `;
+      }
+
+      document.getElementById('modal-guild-status').innerText = `Preparing join request for Guild ID ${guildId}...`;
+      document.getElementById('modal-match-status').innerText = 'Pending squad formation...';
+      
+      const btn = document.getElementById('modal-close-btn');
+      btn.disabled = true;
+      btn.className = 'w-full py-2.5 bg-slate-200 text-slate-400 font-bold rounded-xl text-sm transition cursor-not-allowed';
+      btn.innerText = 'Generating Squad & Joining Guild...';
+      lucide.createIcons();
+    }
+
+    function closeLaunchProgressModal() {
+      if (launchPollTimer) clearInterval(launchPollTimer);
+      const modal = document.getElementById('launch-progress-modal');
+      if (modal) modal.classList.add('hidden');
+      loadClientTasks();
+    }
+
+    function pollLaunchProgress(taskId, guildId) {
+      if (launchPollTimer) clearInterval(launchPollTimer);
+      launchPollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`/api/client/task/${taskId}`, { headers: getTokenHeader() });
+          const data = await res.json();
+          if (!data || !data.task) return;
+          const t = data.task;
+          const accs = safeJsonParse(t.accounts_json, []);
+
+          // Update Account slots sequentially in real-time
+          if (accs.length > 0) {
+            document.getElementById('modal-gen-count').innerText = `${accs.length}/4 Accounts Ready`;
+            for (let i = 0; i < 4; i++) {
+              const slot = document.getElementById(`modal-slot-${i + 1}`);
+              if (i < accs.length) {
+                const a = accs[i];
+                if (slot) {
+                  slot.className = 'p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs flex items-center justify-between shadow-xs';
+                  slot.innerHTML = `
+                    <div class="flex items-center space-x-1.5 truncate">
+                      <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                      <span class="font-bold text-slate-800 text-[11px] truncate">${a.name || 'Bot'}</span>
+                      ${a.is_leader ? '<span class="text-[9px] bg-amber-100 text-amber-800 font-bold px-1 rounded">LEAD</span>' : ''}
+                    </div>
+                    <span class="text-slate-400 font-mono text-[10px]">UID:${a.uid}</span>
+                  `;
+                }
+              } else if (i === accs.length) {
+                if (slot) {
+                  slot.className = 'p-2.5 rounded-xl border border-amber-200 bg-amber-50/60 text-xs flex items-center space-x-2';
+                  slot.innerHTML = `
+                    <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                    <span class="text-amber-800 font-semibold font-mono text-[11px] truncate">Bot ${i + 1} Generating...</span>
+                  `;
+                }
+              } else {
+                if (slot) {
+                  slot.className = 'p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs flex items-center space-x-2';
+                  slot.innerHTML = `
+                    <span class="w-2 h-2 rounded-full bg-slate-300"></span>
+                    <span class="text-slate-400 font-mono text-[11px] truncate">Bot ${i + 1}...</span>
+                  `;
+                }
+              }
+            }
+          }
+
+          // Update Guild Join status
+          if (t.status === 'joining' || (t.log_message && t.log_message.includes('Guild Join')) || t.status === 'running' || t.status === 'matching') {
+            const guildStep = document.getElementById('modal-guild-step');
+            guildStep.className = 'p-3 rounded-xl border border-emerald-200 bg-emerald-50 flex items-center space-x-3 text-xs';
+            document.getElementById('modal-guild-icon').className = 'p-1.5 bg-emerald-100 text-emerald-700 rounded-lg';
+            document.getElementById('modal-guild-status').innerText = `✅ Join requests dispatched to Guild ${guildId} (Status: 200 OK)`;
+          }
+
+          // Update Matchmaker status
+          if (t.status === 'running' || t.status === 'matching') {
+            const matchStep = document.getElementById('modal-match-step');
+            matchStep.className = 'p-3 rounded-xl border border-indigo-200 bg-indigo-50 flex items-center space-x-3 text-xs';
+            document.getElementById('modal-match-icon').className = 'p-1.5 bg-indigo-100 text-indigo-700 rounded-lg';
+            document.getElementById('modal-match-status').innerText = `🚀 24/7 Squad running! Homer skill preset armed.`;
+
+            // Enable close button
+            const btn = document.getElementById('modal-close-btn');
+            btn.disabled = false;
+            btn.className = 'w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm transition shadow-lg shadow-emerald-200 cursor-pointer flex items-center justify-center space-x-2';
+            btn.innerHTML = '<span>View Live Squad in Monitor</span><i data-lucide="arrow-right" class="w-4 h-4"></i>';
+            lucide.createIcons();
+
+            clearInterval(launchPollTimer);
+            loadClientTasks();
+          }
+        } catch (e) {}
+      }, 600);
+    }
+
+    function loadClientTasks() {
+      fetch('/api/client/status', { headers: getTokenHeader() })
+        .then(r => r.json())
+        .then(data => {
+          if (data.status === 'ok') {
+            document.getElementById('user-token-count').innerText = data.tokens;
+            renderTasks(data.tasks);
+          }
+        });
+    }
+
+    function formatDuration(totalSeconds) {
+      const s = Math.max(0, parseInt(totalSeconds, 10) || 0);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    }
+
+    function safeJsonParse(str, fallback = []) {
+      try {
+        return JSON.parse(str || '[]');
+      } catch (e) {
+        return fallback;
+      }
+    }
+
+    function renderTasks(tasks) {
+      const container = document.getElementById('tasks-list');
+      // Hide failed tasks from active monitor as requested
+      const activeTasks = (tasks || []).filter(t => t.status !== 'failed');
+      if (!activeTasks || activeTasks.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-12 text-slate-400 text-sm">
+            <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-50"></i>
+            No active squads running. Fill in the form and launch a squad, or check Squad History!
+          </div>`;
+        lucide.createIcons();
+        return;
+      }
+
+      container.innerHTML = activeTasks.map(t => {
+        const isRunning = t.status !== 'completed' && t.status !== 'failed';
+        const accounts = safeJsonParse(t.accounts_json, []);
+        const telem = t.telemetry || {};
+        const roundNum = telem.round || 1;
+        const guildDisplayName = t.guild_name || `Guild #${t.guild_id}`;
+
+        return `
+          <div class="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-4 hover:shadow-md transition">
+            <!-- Header Row: Guild Name, Status & Region -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div class="flex items-center space-x-2">
+                <div class="p-2 bg-amber-50 text-amber-600 rounded-xl border border-amber-200">
+                  <i data-lucide="crown" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <div class="flex items-center space-x-2">
+                    <span class="text-base font-extrabold text-slate-900 tracking-tight">${guildDisplayName}</span>
+                    <button onclick="promptEditGuildName(${t.id}, '${guildDisplayName.replace(/'/g, "\\'")}')" title="Edit Guild Name" class="text-slate-400 hover:text-indigo-600 p-0.5 rounded transition">
+                      <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </div>
+                  <div class="flex items-center space-x-2 text-xs text-slate-500 font-medium">
+                    <span>Guild ID: <span class="font-mono font-bold text-slate-800">${t.guild_id}</span></span>
+                    <span>•</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold uppercase text-[10px]">${t.region} Server</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Status Badge -->
+              <div class="flex items-center space-x-2">
+                <span class="px-3 py-1 rounded-full text-xs font-black uppercase flex items-center ${
+                  t.status === 'completed' ? 'bg-slate-100 text-slate-700' :
+                  t.status === 'failed' ? 'bg-rose-100 text-rose-800' :
+                  'bg-emerald-100 text-emerald-800 border border-emerald-200 badge-pulse'
+                }">
+                  ${isRunning ? '<span class="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-ping mr-1.5"></span>24H RUNNING (R#' + roundNum + ')' : (t.status === 'completed' ? '24H AUTO-STOPPED' : t.status)}
+                </span>
+                ${isRunning && t.telemetry && t.telemetry.remaining_seconds != null ? '<span class="text-[10px] font-bold text-amber-600">Auto-stop in ' + formatDuration(t.telemetry.remaining_seconds) + '</span>' : ''}
+              </div>
+            </div>
+
+            <!-- In-Game Bot Telemetry Bar (No need to open game!) -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80 text-xs">
+              <div>
+                <span class="text-slate-400 block text-[10px] uppercase font-bold">Total Glory</span>
+                <span class="font-black text-emerald-600 text-sm">+${t.glory_gained || 0} pts</span>
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[10px] uppercase font-bold">Current Match</span>
+                <span class="font-bold text-indigo-700 text-sm">Round #${roundNum}</span>
+                ${isRunning ? '<span class="block text-[10px] font-bold text-amber-600">24H limit: ' + formatDuration(telem.remaining_seconds) + ' left</span>' : ''}
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[10px] uppercase font-bold">Homer Drone</span>
+                <span class="font-bold text-slate-800 text-xs flex items-center gap-1">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                  Active (5506)
+                </span>
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[10px] uppercase font-bold">Game Stream</span>
+                <span class="font-mono text-slate-700 text-xs">${telem.ping_ms || 36}ms • ${telem.packets || 380} pkts</span>
+              </div>
+            </div>
+
+            <!-- 4 Bots Roster & In-Game Status -->
+            ${accounts.length > 0 ? `
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-[11px] font-bold text-slate-500 px-0.5">
+                  <span>SQUAD ROSTER (4 IN-GAME BOTS)</span>
+                  <span class="text-indigo-600 font-semibold">1.2s Fast Auto-Queue Enabled</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  ${accounts.map((a, idx) => `
+                    <div class="p-2.5 bg-white rounded-xl border border-slate-200 shadow-xs space-y-1 text-xs">
+                      <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-1.5 truncate">
+                          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                          <span class="font-bold text-slate-900 truncate">${a.name || ('Bot_' + (idx + 1))}</span>
+                        </div>
+                        ${a.is_leader ? '<span class="text-[9px] bg-amber-100 text-amber-800 font-black px-1.5 py-0.2 rounded uppercase">LEAD</span>' : '<span class="text-[9px] bg-slate-100 text-slate-600 font-semibold px-1 rounded">SLOT ' + (idx + 1) + '</span>'}
+                      </div>
+                      <div class="flex justify-between items-center text-[10px] text-slate-400 font-mono">
+                        <span>UID: ${a.uid || '---'}</span>
+                        <span class="text-slate-600 font-semibold">Lvl 2 • 200HP</span>
+                      </div>
+                      <div class="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded flex items-center justify-between">
+                        <span>Movement: Circling</span>
+                        <span class="font-bold">⚡ Active</span>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- Live Match Status -->
+            <div class="flex items-center justify-between text-xs px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+              <div class="flex items-center space-x-2 truncate">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span class="text-slate-700 font-medium truncate">${t.log_message || 'Matchmaking active...'}</span>
+              </div>
+              <span class="text-slate-400 font-mono text-[10px] shrink-0 ml-2">${t.updated_at || t.created_at}</span>
+            </div>
+
+            <!-- Card Footer: Delete Squad -->
+            <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+              <span class="text-xs text-slate-500 font-medium">Auto-stops after 24 hours (24H limit)</span>
+              <button onclick="deleteSquad(${t.id})" class="px-3.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 text-xs font-bold flex items-center space-x-1.5 transition border border-rose-200 shadow-xs">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                <span>Delete Squad</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      lucide.createIcons();
+    }
+
+    async function deleteSquad(taskId) {
+      if (!confirm(`Are you sure you want to stop and delete Squad #${taskId} and all 4 bot accounts?`)) {
+        return;
+      }
+      try {
+        const res = await fetch(`/api/client/task/${taskId}`, {
+          method: 'DELETE',
+          headers: getTokenHeader()
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showToast(data.message || 'Squad and accounts successfully deleted', 'success');
+          loadClientTasks();
+          loadSquadHistory();
+        } else {
+          showToast(data.detail || 'Delete failed', 'error');
+        }
+      } catch (err) {
+        showToast('Error during squad deletion', 'error');
+      }
+    }
+
+    async function promptEditGuildName(taskId, currentName) {
+      const newName = prompt("Enter new Guild Name to display on cards:", currentName || "");
+      if (!newName || newName.trim() === "" || newName.trim() === currentName) return;
+      try {
+        const res = await fetch(`/api/client/task/${taskId}/guild-name`, {
+          method: 'PATCH',
+          headers: getTokenHeader(),
+          body: JSON.stringify({ guild_name: newName.trim() })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          loadClientTasks();
+        } else {
+          alert("Failed to update: " + (data.detail || "Error"));
+        }
+      } catch (e) {
+        alert("Network error updating guild name");
+      }
+    }
+
+    function openSquadHistoryModal() {
+      const modal = document.getElementById('squad-history-modal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        loadSquadHistory();
+      }
+    }
+
+    function closeSquadHistoryModal() {
+      const modal = document.getElementById('squad-history-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function loadSquadHistory() {
+      const listEl = document.getElementById('history-squads-list');
+      if (!listEl) return;
+      try {
+        const res = await fetch('/api/client/history', { headers: getTokenHeader() });
+        const data = await res.json();
+        if (!data.history || data.history.length === 0) {
+          listEl.innerHTML = '<div class="text-center py-8 text-slate-400 text-xs">No squad history available.</div>';
+          return;
+        }
+        listEl.innerHTML = data.history.map(t => {
+          const accs = safeJsonParse(t.accounts_json, []);
+          const gName = t.guild_name || ('Guild #' + t.guild_id);
+          return `
+            <div class="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center space-x-2">
+                  <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                    t.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
+                    t.status === 'failed' ? 'bg-rose-100 text-rose-800' :
+                    'bg-indigo-100 text-indigo-800'
+                  }">${t.status}</span>
+                  <span class="font-extrabold text-slate-800 flex items-center gap-1">👑 ${gName}</span>
+                  <span class="text-slate-400 font-mono text-[11px]">(ID: ${t.guild_id} • ${t.region})</span>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <span class="text-slate-400 text-[10px]">${t.created_at}</span>
+                  <button onclick="deleteSquad(${t.id})" class="text-rose-500 hover:text-rose-700 p-1">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                  </button>
+                </div>
+              </div>
+              <p class="text-slate-500 font-mono text-[11px] truncate">${t.log_message || ''}</p>
+              ${accs.length > 0 ? `
+                <div class="flex flex-wrap gap-1">
+                  ${accs.map(a => `<span class="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[10px] font-mono text-slate-600">UID: ${a.uid}</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+        lucide.createIcons();
+      } catch (e) {
+        listEl.innerHTML = '<div class="text-center py-4 text-rose-500 text-xs">Failed to load history</div>';
+      }
+    }
+
+    // Coupon Center
+    function handleRedeemCoupon(e) {
+      e.preventDefault();
+      const code = document.getElementById('redeem-code').value.trim();
+      fetch('/api/client/redeem-coupon', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ code })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.status === 'ok') {
+          alert(data.message);
+          document.getElementById('redeem-code').value = '';
+          if (data.new_balance !== undefined) {
+            document.getElementById('user-token-count').innerText = data.new_balance;
+          }
+        } else {
+          alert('Redeem failed: ' + (data.detail || 'Invalid code'));
+        }
+      });
+    }
+
+    function handleConvertPoints(e) {
+      e.preventDefault();
+      const points = parseInt(document.getElementById('convert-points-input').value);
+      fetch('/api/client/convert-points', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ points })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.status === 'ok') {
+          document.getElementById('new-coupon-alert').classList.remove('hidden');
+          document.getElementById('new-coupon-code').innerText = data.coupon.code;
+          document.getElementById('convert-points-input').value = '';
+          loadClientTasks();
+        } else {
+          alert('Convert failed: ' + (data.detail || 'Failed'));
+        }
+      });
+    }
+
+    function copyGeneratedCoupon() {
+      const code = document.getElementById('new-coupon-code').innerText;
+      navigator.clipboard.writeText(code);
+      alert('Voucher copied to clipboard: ' + code);
+    }
+
+    // Admin Panel
+    let adminUsersCache = [];
+
+    function loadAdminData() {
+      fetch('/api/admin/telemetry', { headers: getTokenHeader() })
+        .then(r => r.json())
+        .then(data => {
+          if (data.status === 'ok') {
+            document.getElementById('adm-active-bots').innerText = data.active_bots;
+            document.getElementById('adm-active-squads').innerText = data.active_squads;
+            document.getElementById('adm-total-glory').innerText = '+' + data.total_glory_farmed;
+            document.getElementById('adm-ram-usage').innerText = data.system_ram_mb.used + ' MB';
+            document.getElementById('adm-cpu-usage').innerText = 'CPU: ' + data.system_cpu_percent + '%';
+
+            renderAdminGuildsTable(data.guilds_boosted || []);
+            renderAdminMasterSquadsTable(data.active_tasks || []);
+          }
+        });
+
+      fetch('/api/admin/users', { headers: getTokenHeader() })
+        .then(r => r.json())
+        .then(data => {
+          if (data.status === 'ok') {
+            adminUsersCache = data.users;
+            renderAdminUsersTable(data.users);
+          }
+        });
+    }
+
+    function renderAdminGuildsTable(guilds) {
+      const tbody = document.getElementById('admin-guilds-table');
+      const badge = document.getElementById('adm-guild-count-badge');
+      if (badge) badge.innerText = `${guilds.length} Guilds Boosting`;
+      if (!tbody) return;
+      if (!guilds || guilds.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-400 text-xs">No active guilds boosting right now</td></tr>';
+        return;
+      }
+      tbody.innerHTML = guilds.map(g => `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="py-2.5 px-3 font-bold text-slate-900 flex items-center gap-1.5">
+            <span class="text-amber-500">👑</span>
+            <span>${g.guild_name}</span>
+          </td>
+          <td class="py-2.5 px-3 font-mono text-slate-600 text-xs">${g.guild_id}</td>
+          <td class="py-2.5 px-3 font-semibold text-slate-700 uppercase text-xs">${g.region}</td>
+          <td class="py-2.5 px-3 font-bold text-indigo-700">${g.squads_count} Squad (${g.squads_count * 4} Bots)</td>
+          <td class="py-2.5 px-3 font-black text-emerald-600">+${g.glory_gained}</td>
+          <td class="py-2.5 px-3 text-right">
+            <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">● ACTIVE 24/7</span>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function renderAdminMasterSquadsTable(tasks) {
+      const tbody = document.getElementById('admin-master-squads-table');
+      const badge = document.getElementById('adm-squad-count-badge');
+      if (badge) badge.innerText = `${tasks.length} Active`;
+      if (!tbody) return;
+      if (!tasks || tasks.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-400 text-xs">No active squads running</td></tr>';
+        return;
+      }
+      tbody.innerHTML = tasks.map(t => {
+        const telem = t.telemetry || {};
+        return `
+          <tr class="hover:bg-slate-50 transition">
+            <td class="py-2.5 px-3 font-mono text-slate-500 text-xs">#${t.id}</td>
+            <td class="py-2.5 px-3 font-bold text-slate-800">${t.username || 'User #' + t.user_id}</td>
+            <td class="py-2.5 px-3 font-semibold text-slate-900">
+              👑 ${t.guild_name || 'Guild #' + t.guild_id} <span class="text-slate-400 text-xs">(${t.guild_id})</span>
+            </td>
+            <td class="py-2.5 px-3 font-bold text-indigo-600">Round #${telem.round || 1}</td>
+            <td class="py-2.5 px-3 font-extrabold text-emerald-600">+${t.glory_gained || 0}</td>
+            <td class="py-2.5 px-3 text-right">
+              <button onclick="deleteSquad(${t.id})" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg transition border border-rose-200">
+                Terminate
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderAdminUsersTable(users) {
+      const tbody = document.getElementById('admin-users-table');
+      if (!users || users.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-400 text-xs">No matching users found</td></tr>';
+        return;
+      }
+      tbody.innerHTML = users.map(u => `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="py-2.5 px-3 font-mono text-slate-500 text-xs">#${u.id}</td>
+          <td class="py-2.5 px-3 font-bold text-slate-800">${u.username}</td>
+          <td class="py-2.5 px-3">
+            <span class="text-xs font-bold px-2 py-0.5 rounded-full ${u.role === 'admin' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}">${u.role}</span>
+          </td>
+          <td class="py-2.5 px-3 font-black text-indigo-700 text-base">${u.tokens}</td>
+          <td class="py-2.5 px-3">
+            <div class="flex items-center space-x-1">
+              <button onclick="adminAdjustTokens(${u.id}, 1)" title="Add 1" class="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded">+1</button>
+              <button onclick="adminAdjustTokens(${u.id}, 5)" title="Add 5" class="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded">+5</button>
+              <button onclick="adminAdjustTokens(${u.id}, 10)" title="Add 10" class="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded">+10</button>
+              <span class="text-slate-300">|</span>
+              <button onclick="adminAdjustTokens(${u.id}, -1)" title="Minus 1" class="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded">-1</button>
+              <button onclick="adminAdjustTokens(${u.id}, -5)" title="Minus 5" class="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded">-5</button>
+              <button onclick="adminAdjustTokens(${u.id}, -10)" title="Minus 10" class="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded">-10</button>
+            </div>
+          </td>
+          <td class="py-2.5 px-3 text-right space-x-1">
+            <button onclick="adminCustomAdjustPrompt(${u.id}, '${u.username}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded">Custom +/-</button>
+            <button onclick="adminSetTokensPrompt(${u.id}, '${u.username}')" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded">Set Exact</button>
+            <button onclick="adminResetPasswordPrompt(${u.id}, '${u.username}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded">Pwd</button>
+            ${u.role !== 'admin' ? `<button onclick="adminDeleteUser(${u.id})" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded">Delete</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function adminFilterUsers() {
+      const q = document.getElementById('admin-user-search').value.toLowerCase().trim();
+      if (!q) {
+        renderAdminUsersTable(adminUsersCache);
+      } else {
+        const filtered = adminUsersCache.filter(u => u.username.toLowerCase().includes(q) || String(u.id).includes(q));
+        renderAdminUsersTable(filtered);
+      }
+    }
+
+    function adminCustomAdjustPrompt(userId, username) {
+      const val = prompt(`Enter points to add (+) or deduct (-) for ${username}:`, "10");
+      if (val === null) return;
+      const num = parseInt(val);
+      if (isNaN(num)) return alert("Invalid number");
+      adminAdjustTokens(userId, num);
+    }
+
+    function adminSetTokensPrompt(userId, username) {
+      const val = prompt(`Set exact token balance for ${username}:`, "0");
+      if (val === null) return;
+      const num = parseInt(val);
+      if (isNaN(num) || num < 0) return alert("Invalid number");
+      fetch('/api/admin/user/' + userId + '/set-tokens', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ tokens: num })
+      })
+      .then(r => r.json())
+      .then(() => loadAdminData())
+      .catch(err => alert("Operation failed: " + err.message));
+    }
+
+    function adminResetPasswordPrompt(userId, username) {
+      const newPass = prompt(`Enter new password for ${username}:`);
+      if (!newPass || newPass.trim().length < 4) return alert("Password must be at least 4 chars");
+      fetch('/api/admin/user/' + userId + '/reset-password', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ new_password: newPass.trim() })
+      })
+      .then(r => r.json())
+      .then(data => {
+        alert(data.message || 'Password reset');
+      })
+      .catch(err => alert("Password reset failed: " + err.message));
+    }
+
+    function adminResetAllTokens() {
+      if (!confirm("Are you sure you want to reset ALL non-admin users to 0 tokens?")) return;
+      fetch('/api/admin/reset-all-tokens', {
+        method: 'POST',
+        headers: getTokenHeader()
+      })
+      .then(r => r.json())
+      .then(data => {
+        alert(data.message);
+        loadAdminData();
+      })
+      .catch(err => alert("Reset all tokens failed: " + err.message));
+    }
+
+    function adminAdjustTokens(userId, delta) {
+      fetch('/api/admin/user/' + userId + '/tokens', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ delta })
+      })
+      .then(r => r.json())
+      .then(() => loadAdminData())
+      .catch(err => alert("Adjust tokens failed: " + err.message));
+    }
+
+    function adminDeleteUser(userId) {
+      if (!confirm('Are you sure you want to permanently delete user ID ' + userId + '?')) return;
+      fetch('/api/admin/user/' + userId, {
+        method: 'DELETE',
+        headers: getTokenHeader()
+      })
+      .then(r => r.json())
+      .then(() => loadAdminData())
+      .catch(err => alert("Delete user failed: " + err.message));
+    }
+
+    function handleBulkGenerateCoupons(e) {
+      e.preventDefault();
+      const count = parseInt(document.getElementById('bulk-count').value);
+      const points_each = parseInt(document.getElementById('bulk-points').value);
+      const prefix = document.getElementById('bulk-prefix').value.trim();
+
+      fetch('/api/admin/coupons/bulk-generate', {
+        method: 'POST',
+        headers: getTokenHeader(),
+        body: JSON.stringify({ count, points_each, prefix })
+      })
+      .then(r => r.json())
+      .then(data => {
+        if (data.status === 'ok') {
+          const codes = data.coupons.map(c => c.code).join('\n');
+          document.getElementById('bulk-results-box').classList.remove('hidden');
+          document.getElementById('bulk-generated-count').innerText = data.count;
+          document.getElementById('bulk-codes-area').value = codes;
+        }
+      });
+    }
+
+    function copyAllBulkCodes() {
+      const txt = document.getElementById('bulk-codes-area').value;
+      navigator.clipboard.writeText(txt);
+      alert('Copied all bulk coupon codes!');
+    }
+
+    function startPolling() {
+      if (pollInterval) clearInterval(pollInterval);
+      pollInterval = setInterval(() => {
+        if (document.hidden) return; // Do not poll when tab is backgrounded
+        if (currentTab === 'client') loadClientTasks();
+        if (currentTab === 'admin') loadAdminData();
+      }, 3000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (currentTab === 'client') loadClientTasks();
+        if (currentTab === 'admin') loadAdminData();
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+httpx>=0.27,<0.29
+google-play-scraper>=1.2,<2.0
+pycryptodome>=3.20,<4.0
+protobuf-decoder>=0.1,<1.0
+protobuf>=4.25,<6.0
+requests>=2.32,<3.0
+aiohttp>=3.9,<4.0
+urllib3>=2.0,<3.0
+fastapi>=0.110,<0.120
+uvicorn>=0.29,<0.31
+colorama>=0.4,<0.5
+# psutil is optional - on Termux pip cannot build it ("platform android is not supported").
+# The web dashboard works without it (CPU/RAM show 0). If you want telemetry on Termux:
+#   pkg install python-psutil
+# Do NOT pip install psutil on Android.
+# --- Optional (NOT needed for default Termux run; do NOT pip install on Android) ---
+# cryptography: only a fallback if pycryptodome fails. pip needs Rust/maturin
+#   ("Failed to build cryptography / pydantic-core") - no Android wheel exists.
+#   For --web on Termux: pkg install python-cryptography
+# pydantic>=2.0,<3.0: only used by --web (FastAPI). Same Rust/maturin problem via pydantic-core.
+#   Not needed for the default Termux direct mode.
+# cryptography>=42.0,<44.0
+# pydantic>=2.0,<3.0
