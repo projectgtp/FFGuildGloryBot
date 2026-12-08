@@ -79,15 +79,18 @@ def fields_to_protobuf(fields: Dict[str, Any]) -> bytes:
     return ProtobufEncoder.encode(converted)
 
 if __name__ == "__main__":
+    # Demo only, with synthetic placeholder values. Hard-coded captured
+    # session/token hex used to sit here; removed 2026-12-08 (audit H14)
+    # — captured credential material does not belong in a public repo.
     fields = {
-        "1": "lhob_rizakuu",
-        "2": "ed004ee67d56af9815da5c751c05ee1c74dbdc55d31ab58d86dd61da1a73bb67",
-        "3": "94d89970687371489d91821208d9acc8",
+        "1": "demo_user",
+        "2": "00" * 32,
+        "3": "00" * 16,
         "5": 102000007,
         "6": 4,
         "7": 1,
         "13": 1,
-        "14": "\t\u0004T\n\t\b\u0000\u0000\u0006\b\u0007\u0003\u0005\u0001\u0005\u000f\tT\t\u0001\b\u0000\u0001\u0003\u0007\bT\tQSQ\b",
+        "14": "demo",
         "15": "en",
         "16": 1
     }

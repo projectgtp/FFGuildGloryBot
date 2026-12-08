@@ -12,6 +12,20 @@ Framing/encryption stays in ff_udp so the join (447/448) and movement share one
 encode path; the planner/send_position semantics are the ones already validated
 against real WinDivert captures in ff_match/ff_udp.
 """
+import os
+import sys
+
+# Flat imports below (ff_match, ff_udp, config) live in this folder and
+# resolve only if it is on sys.path; gojo_secrets / gojo_endpoints live in
+# the project root. Insert both (this folder first) so the module also
+# imports standalone — same pattern as homer_player/tools.py (audit H13).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 import ff_match
 import ff_udp
 import config

@@ -21,10 +21,23 @@ forgiving - a failure here is logged and skipped, never raised, because the
 match is already over and nothing downstream depends on the reply.
 """
 
+import os
+import sys
 import threading
 
 import requests
 import urllib3
+
+# Flat imports below (config, tools) live in this folder and resolve only
+# if it is on sys.path; gojo_endpoints lives in the project root. Insert
+# both (this folder first) so the module also imports standalone — same
+# pattern as homer_player/tools.py (audit H13).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import config
 from tools import encrypt_api

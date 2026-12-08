@@ -1,4 +1,12 @@
+import sys as _sys
 import threading
+from pathlib import Path as _Path
+
+# Group C (H9 dedup, 2026-12-08): homer_player/homer_config.py was deleted;
+# the single canonical copy is the project-root homer_config.py (burst
+# 5.0 s first offset / 25.0 s period). Ensure the project root precedes
+# homer_player/ on sys.path so the bare import below resolves to it.
+_sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
 import homer_config
 
 MAX_SQUADS = 20
@@ -102,7 +110,9 @@ Br_Pacing = False
 Use_Skill = True
 Fallback_Skill_Id = 5506
 # Retained names for callers that still read them; the CS scheduler now uses
-# the burst policy in homer_config.py (30 s offset, 4 s burst, 0.5 s spacing).
+# the burst policy in homer_config.py (5 s offset, 4 s burst, 0.5 s spacing,
+# 25 s period — root values; the old homer_player copy's 30 s/30 s cadence
+# was deleted in the H9 dedup).
 Homer_First_Delay = homer_config.BURST_FIRST_OFFSET_SECONDS
 Homer_Interval_Seconds = homer_config.BURST_PERIOD_SECONDS
 Anti_Afk_Jump_Every = 25

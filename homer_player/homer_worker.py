@@ -11,7 +11,12 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-# Use cs.zip's modules for gameplay; anugl module only supplies match transport.
+# Use cs.zip's modules for gameplay. The anugl module used to supply match
+# transport (build_packet / play_game_idle); anugl_match_engine.py was
+# deleted 2026-12-08 (Group C, audit M19/L6) as a near-duplicate of
+# br_engine.py whose only importer was this file. The import is guarded so
+# this worker still imports; run() fails with a clear error if the CS path
+# is actually used (M23: CS mode is not implemented in the live path).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 if __name__ == '__main__':
     from google_dns import install as _install_google_dns
@@ -19,7 +24,10 @@ if __name__ == '__main__':
 import config
 import toolsudp
 import match_api
-import anugl_match_engine as anugl
+try:
+    import anugl_match_engine as anugl
+except ImportError:
+    anugl = None
 
 # --- CS RANK compact cmd-448 join body -------------------------------------
 # Ported from the reference "CS RANK UDP CONNECTION" solo start script. Decoding
@@ -98,6 +106,12 @@ def _csrank_compact_448_body(player_id, match_id, token_tail, client_version,
 
 
 async def run(data):
+    if anugl is None:
+        raise RuntimeError(
+            "CS worker unavailable: anugl_match_engine.py was removed as a dead "
+            "duplicate of br_engine.py (Group C, 2026-12-08); the CS-rank UDP "
+            "transport (build_packet / play_game_idle) needs a replacement before "
+            "this worker can run a match.")
     parsed = urlsplit(str(data['server_url']))
     allowed = ('.ggwhitehawk.com', '.ppmainecoonghj.com', '.freefiremobile.com', '.ggpolarbear.com', '.freefireind.in')
     if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.lower().endswith(allowed) or parsed.username or parsed.password or parsed.query or parsed.fragment:

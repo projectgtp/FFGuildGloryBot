@@ -154,7 +154,9 @@ def proto_value_to_json(proto_value: ProtoValue) -> Any:
         return str(proto_value.value)
 
 if __name__ == "__main__":
-    packet_hex = "0a0c6c686f625f72697a616b75751240656430303465653637643536616639383135646135633735316330356565316337346462646335356433316162353864383664643631646131613733626236371a2039346438393937303638373337313438396439313832313230386439616363382887cbd13030043801680172200904540a09080000060807030501050f095409010800010307085409515351087a02656e800101"
-    
+    # Demo only, with a synthetic packet. A captured live packet used to
+    # sit here; it was removed 2026-12-08 (audit H14) — captured
+    # credential/protocol material does not belong in a public repo.
+    packet_hex = "0a020801120474657374"
     result = hex_to_json(packet_hex)
     print(json.dumps(result, indent=2, ensure_ascii=False))

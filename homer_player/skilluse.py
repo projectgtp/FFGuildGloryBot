@@ -137,17 +137,19 @@ def squad_err(n, m):  squad_line(n, m, RD, "✘")
 _account_store_lock = threading.Lock()
 
 def _acct_load(path):
+    # Audit C10 (2026-12-08): account files are written encrypted via
+    # gojo_storage; load through it (legacy plaintext files still read).
     try:
-        with open(path, "r", encoding="utf-8") as f: d = json.load(f)
+        import gojo_storage
+        d = gojo_storage.load_json_file(path, default=None)
         return d if isinstance(d, list) else []
     except Exception: return []
 
 def _acct_save(path, data):
-    tmp = path + ".tmp"
+    # Audit C10 (2026-12-08): always encrypted at rest, atomic, 0600.
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
+        import gojo_storage
+        gojo_storage.save_json_file(path, data)
     except Exception as e: err(f"save {path} failed: {e}")
 
 def _acct_key(rec):
@@ -742,10 +744,14 @@ async def refresh_game_server(acct):
 # CLAN
 # ═══════════════════════════════════════════════════════════════════
 async def request_join_clan_via_danger(guild_id, guest_uid, guest_pw):
-    params = {"guild_id": str(guild_id), "uid": str(guest_uid), "password": str(guest_pw)}
+    # Audit C9: credentials must never travel in a URL query string
+    # (query strings land in server access logs, proxies, error reports).
+    # Send them in a POST JSON body instead. UNVERIFIED: the live
+    # Vercel service may or may not accept POST — a live run must confirm.
+    payload = {"guild_id": str(guild_id), "uid": str(guest_uid), "password": str(guest_pw)}
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.get(DANGER_JOIN_URL, params=params, timeout=30) as r:
+            async with s.post(DANGER_JOIN_URL, json=payload, timeout=30) as r:
                 return (r.status == 200), r.status, await r.text()
     except Exception as e:
         return False, 0, f"{type(e).__name__}: {e}"

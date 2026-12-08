@@ -19,12 +19,34 @@ PLANE PHASE:
 """
 
 import math
+import os
 import random
 import socket
+import sys
 import threading
 import time
 
+# Flat imports below (ff_udp, homer_config, homer_source, config, ...) live
+# in this folder and resolve only if it is on sys.path; gojo_secrets /
+# gojo_endpoints live in the project root. Insert both (this folder first)
+# so the module also imports standalone — same pattern as
+# homer_player/tools.py (audit H13).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 import ff_udp
+import sys as _sys
+from pathlib import Path as _Path
+# Group C (H9 dedup, 2026-12-08): homer_player/homer_config.py was deleted;
+# the single canonical copy is the project-root homer_config.py (burst
+# 5.0 s first offset / 25.0 s period). Make sure the project root is on
+# sys.path before the bare import below, so it resolves to the root copy
+# even when this module is imported with only homer_player/ on the path.
+_sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
 import homer_config
 from homer_source import CMD_USE_ACTIVE_SKILL, SKILL_HOMER, build_homer_content
 

@@ -7,9 +7,23 @@ fingerprint blobs, and the version lookup. Everything else in the original -
 squad packets, room helpers, sniffer plumbing - is unused here and would only
 be dead weight that drifts out of sync with the parent copy.
 """
-from gojo_secrets import AES_KEY as _API_KEY, AES_IV as _API_IV
-
 import json
+import os
+import sys
+
+# Flat imports below (protoencoder, protodecoder) live in this folder and
+# resolve only if it is on sys.path; gojo_secrets lives in the project
+# root. Insert both (this folder first) so the module also imports
+# standalone — same pattern as homer_player/tools.py (audit H13).
+# This bootstrap must run before the gojo_secrets import below.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from gojo_secrets import AES_KEY as _API_KEY, AES_IV as _API_IV
 
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad

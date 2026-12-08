@@ -40,9 +40,17 @@ _to_room_shape = ffcore._to_room_shape
 
 
 def live_server_url():
+    # Audit H7: autoupdate.server_url() already validates, but never
+    # trust the value blindly here either — return only a validated URL,
+    # and fall back to the known login base otherwise.
     try:
         import autoupdate
-        return autoupdate.server_url()
+        url = autoupdate.server_url()
+        validate = getattr(autoupdate, "validate_server_url", None)
+        if callable(validate):
+            checked = validate(url)
+            return checked if checked else _endpoints.LOGINBP_BASE
+        return url
     except Exception:
         return _endpoints.LOGINBP_BASE
 

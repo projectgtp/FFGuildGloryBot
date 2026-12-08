@@ -2,6 +2,7 @@ import re
 import threading
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 import requests
 import urllib3
@@ -9,6 +10,63 @@ import urllib3
 import gojo_endpoints as _endpoints
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+# Audit H7: the version endpoint's JSON used to be trusted blindly for
+# server_url, so a compromised endpoint (or its DNS/TLS) could silently
+# switch the login server. The hosts a server_url may point at are the
+# game-server bases already known to gojo_endpoints.py — nothing else.
+def _allowed_server_hosts():
+    hosts = set()
+    for base in (_endpoints.LOGINBP_BASE, _endpoints.CLIENTBP_BASE,
+                 _endpoints.CLIENT_IND_BASE, _endpoints.CLIENT_US_BASE,
+                 _endpoints.LOGINBP_COMMON_BASE,
+                 _endpoints.LOGINBP_POLARBEAR_BASE,
+                 _endpoints.CLIENTBP_POLARBEAR_BASE,
+                 _endpoints.FFMCONNECT_BASE):
+        try:
+            host = urlparse(base).hostname
+        except Exception:
+            host = None
+        if host:
+            hosts.add(host.lower())
+    return hosts
+
+
+_ALLOWED_SERVER_HOSTS = _allowed_server_hosts()
+
+
+def validate_server_url(url):
+    """Allowlist-check a server_url from the version endpoint.
+
+    Returns the normalised URL when it is an https:// URL on one of the
+    known game-server hosts, with no embedded credentials and no odd
+    port (default 443 only), and a bare base path; otherwise None.
+    Limitation: the allowlist is the set of hosts already in
+    gojo_endpoints.py. If the game operator legitimately moves the login
+    server to a NEW host, this rejects it (fail closed) and the caller
+    keeps the previous/fallback URL until the allowlist is updated.
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return None
+    if parsed.scheme.lower() != "https":
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host or host not in _ALLOWED_SERVER_HOSTS:
+        return None
+    if parsed.port is not None and parsed.port != 443:
+        return None
+    if parsed.path not in ("", "/"):
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    return "https://" + host + parsed.path.rstrip("/")
 
 
 def version_endpoint() -> str:
@@ -139,6 +197,10 @@ def fetch_live(region: str, version: str) -> Optional[Dict[str, str]]:
     release = data.get("latest_release_version")
     remote = data.get("remote_version")
     if not (server_url and release and remote):
+        return None
+    # Audit H7: never adopt an unvalidated server_url from remote JSON.
+    server_url = validate_server_url(server_url)
+    if server_url is None:
         return None
     return {
         "server_url": server_url,
