@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Reconstructed 2026-12-08 from the decoded FileDescriptorProto embedded
+// in the old protoc 6.30.0 gencode (PorTs_pb2.py), which was incompatible
+// with the project's protobuf>=4.25,<6.0 pin (audit C2). The descriptor
+// decoded cleanly in the audit (see AUDIT-2026-12-08.md, "Proto
+// consistency verdict"): every field number, name and type below matches
+// the embedded descriptor exactly, so regenerating from this file with
+// protoc 25.1 produces wire-identical messages.
+//
+// Use sites: br.py / br_engine.py / anugl_match_engine.py parse the
+// GetLoginData login response with PorTs_pb2.GetLoginData.
+message GetLoginData {
+  uint64 AccountUID = 1;
+  string Region = 3;
+  string AccountName = 4;
+  string Online_IP_Port = 14;
+  int64 Clan_ID = 20;
+  string AccountIP_Port = 32;
+  string Clan_Compiled_Data = 55;
+}

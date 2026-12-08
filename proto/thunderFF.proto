@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Reconstructed 2026-12-08 from usage sites + three independent
+// in-project wire decoders. See the evidence table below.
+//
+// package thunderFF: REQUIRED, not cosmetic. MajorloginResp_pb2.py
+// (old-style gencode, still imported by nggl_core.py / br_engine.py)
+// also defines a top-level message named MajorLoginRes. Without a
+// package, whichever module loads second fails with
+// "duplicate symbol 'MajorLoginRes'" (same failure mode as audit M18
+// for MyMessage). The package name is NOT on the wire — only field
+// numbers/types are — so serialized bytes are unchanged.
+//
+// ------------------------------------------------------------------
+// EVIDENCE TABLE — MajorLoginRes
+// ------------------------------------------------------------------
+// Use sites (ariyan_br_engine.py):
+//   send_majorlogin() ~L1903: m.region, m.token  (m must be returned
+//     only when both are non-empty)
+//   process_account_uid_pass() ~L4570-4583 and process_account_token()
+//     ~L4630-4641 (callers of send_majorlogin, unguarded attribute
+//     access — so these fields MUST exist on the message):
+//       mresp.url, mresp.token, mresp.account_id, mresp.region,
+//       mresp.server_time, mresp.aes_ak, mresp.iv_i
+//   _check_majorlogin_ban() ~L1871-1882 touches proto.status /
+//     proto.error_code / proto.error_msg / proto.msg — but ONLY via
+//     getattr(..., None) with defaults, so those four names are NOT
+//     proven to be fields of this message and are NOT included here.
+//     If the real message has them, the ban check degrades gracefully
+//     (getattr returns None) rather than crashing.
+// Field NUMBERS — three independent in-project sources agree exactly:
+//   (1) homer_player/skilluse.py MajorLoginRes.ParseFromString
+//       (hand-written wire parser, same login path, working code):
+//       1=account_id varint, 2=region bytes, 8=token bytes,
+//       10=url bytes, 21=server_time varint, 22=aes_ak bytes,
+//       23=iv_i bytes.
+//   (2) nggl_core.py _extract_major_fields() (generic-dict path):
+//       1=acc_id, 2=region, 8=jwt_token, 10=server_url, 21=server_time;
+//       _extract_key_iv() tries key/iv field pairs (22,23) first.
+//   (3) MajorloginResp_pb2.py embedded FileDescriptorProto
+//       (MajoRLoGinrEs.proto): MajorLoginRes has account_id=1 (uint64),
+//       token=8 (string), server_url=10 (string), kts=21 (uint32),
+//       ak=22 (bytes), aiv=23 (bytes) — the same numbers and types.
+//       NOTE the two schemas are NOT the same message: the Resp
+//       variant has lock_region (string) at field 2 and 17 further
+//       fields (noti_region, ip_region, recommend_regions, blacklist,
+//       queue_info, ...), while thunderFF's variant has a plain
+//       `region` (string) at field 2. Field 2 CANNOT hold both names,
+//       so the Resp field set was deliberately NOT copied in: only the
+//       7 fields proven by (1)+(2)+use sites are included. The real
+//       thunderFF message may have further fields (e.g. a ban/status
+//       block); none is evidenced, so none is invented. Unknown fields
+//       in a live response are preserved by protobuf on parse+
+//       re-serialize, so omitting them loses nothing on the wire.
+// Types: string for the text fields (skilluse decodes them as UTF-8;
+//   nggl treats them as str); uint64 for account_id and uint32 for
+//   server_time, matching the Resp descriptor's types for the same
+//   field numbers; bytes for aes_ak / iv_i (16-byte keys).
+//
+// ------------------------------------------------------------------
+// EVIDENCE TABLE — GetLoginDataRes
+// ------------------------------------------------------------------
+// Use sites (ariyan_br_engine.py):
+//   send_getlogin() ~L1933-1949: rp.functional_addrs,
+//     rp.informational_addrs (parse is accepted only when at least
+//     one is non-empty).
+//   process_account_uid_pass() ~L4577-4590: rp.nickname,
+//     rp.functional_addrs, rp.informational_addrs — plus the generic
+//     fallbacks get_proto_field(dd, 4, ...), get_proto_field(dd, 14),
+//     get_proto_field(dd, 32), which corroborate the same numbers.
+// Field NUMBERS — three in-project sources agree:
+//   (1) homer_player/skilluse.py GetLoginDataRes.ParseFromString:
+//       4=nickname bytes, 14=functional_addrs bytes,
+//       32=informational_addrs bytes.
+//   (2) nggl_core.py get_login_data(): a GetLoginData response is
+//       accepted only when dict fields "14" and "32" are both present.
+//   (3) proto/PorTs.proto (reconstructed GetLoginData, same login
+//       family): AccountName=4, Online_IP_Port=14, AccountIP_Port=32
+//       (and Region=3 — the same numbering family).
+// Types: string (skilluse decodes all three as UTF-8).
+//
+// LIMIT: field numbers are evidenced, not server-verified. Only a
+// live MajorLogin / GetLoginData round-trip (real server, real
+// account — NOT done here) can prove the server accepts these
+// messages and that no further required field is missing.
+package thunderFF;
+
+message MajorLoginRes {
+  uint64 account_id = 1;  // EVIDENCED: use sites + skilluse + Resp desc.
+  string region = 2;      // EVIDENCED: use sites + skilluse + nggl _gd(2).
+  string token = 8;       // EVIDENCED: use sites + skilluse + Resp desc.
+  string url = 10;        // EVIDENCED: use sites + skilluse + nggl _gd(10).
+                          // (Resp variant names this field server_url.)
+  uint32 server_time = 21; // EVIDENCED: use sites + skilluse + nggl _gd(21).
+                          // (Resp variant names this field kts, type uint32.)
+  bytes aes_ak = 22;      // EVIDENCED: use sites + skilluse + nggl (22,23).
+                          // (Resp variant names this field ak.)
+  bytes iv_i = 23;        // EVIDENCED: use sites + skilluse + nggl (22,23).
+                          // (Resp variant names this field aiv.)
+}
+
+message GetLoginDataRes {
+  string nickname = 4;            // EVIDENCED: use sites + skilluse + PorTs.
+  string functional_addrs = 14;   // EVIDENCED: use sites + skilluse + nggl.
+  string informational_addrs = 32; // EVIDENCED: use sites + skilluse + nggl.
+}

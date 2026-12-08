@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Reconstructed 2026-12-08 from the decoded FileDescriptorProto embedded
+// in the old protoc 6.30.0 gencode (reqClan_pb2.py), which was incompatible
+// with the project's protobuf>=4.25,<6.0 pin (audit C2). The descriptor
+// decoded cleanly in the audit (see AUDIT-2026-12-08.md, "Proto
+// consistency verdict"): the single field below matches the embedded
+// descriptor exactly, so regenerating from this file with protoc 25.1
+// produces wire-identical messages.
+//
+// NOTE: this message was originally named MyMessage in the embedded
+// descriptor, but that name collides with my_message_pb2.MyMessage
+// (different wire schema, different module). Both modules register the
+// bare symbol 'MyMessage' in the default descriptor pool, so whichever
+// loads second fails with "duplicate symbol 'MyMessage'" (audit M18;
+// broke tests/test_proto.py::test_my_message_roundtrip_dummy via the
+// web_server -> squad_runner -> app -> nggl_core import chain).
+// Renamed to ReqClanMessage 2026-12-08. The message NAME is not on the
+// wire — only field numbers/types are — so the serialized bytes are
+// unchanged and old captures still parse. Do not rename it back.
+message ReqClanMessage {
+  int64 field_1 = 1;
+}

@@ -1,0 +1,258 @@
+syntax = "proto3";
+
+// RECONSTRUCTED, UNVERIFIED — NOT from original source.
+// Reconstructed 2026-12-08 from (A) the ONLY use site and (B) a
+// byte-by-byte wire decode of the captured packet BR_HEX in
+// ariyan_parallel_app.py. FYTFF.proto's header deliberately left
+// this module out ("a DIFFERENT, shorter captured packet ... needs
+// its own decode") — this file is that decode.
+//
+// package ARIYANFF: REQUIRED, not cosmetic. FYTFF_pb2.py already
+// defines a top-level StartMatch in the default pool, and
+// ariyan_parallel_app.py lazily imports ariyan_br_engine.py (which
+// imports FYTFF_pb2) into the same process that imports ARIYANFF_pb2.
+// Without a package, the second StartMatch to load fails with
+// "duplicate symbol 'StartMatch'" (same failure mode as audit M18).
+// The package name is NOT on the wire — only field numbers/types
+// are — so serialized bytes are unchanged.
+//
+// ==================================================================
+// (A) USE SITE — ariyan_parallel_app.py start_game_battle_royale()
+//     (~L1204-1223). The ONLY use of ARIYANFF_pb2 in the project.
+// ==================================================================
+//   proto = ARIYANFF_pb2.StartMatch()
+//   proto.ParseFromString(packet)            # packet = BR_HEX (699 B)
+//   proto.main.region_list[0].region = region
+//   proto.main.region_list[1].region = region   # (if a 2nd entry exists)
+//   proto.main.client_version.remote_version = client_version
+//   packet = proto.SerializeToString()
+// So the schema MUST provide: StartMatch.main (message),
+// Main.region_list (repeated message with a string field `region`),
+// Main.client_version (message with a string field
+// `remote_version`). The FIELD NUMBERS for those come from (B).
+// The try/except around the block means a parse failure degrades
+// gracefully: the ORIGINAL raw packet is sent unchanged.
+//
+// ==================================================================
+// (B) CAPTURED PACKET DECODE — BR_HEX, ariyan_parallel_app.py L1189
+//     (1398 hex chars = 699 bytes, sha256 9adb00007922125e…).
+//     Decoded 2026-12-08 with a generic wire decoder (scratch only);
+//     every field number / wire type / value below comes from it.
+// ==================================================================
+// TOP LEVEL (StartMatch), bytes 0..699:
+//   byte 0-1:   field 1, varint = 1
+//   byte 2-4:   field 2, LEN, declared length 1708
+//   byte 5-698: field 2 content, only 694 bytes PRESENT.
+//               >>> TRUNCATED: 1708 declared, 694 present (40.6%).
+//               The raw 699-byte packet CANNOT be parsed by protobuf
+//               (DecodeError: declared length exceeds data). Any
+//               ParseFromString(BR_HEX) fails today; the use-site
+//               try/except then sends the raw packet unchanged.
+//               A full-length (~1713-byte) capture is required before
+//               the parse-modify-resend path can ever activate.
+// MAIN (field 2 content), surviving 694 bytes, offsets relative to
+// main start (packet byte 5). Every field below is COMPLETE except
+// the last:
+//   main+0..3:   field 1, bytes, 1 byte: 0x01
+//   main+3..5:   field 2, varint = 15
+//   main+5..17:  field 7, entry 1: {field 1 string "IDC1",
+//                                    field 3 string "BD"}
+//   main+17..29: field 7, entry 2: {field 1 "IDC2", field 3 "BD"}
+//   main+29..41: field 7, entry 3: {field 1 "IDC3", field 3 "BD"}
+//                (3 entries; NOTE: no field 2 in any entry — see
+//                Region.field2 note below. Entry order IDC1, IDC2,
+//                IDC3. The use site rewrites entries [0] and [1].)
+//   main+41..43: field 8, varint = 6
+//   main+43..54: field 9, bytes, 9 bytes: 01090a0b1219202729
+//                (opaque; nested-proto decode FAILS — tag 0x01 is
+//                field 0 — so it is bytes, not a sub-message. The
+//                same 9 bytes appear in every hand-built packet in
+//                this codebase, e.g. br_engine.py:2514.)
+//   main+54..56: field 11, varint = 1
+//   main+56..694: field 12, LEN, declared length 1597, only 635
+//                bytes present.
+//               >>> CUT MID-FIELD: client_version is 635/1597 bytes
+//               (39.8%). Everything after main+694 — the rest of
+//               client_version field 11 AND any main field after 12
+//               — is UNKNOWABLE from this packet.
+// CLIENT_VERSION (field 12 content), surviving 635 bytes, offsets
+// relative to client_version start (main+59). Complete except last:
+//   cv+0..131:   field 1, bytes, 128 bytes: ASCII hex string
+//                "08FBA33B4322DC220203200122210001008E0003008A0024B586
+//                49B41302D7B44676251400010407e0a0d8480e748c3f6aa049d400
+//                0000ff080a0501cacfa16d" (opaque session/device blob;
+//                nested decode fails, so bytes, not a sub-message)
+//   cv+131..134: field 2, varint = 198
+//   cv+134..578: field 3, bytes, 441 bytes, starts 7e585c54…
+//                (opaque; nested decode FAILS at offset 1 — bytes)
+//   cv+578..584: field 4, bytes, 4 bytes: "{_]]"
+//   cv+584..586: field 6, varint = 12
+//   cv+586..614: field 7, bytes, 26 bytes, starts 1101404b…
+//                (opaque; nested decode FAILS — bytes)
+//   cv+614..623: field 8, string "1.132.9"  -> remote_version (A)
+//   cv+623..625: field 9, varint = 6
+//   cv+625..627: field 10, varint = 1
+//   cv+627..635: field 11, LEN, declared 689, only 5 bytes present:
+//                03 62 62 53 51
+//               >>> CUT MID-FIELD (2nd cut): field 11 is 5/689 bytes.
+//                Declared length 689 and bytes type are PROVEN by the
+//                tag; its content is 99% missing. (FYTFF's equivalent
+//                field 11 was 617 bytes, complete.)
+//   No field 5 exists in client_version (same as FYTFF).
+//
+// ==================================================================
+// PROVEN vs GUESSED — read this before trusting any field.
+// ==================================================================
+// PROVEN (field number + wire type + value, from the decode above):
+//   StartMatch.field1 = 1 (varint 1) | StartMatch.main = 2
+//   Main: field1 bytes, field2 varint 15, region_list = 7 (3 entries),
+//     field8 varint 6, field9 bytes (9 B), field11 varint 1,
+//     client_version = 12 (declared 1597, 635 present)
+//   Region entries: field 1 string "IDC1"/"IDC2"/"IDC3",
+//     field 3 string "BD"
+//   ClientVersion: field1 bytes (128 B), field2 varint 198,
+//     field3 bytes (441 B), field4 bytes (4 B), field6 varint 12,
+//     field7 bytes (26 B), remote_version = 8 string "1.132.9",
+//     field9 varint 6, field10 varint 1, field11 bytes
+//     (declared 689, 5 B present)
+// GUESSED / UNVERIFIED (included, explicitly marked, because the
+// code path needs them and protobuf degrades gracefully on unknown
+// fields — a wrong guess here changes NOTHING about parsing the
+// captured packet, it only affects hypothetical future packets):
+//   Main.field20 (repeated Field20Entry {field1 varint,
+//     field2 varint}) — GUESSED from the FYTFF parallel: FYTFF's
+//     main (same version family: regions at 7, client_version at
+//     12) has field20 with 7 entries {(3,391),(4,385),(5,192),
+//     (29,204),(22,120),(14,175),(21,-)}. The same list exists in
+//     the NEWER hand-built packets at field 24 as
+//     OB55_MAP_RESOURCES = {(3,394),(4,391),(5,192),(29,204),
+//     (22,120),(14,175),(21,-)} (ariyan_br_engine.py:1413). So the
+//     LIST exists in this message family; only its number in the
+//     1.132.9 layout (20, per FYTFF) is inferred. It lies beyond the
+//     truncation (after field 12), so it is unobservable here.
+//   Region.field2 (int32) — UNVERIFIED: ABSENT from all 3 captured
+//     entries (proven absent — the entries decode cleanly with only
+//     fields 1 and 3), but present in EVERY hand-built region entry
+//     in the codebase (values 75-410, e.g. br_engine.py:2497 uses
+//     live ping values pings[0]/pings[1]; ARIYAN_start_match uses
+//     410; ARIYAN_join_match uses 107). Included so a full packet
+//     carrying it still parses; semantics UNKNOWN (ping/latency is
+//     the leading hypothesis, NOT asserted).
+//   Region.field1 name `idc` and Region.field3 name `region` — see
+//     the Region note below. The NUMBERS (1 and 3) are proven; which
+//     one the code's `.region` assignment targets is the one
+//     judgment call in this file (see below).
+//
+// ==================================================================
+// REGION — the one judgment call: is `.region` field 1 or field 3?
+// ==================================================================
+// FYTFF.proto (prior reconstruction, same code pattern in
+// ariyan_br_engine.py) named field 1 `region`. THIS file names
+// field 3 `region` and field 1 `idc`, because the fuller evidence
+// overturns the FYTFF inference:
+//   (1) SIX hand-built region entries across the codebase put the
+//       region string in field 3 and the IDC code in field 1, with
+//       no exceptions: br_engine.py:2453 {1:"IDC1",2:75,3:reg},
+//       br_engine.py:2497-2498 {1:"IDC1",2:pings[0],3:reg},
+//       br_engine.py:2519 {1:"IDC3",2:123,3:region},
+//       skilluse.py:1432 {1:"IDC1",2:pings[0],3:reg},
+//       ariyan_parallel_app.py ARIYAN_create_team field 8,
+//       ARIYAN_join_match field 11, ARIYAN_start_match field 7
+//       (all {1:"IDC<n>",2:N,3:reg}).
+//   (2) homer_player/tools.py:280-284 documents IDC as a
+//       per-region DATA-CENTER code (BD->IDC3, ME->IDC2, SG->IDC1,
+//       EUROPE->IDC1...). Field 1 values ARE IDC codes; field 3
+//       values ARE region codes ("BD", "EUROPE"). They are distinct
+//       concepts, and the code's `region` parameter holds region
+//       codes ("BD"/"IND"), not IDC codes.
+//   (3) Semantic sense: rewriting entries [0]/[1] to the desired
+//       region is the point of the use-site code. Writing "BD" into
+//       field 1 would destroy the IDC code (server gets region
+//       entries {"BD","BD"} with no data-center info); writing it
+//       into field 3 keeps {"IDC1","BD"} intact and is a no-op when
+//       the capture already says "BD".
+//   Consequence: under this schema the use-site assignment rewrites
+//   field 3; under FYTFF's naming it would rewrite field 1. The
+//   wire parse of the captured packet is IDENTICAL either way
+//   (names are not on the wire) — the ONLY behavioral difference is
+//   which field the assignment changes. A live test must confirm
+//   it: parse-modify-serialize with region="IND" and inspect the
+//   bytes (no server needed for that half); whether the server
+//   accepts the result needs a real matchmaking attempt.
+//   NOTE: this also suggests FYTFF.proto's `Region.region = 1`
+//   naming is the same mislabeling. That file is NOT edited here
+//   (out of scope); its wire behavior is unaffected, only the
+//   semantic label and the assignment target are in question.
+//   (4) Cross-check on version families: the captured packet and
+//       FYTFF's packet share the OLD numbering (regions 7,
+//       client_version 12, remote_version "1.130.22"/"1.132.9").
+//       The hand-built packets use the NEWER numbering (regions 8,
+//       client_version 14, game_version "1.132.21"). The newer
+//       builders' Region layout {1: IDC, 2: N, 3: reg} is identical
+//       to the captured entries' layout — the numbering shift did
+//       NOT touch Region's inner fields, so the builders are valid
+//       evidence for Region even though they are NOT valid evidence
+//       for Main's outer field numbers (7 vs 8, 12 vs 14, 20 vs 24).
+//       Main/ClientVersion numbers in this file come ONLY from the
+//       captured packet, never from the builders.
+//
+// LIMIT: only a full-length capture (~1713 bytes) plus a live
+// matchmaking attempt can prove this schema. Until then: parsing
+// the truncated packet fails (by design — the lengths are lies
+// told by a cut-off capture), the use-site code falls back to
+// sending the raw packet, and every field past the cut is a
+// documented guess, not a fact.
+package ARIYANFF;
+
+message StartMatch {
+  int32 field1 = 1; // PROVEN: varint 1 (packet bytes 0-1). Opcode-like.
+  Main main = 2;    // PROVEN: LEN 1708 declared, 694 present.
+}
+
+message Main {
+  bytes field1 = 1;  // PROVEN: 1 byte 0x01. UNKNOWN semantics.
+  int32 field2 = 2;  // PROVEN: varint 15. UNKNOWN semantics.
+  repeated Region region_list = 7; // PROVEN: 3 entries (see Region).
+  int32 field8 = 8;  // PROVEN: varint 6. UNKNOWN semantics.
+  bytes field9 = 9;  // PROVEN: 9 bytes 01090a0b1219202729. UNKNOWN semantics.
+  int32 field11 = 11; // PROVEN: varint 1. UNKNOWN semantics.
+  ClientVersion client_version = 12; // PROVEN: LEN declared 1597,
+                                     // 635 bytes present (cut mid-field).
+  // GUESSED — beyond the truncation; FYTFF-parallel (see header).
+  // Omit nothing on the wire if wrong: unknown fields are preserved.
+  repeated Field20Entry field20 = 20;
+}
+
+message Region {
+  // PROVEN number/type/value ("IDC1"/"IDC2"/"IDC3"); name `idc` per
+  // tools.py IDC table. FYTFF.proto calls this field `region` — see
+  // the header note for why this file disagrees.
+  string idc = 1;
+  // UNVERIFIED: absent from all 3 captured entries; present in every
+  // hand-built region entry (values 75-410). UNKNOWN semantics
+  // (ping/latency is the leading hypothesis, NOT asserted).
+  int32 field2 = 2;
+  // PROVEN number/type/value ("BD"); name `region`: the code's
+  // `.region` assignment targets this field (see header note).
+  string region = 3;
+}
+
+message ClientVersion {
+  bytes field1 = 1;  // PROVEN: 128 bytes, ASCII hex string. UNKNOWN semantics.
+  int32 field2 = 2;  // PROVEN: varint 198. UNKNOWN semantics.
+  bytes field3 = 3;  // PROVEN: 441 bytes, opaque. UNKNOWN semantics.
+  bytes field4 = 4;  // PROVEN: 4 bytes "{_]]". UNKNOWN semantics.
+  int32 field6 = 6;  // PROVEN: varint 12. UNKNOWN semantics.
+  bytes field7 = 7;  // PROVEN: 26 bytes, opaque. UNKNOWN semantics.
+  string remote_version = 8; // PROVEN: "1.132.9"; code sets .remote_version.
+  int32 field9 = 9;  // PROVEN: varint 6. UNKNOWN semantics.
+  int32 field10 = 10; // PROVEN: varint 1. UNKNOWN semantics.
+  bytes field11 = 11; // PROVEN type + declared length 689, only 5 bytes
+                      // present ("0362625351" prefix). Content 99% missing.
+}
+
+message Field20Entry {
+  // GUESSED shape (FYTFF-parallel + OB55_MAP_RESOURCES); see header.
+  int32 field1 = 1; // e.g. 3, 4, 5, 29, 22, 14, 21
+  int32 field2 = 2; // e.g. 394, 391, 192, 204, 120, 175 (absent in last)
+}
