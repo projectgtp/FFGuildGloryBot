@@ -40,6 +40,7 @@ CANCELLED_TASKS = set()
 # 24-HOUR AUTO-STOP: har squad launch/resume ke 24 ghante baad apne aap band ho jayega
 # ══════════════════════════════════════════════════════════════════════════════
 SQUAD_AUTO_STOP_SECONDS = 24 * 60 * 60  # 24 hours
+SKIP_LIKE = False  # set by --no-like: skip STEP 1.5 (bots already liked)
 
 
 def _task_started_at(task):
@@ -270,12 +271,15 @@ async def execute_squad_pipeline(task_id: int):
             )
             await asyncio.sleep(1.0)
 
-            # ══════════════════════════════════════════════════════════
-            # STEP 1.5: Like the owner's profile (gojo_like)
-            # Flow: account creation, like, guild glory. Each bot likes
-            # GOJO_LIKE_UID (default 5722654114, BD) with its own login.
-            # Non-fatal: a failed like never stops the run.
-            # ══════════════════════════════════════════════════════════
+        # ══════════════════════════════════════════════════════════
+        # STEP 1.5: Like the owner's profile (gojo_like)
+        # Flow: account creation, like, guild glory. Each bot likes
+        # GOJO_LIKE_UID (default 5722654114, BD) with its own login.
+        # Non-fatal: a failed like never stops the run.
+        # ══════════════════════════════════════════════════════════
+        if SKIP_LIKE:
+            db.update_squad_task(task_id, log_message="[Like] skipped (already liked).")
+        else:
             try:
                 import gojo_like
                 db.update_squad_task(
@@ -295,47 +299,46 @@ async def execute_squad_pipeline(task_id: int):
                     task_id,
                     log_message=f"[Like] step failed (non-fatal): {type(e).__name__}: {e}"
                 )
-            await asyncio.sleep(1.0)
-
-            # ══════════════════════════════════════════════════════════
-            # STEP 2: Real Guild Joining (Danger / nggl / br_engine)
-            # ══════════════════════════════════════════════════════════
-            db.update_squad_task(
-                task_id,
-                status="joining",
-                log_message=f"Sending official clan join requests to Guild ID: {guild_id}..."
-            )
-
-            for idx, acc in enumerate(accounts, start=1):
-                uid = acc.get("uid")
-                pw = acc.get("password") or acc.get("pass")
-                ign = acc.get("name", f"Bot_{idx}")
-                
-                db.update_squad_task(
-                    task_id,
-                    log_message=f"[Guild Join] [{idx}/{len(accounts)}] Sending request for UID {uid} ({ign}) to Guild {guild_id}..."
-                )
-
-                ok, status, resp_txt = await skilluse.request_join_clan_via_danger(guild_id, uid, pw)
-                try:
-                    await br_engine.join_clan_for_account(acc, guild_id)
-                except Exception:
-                    pass
-
-                join_msg = f"[Guild Join] UID {uid} -> Dispatched (HTTP {status})"
-                if ok:
-                    join_msg = f"[Guild Join] UID {uid} -> Join request accepted (200 OK)"
-                
-                db.update_squad_task(task_id, log_message=join_msg)
-                await asyncio.sleep(0.5)
-
-            db.update_squad_task(
-                task_id,
-                log_message=f"All {len(accounts)} accounts submitted join requests to Guild {guild_id}."
-            )
-            await asyncio.sleep(1.0)
+        await asyncio.sleep(1.0)
 
         # ══════════════════════════════════════════════════════════
+        # STEP 2: Real Guild Joining (Danger / nggl / br_engine)
+        # ══════════════════════════════════════════════════════════
+        db.update_squad_task(
+            task_id,
+            status="joining",
+            log_message=f"Sending official clan join requests to Guild ID: {guild_id}..."
+        )
+
+        for idx, acc in enumerate(accounts, start=1):
+            uid = acc.get("uid")
+            pw = acc.get("password") or acc.get("pass")
+            ign = acc.get("name", f"Bot_{idx}")
+            
+            db.update_squad_task(
+                task_id,
+                log_message=f"[Guild Join] [{idx}/{len(accounts)}] Sending request for UID {uid} ({ign}) to Guild {guild_id}..."
+            )
+
+            ok, status, resp_txt = await skilluse.request_join_clan_via_danger(guild_id, uid, pw)
+            try:
+                await br_engine.join_clan_for_account(acc, guild_id)
+            except Exception:
+                pass
+
+            join_msg = f"[Guild Join] UID {uid} -> Dispatched (HTTP {status})"
+            if ok:
+                join_msg = f"[Guild Join] UID {uid} -> Join request accepted (200 OK)"
+            
+            db.update_squad_task(task_id, log_message=join_msg)
+            await asyncio.sleep(0.5)
+
+        db.update_squad_task(
+            task_id,
+            log_message=f"All {len(accounts)} accounts submitted join requests to Guild {guild_id}."
+        )
+        await asyncio.sleep(1.0)
+
         # STEP 3: 24/7 Non-Stop Continuous Match Loop (Runs until Delete Squad)
         # ══════════════════════════════════════════════════════════
         worker_file = ROOT / "br_worker.py"
