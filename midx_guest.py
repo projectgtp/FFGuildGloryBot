@@ -14,6 +14,7 @@ banner, saved third-party code or old guest credentials are used. Static source
 protocol values may become stale and have not been verified against a live game.
 """
 from gojo_secrets import KEYSTREAM as _XOR_KEY
+import gojo_endpoints as _endpoints
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 import hashlib
@@ -49,17 +50,17 @@ def _log_lines(*lines):
 
 
 SOURCE_SHA256 = '9f71227327b02b2eb071300c6a23aed922a0a804c5fc8ce526c83d02cb40bd44'
-REGISTER_URL = 'https://100067.connect.garena.com/api/v2/oauth/guest:register'
-GAME_BASE = 'https://loginbp.ppmainecoonghj.com/'
+REGISTER_URL = _endpoints.GARENA_OAUTH_BASE + '/api/v2/oauth/guest:register'
+GAME_BASE = _endpoints.LOGINBP_BASE_SLASH
 MAJOR_REGISTER_URL = GAME_BASE + 'MajorRegister'
 NEWBIE_CHOICE_URL = GAME_BASE + 'ChooseNewbieChoice'
 MAJOR_LOGIN_URL = GAME_BASE + 'MajorLogin'
 GET_LOGIN_URLS = frozenset((
-    'https://client.ind.freefiremobile.com/GetLoginData',
-    'https://client.us.freefiremobile.com/GetLoginData',
-    'https://clientbp.ggpolarbear.com/GetLoginData',
+    _endpoints.CLIENT_IND_BASE + '/GetLoginData',
+    _endpoints.CLIENT_US_BASE + '/GetLoginData',
+    _endpoints.CLIENTBP_POLARBEAR_BASE + '/GetLoginData',
 ))
-ACTIVATOR_URL = 'https://divan-activator.vercel.app/bind'
+ACTIVATOR_URL = _endpoints.ACTIVATOR_URL
 SOURCE_APP_ID = 100067
 SOURCE_REGISTER_VERSION = '1.132.11'
 SOURCE_RELEASE = 'OB55'

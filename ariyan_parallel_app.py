@@ -1,5 +1,9 @@
 from gojo_secrets import AES_KEY, AES_IV, KEYSTREAM, HEX_KEY, API_KEY
+import gojo_endpoints as _endpoints
 # -*- coding: utf-8 -*-
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 # ==============================================================================
 #  ARIYAN BR RANK GLORY — Master Web System & Core Automation
 #  Brand: ARIYAN | Mode: Battle Royale (BR Rank Glory) | Architecture: AIOHTTP Web
@@ -32,15 +36,15 @@ if sys.platform == "win32":
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 warnings.filterwarnings("ignore")
 try:
     import urllib3
     urllib3.disable_warnings()
-except Exception:
-    pass
+except Exception as _exc:
+    logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 import aiohttp
 import aiohttp.web
@@ -263,8 +267,8 @@ class BotState:
             else:
                 c, tag = N.CYAN, "INFO"
             print(f"{N.SLATE}[{t}]{N.R} {c}[{tag}]{N.R} {N.ICE}{s}{N.R}", flush=True)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
     def _resolve_uid(self, uid: Any) -> str:
         s = str(uid)
@@ -386,15 +390,15 @@ class BotState:
     def unregister_writer(self, uid, w):
         try:
             self.writers.get(str(uid), []).remove(w)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
     def close_writers_for_account(self, uid):
         for w in list(self.writers.get(str(uid), [])):
             try:
                 w.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
         self.writers[str(uid)] = []
 
 
@@ -420,8 +424,8 @@ def _load_glory() -> int:
             with open(GLORY_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 return int(data.get("glory", 0))
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return 0
 
 
@@ -429,8 +433,8 @@ def _save_glory(n: int) -> None:
     try:
         with open(GLORY_FILE, "w", encoding="utf-8") as f:
             json.dump({"glory": n, "updated_at": datetime.now().isoformat()}, f, indent=2)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 async def add_glory(n: int = 1) -> int:
@@ -606,8 +610,8 @@ def load_all_team_files() -> list:
                         d["account_ids"] = [str(a.get("account_id")) for a in accs if a.get("account_id")]
                         d["count"] = len(accs)
                         teams.append(d)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return teams
 
 
@@ -640,30 +644,29 @@ def _load_token_cache() -> dict:
         return _token_cache_memo
     if os.path.exists(TOKEN_CACHE_FILE):
         try:
-            with open(TOKEN_CACHE_FILE, "r", encoding="utf-8") as f:
-                content = f.read().strip()
+            import gojo_storage
+            content = gojo_storage.read_text_file(TOKEN_CACHE_FILE).strip()
             if content:
                 parsed = _json_deserializer(json.loads(content))
                 if isinstance(parsed, dict):
                     _token_cache_memo = parsed
                     _token_cache_memo_time = now
                     return parsed
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return {}
 
 
 def _save_token_cache(cache: dict) -> None:
     global _token_cache_memo, _token_cache_memo_time
     try:
-        tmp = TOKEN_CACHE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cache, f, indent=2, default=_json_serializer)
-        os.replace(tmp, TOKEN_CACHE_FILE)
+        import gojo_storage
+        gojo_storage.write_text_file(
+            TOKEN_CACHE_FILE, json.dumps(cache, indent=2, default=_json_serializer))
         _token_cache_memo = cache
         _token_cache_memo_time = time.time()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 def cache_get(uid: str) -> Optional[dict]:
@@ -741,8 +744,8 @@ def _get_device_for_uid(uid: str) -> dict:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(devs, f, indent=2)
         os.replace(tmp, DEVICES_FILE)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return nd
 
 
@@ -751,8 +754,8 @@ async def resolve_host_cloudflare(hostname: str) -> str:
     try:
         socket.inet_aton(hostname)
         return hostname
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     url = f"https://cloudflare-dns.com/dns-query?name={hostname}&type=A"
     headers = {"accept": "application/dns-json"}
     try:
@@ -763,8 +766,8 @@ async def resolve_host_cloudflare(hostname: str) -> str:
                 ips = [a["data"] for a in answers if a.get("type") == 1]
                 if ips:
                     return random.choice(ips)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return hostname
 
 
@@ -772,16 +775,16 @@ def optimize_tcp_socket(sock: socket.socket):
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 def optimize_udp_socket(sock: socket.socket):
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 # ==================== PROTOBUF & CRYPTO PRIMITIVES ====================
@@ -1068,6 +1071,8 @@ BR_HEX = (
 
 
 async def start_game_battle_royale(region: str, client_version: str, writer: asyncio.StreamWriter, key: bytes, iv: bytes):
+    if ARIYANFF_pb2 is None:
+        raise RuntimeError("ARIYANFF_pb2 is missing: restore the original ARIYANFF_pb2.py to enable parallel BR matchmaking.")
     packet = bytes.fromhex(BR_HEX)
     try:
         proto = ARIYANFF_pb2.StartMatch()
@@ -1079,8 +1084,8 @@ async def start_game_battle_royale(region: str, client_version: str, writer: asy
         if hasattr(proto, "main") and hasattr(proto.main, "client_version"):
             proto.main.client_version.remote_version = client_version
         packet = proto.SerializeToString()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
     enc = (await aes_encrypt(packet, key, iv)).hex()
     plen = len(enc) // 2
@@ -1108,7 +1113,7 @@ async def join_clan(jwt_token: str, clan_id: str) -> Tuple[bool, str]:
         payload = _create_clan_payload(clan_id)
         if not payload:
             return False, "Payload construction failed"
-        url = "https://clientbp.ppmainecoonghj.com/RequestJoinClan"
+        url = _endpoints.CLIENTBP_BASE + "/RequestJoinClan"
         hdrs = {
             "Expect": "100-continue",
             "Authorization": f"Bearer {jwt_token}",
@@ -1272,21 +1277,21 @@ async def _get_version_config_cached() -> Tuple[str, str, str]:
     try:
         async with httpx.AsyncClient(timeout=8.0) as cli:
             r = await cli.get(
-                "https://version.ggwhitehawk.com/live/ver.php"
-                "?version=1.132.21&lang=hi&device=android&channel=android"
+                _endpoints.VERSION_URL
+                + "?version=1.132.21&lang=hi&device=android&channel=android"
                 "&appstore=googleplay&region=BD&whitelist_version=1.3.0&whitelist_sp_version=1.0.0"
             )
             if r.status_code == 200:
                 d = r.json()
                 rel = d.get("latest_release_version") or "OB55"
                 cv = d.get("remote_version") or "1.132.21"
-                su = d.get("server_url") or "https://loginbp.ppmainecoonghj.com/"
+                su = d.get("server_url") or _endpoints.LOGINBP_BASE_SLASH
                 _VER_CACHE = (rel, cv, su)
                 _VER_CACHE_TIME = time.time()
                 return _VER_CACHE
-    except Exception:
-        pass
-    return ("OB55", "1.132.21", "https://loginbp.ppmainecoonghj.com/")
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
+    return ("OB55", "1.132.21", _endpoints.LOGINBP_BASE_SLASH)
 
 
 def _extract_raw_key_iv(resp_bytes: bytes, offset: int = 0) -> Tuple[bytes, bytes]:
@@ -1318,8 +1323,8 @@ def _extract_raw_key_iv(resp_bytes: bytes, offset: int = 0) -> Tuple[bytes, byte
             v = raw_fields.get(vf)
             if isinstance(k, (bytes, bytearray)) and len(k) == 16 and isinstance(v, (bytes, bytearray)) and len(v) == 16:
                 return bytes(k), bytes(v)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return AES_KEY, AES_IV
 
 
@@ -1339,8 +1344,8 @@ async def get_server_time_async() -> Tuple[int, str]:
             if sd:
                 dt = datetime.strptime(sd, "%a, %d %b %Y %H:%M:%S GMT")
                 return int(dt.replace(tzinfo=timezone.utc).timestamp()), dt.strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return int(time.time()), time.strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -1487,7 +1492,7 @@ async def get_payload(access_token: str, open_id: str, platform: Any, version: s
 
 async def gl_major_login(payload: bytes, login_url: str, release_version: str) -> Optional[Any]:
     url = f"{login_url.rstrip('/')}/MajorLogin"
-    _host = login_url.replace("https://", "").replace("http://", "").split("/")[0] or os.environ.get("FF_LOGINBP_HOST", "loginbp.ppmainecoonghj.com")
+    _host = login_url.replace("https://", "").replace("http://", "").split("/")[0] or os.environ.get("FF_LOGINBP_HOST", _endpoints.LOGINBP_HOST)
     hdrs = {
         "Host": _host,
         "Accept": "*/*",
@@ -1548,9 +1553,9 @@ async def gl_major_login(payload: bytes, login_url: str, release_version: str) -
 
 
 async def gl_get_login_data(payload: bytes, jwt_token: str, server_url: str, release_version: str) -> Optional[dict]:
-    _base = (server_url or "https://clientbp.ppmainecoonghj.com").rstrip("/")
+    _base = (server_url or _endpoints.CLIENTBP_BASE).rstrip("/")
     url = f"{_base}/GetLoginData"
-    _host = _base.replace("https://", "").replace("http://", "").split("/")[0] or os.environ.get("FF_CLIENTBP_HOST", "clientbp.ppmainecoonghj.com")
+    _host = _base.replace("https://", "").replace("http://", "").split("/")[0] or os.environ.get("FF_CLIENTBP_HOST", _endpoints.CLIENTBP_HOST)
     hdrs = {
         "Host": _host,
         "Accept": "*/*",
@@ -1619,9 +1624,9 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                                 "exp": int(acc.get("exp", 48) or 48),
                                 "likes": int(acc.get("likes", 0) or 0),
                                 "token": acc["jwt_token"],
-                                "server_url": acc.get("server_url") or "https://clientbp.ppmainecoonghj.com",
-                                "functional_addrs": acc.get("functional_addrs") or "202.81.106.94:39699",
-                                "informational_addrs": acc.get("informational_addrs") or "202.81.106.13:39801",
+                                "server_url": acc.get("server_url") or _endpoints.CLIENTBP_BASE,
+                                "functional_addrs": acc.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                                "informational_addrs": acc.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
                                 "access_token": acc.get("access_token", ""),
                                 "aes_ak": ak,
                                 "iv_i": iv,
@@ -1629,8 +1634,8 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                             }
                             cache_set(str(uid), account_data)
                             return account_data
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
     release_v, app_version, login_url = await _get_version_config_cached()
     _BAN_CODES = {1013, 1014, 1015, 10013, 10014, 10015, 4026531857}
@@ -1642,7 +1647,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
         platform = 4
         async with httpx.AsyncClient(timeout=10.0) as cli:
             hdrs_grant = {
-                "Host": "100067.connect.garena.com",
+                "Host": _endpoints.GARENA_OAUTH_HOST,
                 "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B Build/SP1A.210812.016)",
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept-Encoding": "gzip, deflate, br",
@@ -1657,7 +1662,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                 "client_id": "100067",
             }
             for attempt in range(4):
-                resp = await cli.post("https://100067.connect.garena.com/oauth/guest/token/grant", headers=hdrs_grant, data=grant_data)
+                resp = await cli.post(_endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant", headers=hdrs_grant, data=grant_data)
                 if resp.status_code == 403:
                     return "BANNED"
                 if resp.status_code == 200:
@@ -1698,7 +1703,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                 return None
 
             jwt_token = _gd(res_json, 8)
-            server_url_raw = _gd(res_json, 10) or "https://clientbp.ppmainecoonghj.com"
+            server_url_raw = _gd(res_json, 10) or _endpoints.CLIENTBP_BASE
             account_id = _gd(res_json, 1)
             region_res = _gd(res_json, 2) or region
             server_time = _gd(res_json, 21)
@@ -1722,8 +1727,8 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
             level = int(_gf(6, 1) or 1)
             exp = int(_gf(7, 0) or 0)
             likes = int(_gf(8, 0) or 0)
-            func_addrs = _gf(14) or "202.81.106.94:39699"
-            info_addrs = _gf(32) or "202.81.106.13:39801"
+            func_addrs = _gf(14) or _endpoints.FUNCTIONAL_ADDRS
+            info_addrs = _gf(32) or _endpoints.INFORMATIONAL_ADDRS
 
             account_data = {
                 "uid": str(uid),
@@ -1756,8 +1761,8 @@ async def refresh_account_profile(account_data_or_uid: Any):
     try:
         uid = account_data_or_uid.get("uid") if isinstance(account_data_or_uid, dict) else str(account_data_or_uid)
         bot_state.log(f"Refreshing account profile: {uid}", "info")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 #================ ACCOUNT WORKER & SQUAD COORDINATION ====================
@@ -1789,8 +1794,8 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             try:
                 bot_state.create_meta["done"] = min(count, int(m.group(1)))
                 bot_state.create_meta["step"] = 2
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
         bot_state.log(s, "info")
 
     try:
@@ -1872,9 +1877,9 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 "exp": int(a.get("exp", 48) or 48),
                 "likes": 0,
                 "token": tok_val,
-                "server_url": a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
-                "functional_addrs": a.get("functional_addrs") or "202.81.106.94:39699",
-                "informational_addrs": a.get("informational_addrs") or "202.81.106.13:39801",
+                "server_url": a.get("server_url") or _endpoints.CLIENTBP_BASE,
+                "functional_addrs": a.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                "informational_addrs": a.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
                 "access_token": a.get("access_token"),
                 "auth_type": "guest",
                 "auth_uid": uid_s,
@@ -2117,8 +2122,8 @@ async def api_account_delete(request):
             cache_invalidate(k)
             try:
                 br_engine.cache_invalidate(k)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
         return aiohttp.web.json_response({"status": "ok"})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
@@ -2168,8 +2173,8 @@ async def api_account_restart(request):
             if k in bot_state.account_workers:
                 try:
                     bot_state.account_workers[k].cancel()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
                 bot_state.account_workers.pop(k, None)
 
         pwd = ""
@@ -2245,8 +2250,8 @@ async def api_login(request):
         try:
             users[u]["password"] = _hash_password(p)
             save_users(users)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     tok = _make_session_token()
     _sessions[tok] = {"username": u, "is_admin": user_rec.get("is_admin", False)}
     resp = aiohttp.web.json_response({"ok": True, "is_admin": user_rec.get("is_admin", False)})
@@ -2425,8 +2430,8 @@ async def api_teams(request):
     for cid, reg in stale_clans:
         try:
             asyncio.create_task(fetch_clan_info_live(cid, region=reg))
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return aiohttp.web.json_response({"ok": True, "teams": enriched, "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES})
 
 
@@ -2447,8 +2452,8 @@ async def api_team_delete(request):
                         d = json.load(f)
                     if str(d.get("clan_id", "")) == gid or str(d.get("group_id", "")) == gid:
                         paths.append(fp)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     for path in paths:
         if os.path.exists(path):
             try:
@@ -2465,8 +2470,8 @@ async def api_team_delete(request):
                                 bot_state.account_workers.pop(k, None)
                             bot_state.accounts.pop(k, None)
                 os.remove(path)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return aiohttp.web.json_response({"ok": True})
 
 
@@ -2555,8 +2560,8 @@ async def _fast_refresh_clan_for_uid(uid: str):
         reg = str(acc.get("region") or "BD").upper()
         if cid and cid.isdigit():
             await fetch_clan_info_live(cid, region=reg, force=True)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 bot_state.on_match_complete_cb = _fast_refresh_clan_for_uid
@@ -2568,8 +2573,8 @@ def _load_clan_history() -> dict:
             with open(CLAN_HISTORY_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
                 return d if isinstance(d, dict) else {}
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return {}
 
 
@@ -2579,14 +2584,14 @@ def _save_clan_history(data: dict) -> None:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(tmp, CLAN_HISTORY_FILE)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 def _pick_clan_auth(region: str = "BD") -> Tuple[str, str]:
     reg = str(region or "BD").upper()
-    default_url = "https://client.ind.freefiremobile.com" if reg == "IND" else (
-        "https://client.us.freefiremobile.com" if reg in ("BR", "US", "NA") else "https://clientbp.ppmainecoonghj.com"
+    default_url = _endpoints.CLIENT_IND_BASE if reg == "IND" else (
+        _endpoints.CLIENT_US_BASE if reg in ("BR", "US", "NA") else _endpoints.CLIENTBP_BASE
     )
     for src in (list(bot_state.account_credentials.values()), list(_load_token_cache().values())):
         for item in src:
@@ -2604,6 +2609,8 @@ def _pick_clan_auth(region: str = "BD") -> Tuple[str, str]:
 
 
 async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = False) -> dict:
+    if infoClan_pb2 is None:
+        raise RuntimeError("infoClan_pb2 is missing: restore the original infoClan_pb2.py to enable live clan info.")
     cid = str(clan_id or "").strip()
     if not cid or not cid.isdigit():
         return {"ok": False, "clan_id": cid, "clan_name": f"Guild {cid}"}
@@ -2673,10 +2680,10 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
                             muid = str(getattr(m.basicInfo, "uid", 0) or 0)
                             if muid and muid != "0":
                                 member_glory_map[muid] = int(getattr(m, "weeklyActivity", 0) or getattr(m, "contribution", 0) or 0)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
     if not info_res:
         info_res = dict(ch.get("last_info") or {})
@@ -2993,9 +3000,9 @@ async def _load_and_start_existing_bots() -> int:
                         "exp": int(a.get("exp", 48) or 48),
                         "likes": 0,
                         "token": tok_val,
-                        "server_url": a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
-                        "functional_addrs": a.get("functional_addrs") or "202.81.106.94:39699",
-                        "informational_addrs": a.get("informational_addrs") or "202.81.106.13:39801",
+                        "server_url": a.get("server_url") or _endpoints.CLIENTBP_BASE,
+                        "functional_addrs": a.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                        "informational_addrs": a.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
                         "access_token": a.get("access_token"),
                         "auth_type": "guest",
                         "auth_uid": uid,
@@ -3127,8 +3134,8 @@ def _mini_typing(msg, delay=0.012, color=_NEO.EMERALD):
 _MINI_SUP = {'0':'\u2070','1':'\u00B9','2':'\u00B2','3':'\u00B3',
              '4':'\u2074','5':'\u2075','6':'\u2076','7':'\u2077',
              '8':'\u2078','9':'\u2079'}
-_MINI_API_BASE = "https://100067.connect.garena.com"
-_MINI_MAJOR_BASE = "https://loginbp.ppmainecoonghj.com"
+_MINI_API_BASE = _endpoints.GARENA_OAUTH_BASE
+_MINI_MAJOR_BASE = _endpoints.LOGINBP_BASE
 _MINI_CLAN_JOIN_API = "https://ariyan-join-a9x.vercel.app/join"
 _MINI_LANG_MAP = {"BD": "bn", "IND": "hi"}
 _MINI_ALIASES  = {"BD": ["BD"], "IND": ["IND", "IN"]}
@@ -3140,7 +3147,7 @@ _MINI_CHOOSE_PIC   = bytes.fromhex("9B B7 A3 17 CD 23 52 54 FE D7 1E C2 EB A1 E7
 
 _MINI_REG_HEADERS = {
     "Connection": "Keep-Alive", "Accept": "application/json", "Accept-Encoding": "gzip",
-    "Content-Type": "application/json; charset=utf-8", "Host": "100067.connect.garena.com",
+    "Content-Type": "application/json; charset=utf-8", "Host": _endpoints.GARENA_OAUTH_HOST,
 }
 _MINI_COOKIE = ("datadome=y23Z3X17pgkMHEt5zY8dqxC6BIf7WJMgC0RXNbqifHT7t9zajKe_hegFb1Ie9_7Jix"
                 "Xpz7FRGVodOn~mWPk_NrqIIhUOXDYqKOahzoRQcyEy77GWEMcdA9_MqPJeM5qv")
@@ -3307,10 +3314,10 @@ def _mini_check_version(region="BD"):
     for reg_code in _MINI_ALIASES.get(reg, [reg]):
         lang = _MINI_LANG_MAP.get(reg_code, "en")
         urls = [
-            f"https://version.ggwhitehawk.com/live/ver.php?version={appv}&lang={lang}"
+            f"{_endpoints.VERSION_URL}?version={appv}&lang={lang}"
             f"&device=android&channel=android&appstore=googleplay&region={reg_code}"
             f"&whitelist_version=1.3.0&whitelist_sp_version=1.0.0",
-            f"https://version.ggwhitehawk.com/live/ver.php?version={appv}&lang=en"
+            f"{_endpoints.VERSION_URL}?version={appv}&lang=en"
             f"&device=android&channel=android&appstore=googleplay&region=ID"
             f"&whitelist_version=1.3.0&whitelist_sp_version=1.0.0",
         ]
@@ -3328,8 +3335,8 @@ def _mini_check_version(region="BD"):
                 gops = [u.strip().rstrip("/") for u in j.get("gop_url", "").split(";") if u.strip()]
                 gop1 = gops[0] if gops else _MINI_API_BASE
                 return rel, rv, su, gop1, appv
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
     return RELEASE_VERSION, appv, _MINI_MAJOR_BASE, _MINI_API_BASE, appv
 
 
@@ -3607,8 +3614,8 @@ def _mini_register_one(region="BD", vc=None):
     finally:
         try:
             session.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 async def _mini_join_async(uid, password, clan_id, region="BD"):
@@ -3625,8 +3632,8 @@ async def _mini_join_async(uid, password, clan_id, region="BD"):
                     if d.get("success"):
                         nick = (d.get("player") or {}).get("nickname", uid)
                         return True, nick
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
         if attempt < 4:
             await asyncio.sleep(2)
     return False, None
@@ -3955,12 +3962,12 @@ async def main():
     finally:
         try:
             await runner.cleanup()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
         try:
             await br_engine.client.aclose()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from br_shared import APP_ID, AUTH_CMD, CHASE_Y_LERP, CHAT_FOLLOW_TRIGGERS, CLIENT_TYPE, CMD_PLAYER_STATE_UPLOAD, CMD_TABLES, CRC7_TABLE, DASH_VEL, GROUP_CMD, HARDCODED_CONFIG, HDR_RELIABLE, LANG_CODE, LEAVE_REASONS, MATCHMAKING_CMD, MOVE_INTERVAL, MTU_LIMIT, POSE_DASHING, POSE_STANDING, PROTOCOL, RECONNECTION_CMD, REGION, REGION_GROUP, REGION_LANG, REGION_LIST, REGION_URLS, SESSION_HASH, SETTLE_AFTER_ALL_JOIN, SOURCE, SQUAD_PLAYERS, STATS_CMD, UDP_HEAD_AND_ENCRY_SIZE, UDP_LOG_FILE, USER_AGENT_MSDK, USER_AGENT_UNITY, USER_AGENT_WEB, _C_14_1, _C_14_11, _C_14_3, _C_14_7, _DELTA, _FIELD_NAMES, _FIELD_SIZES, _OB_VERSION, _ROUNDS
 from gojo_secrets import SECRET, KEY, IV, _KEYSTREAM, AUTH_AES_KEY, AUTH_AES_IV
+import gojo_endpoints as _endpoints
 # app.py — fixed: skill use identical to glroy.py
 
 # ---- equip.py MUST import first (same folder as this script) ----
@@ -45,6 +46,9 @@ from Crypto.Util.Padding import pad, unpad
 import MajorloginReqBuild_pb2
 import PorTs_pb2
 from MajorloginResp_pb2 import MajorLoginRes as MajorLoginResponse
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -175,8 +179,8 @@ def _log(line):
         try:
             with open(UDP_LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(f"[{ts}] {line}\n")
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in br.py: %s", _exc)
 
 
 def _tag(i, n):
@@ -400,7 +404,7 @@ def build_major_login_pb2(open_id, access_token, platform, client_version, regio
     p.gpu_renderer = "Mali-G57 MC2"
     p.gpu_version = "OpenGL ES 3.2 v1.r38p1"
     p.unique_device_id = "Google|6acc6a56-b955-42d6-9920-7c3faa8992e3"
-    p.client_ip = "122.174.21.30"
+    p.client_ip = _endpoints.REPORTED_CLIENT_IP
     p.language = lang
     p.open_id_type = "4"
     p.device_type = "Handheld"
@@ -474,7 +478,7 @@ def build_get_login_data_pb2(open_id, access_token, platform, client_version, jw
     p.gpu_renderer = "Mali-G57 MC2"
     p.gpu_version = "OpenGL ES 3.2 v1.r38p1"
     p.unique_device_id = "Google|6acc6a56-b955-42d6-9920-7c3faa8992e3"
-    p.client_ip = "122.174.21.30"
+    p.client_ip = _endpoints.REPORTED_CLIENT_IP
     p.language = lang
     p.open_id_type = "4"
     p.device_type = "Handheld"
@@ -763,8 +767,8 @@ def optimize_udp_socket(sock):
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in br.py: %s", _exc)
 
 
 async def crc7_buff(crc, buf):
@@ -980,9 +984,7 @@ def split_token_bytes(token_bytes):
 def build_join_info_head(account_id, game_mode=15, match_mode=1, map_id=1,
                          country="IN", client_version="1.132.16",
                          client_version_code="2019121229",
-                         client_url=("csoversea.stronghold.freefiremobile.com;"
-                                     "0.0.0.0;34.126.76.45;34.87.177.14;"
-                                     "34.87.170.230;35.185.183.57"),
+                         client_url=_endpoints.UDP_CLIENT_URLS,
                          room_id=0, match_id=0,
                          drift_bottle_owner_id=0, drift_bottle_owner_name="",
                          enable_antihack_tick=1, friend_count=0,
@@ -1466,13 +1468,13 @@ def _match_info_from_frame(ptype, cmd, decoded, payload=None):
                                 for nk, nv_list in nested.items()
                             }
                             break
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in br.py: %s", _exc)
                     else:
                         alt_norm.setdefault(str(k), []).append({"data": v})
             return _extract(alt_norm)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in br.py: %s", _exc)
     return None
 
 
@@ -1703,8 +1705,8 @@ async def _send_position(loop, sock, remote, udp_key_b, nr, pid, old_pos, new_po
                              body, udp_key_b, encrypted=encrypted)
     try:
         await loop.sock_sendto(sock, pkt, remote)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in br.py: %s", _exc)
 
 
 def _decode_safezone(body):
@@ -1848,8 +1850,8 @@ async def _send_new_position(loop, sock, remote, udp_key_b, nr, pid, pos, yaw, d
                              body, udp_key_b, encrypted=True)
     try:
         await loop.sock_sendto(sock, pkt, remote)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in br.py: %s", _exc)
 
 
 async def _send_active_skill(loop, sock, remote, udp_key_b, ru_layout, rel_oid,
@@ -2242,8 +2244,8 @@ async def slave_loop(acct, holder, match_infos, stop_evt):
                                     writer.write(s)
                                     await writer.drain()
                                     last_start = time.time()
-                                except Exception:
-                                    pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in br.py: %s", _exc)
                     continue
                 except Exception:
                     break
@@ -2286,8 +2288,8 @@ async def slave_loop(acct, holder, match_infos, stop_evt):
                                 writer.write(s)
                                 await writer.drain()
                                 last_start = time.time()
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Suppressed error in br.py: %s", _exc)
 
         except asyncio.CancelledError:
             raise
@@ -2299,15 +2301,15 @@ async def slave_loop(acct, holder, match_infos, stop_evt):
                 ka_task.cancel()
                 try:
                     await ka_task
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in br.py: %s", _exc)
             if writer is not None:
                 try:
                     if not writer.is_closing():
                         writer.close()
                         await writer.wait_closed()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in br.py: %s", _exc)
             acct["writer"] = None
 
         if stop_evt.is_set():
@@ -2375,8 +2377,8 @@ async def master_loop(acct, slave_ids, holder, match_infos):
                             writer.write(s)
                             await writer.drain()
                             last_start = time.time()
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in br.py: %s", _exc)
                 continue
             except Exception:
                 break
@@ -2428,8 +2430,8 @@ async def master_loop(acct, slave_ids, holder, match_infos):
                             p31 = await send_op31(holder["group_id"], region, key, iv)
                             writer.write(p31)
                             await writer.drain()
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in br.py: %s", _exc)
                     if cmd == 10:
                         print(f"  Match Started")
 
@@ -2446,23 +2448,23 @@ async def master_loop(acct, slave_ids, holder, match_infos):
                         writer.write(s)
                         await writer.drain()
                         last_start = time.time()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in br.py: %s", _exc)
     finally:
         ka_stop.set()
         if ka_task:
             ka_task.cancel()
             try:
                 await ka_task
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in br.py: %s", _exc)
         if writer is not None:
             try:
                 if not writer.is_closing():
                     writer.close()
                     await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in br.py: %s", _exc)
         acct["writer"] = None
 
 
@@ -2539,8 +2541,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                                          udp_key_b, encrypted=False)
                 try:
                     await loop.sock_sendto(sock, pkt, remote)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in br.py: %s", _exc)
                 i += 1
                 try:
                     await asyncio.wait_for(ping_stop.wait(), timeout=3.0)
@@ -2559,8 +2561,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     return
                 try:
                     await loop.sock_sendto(sock, hello_bytes, remote)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in br.py: %s", _exc)
 
         async def move_loop():
             start_t = time.time()
@@ -2628,8 +2630,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                                         auth_pkt2 = await build_auth_datagram(
                                             account_jwt, account_id)
                                         await loop.sock_sendto(sock, auth_pkt2, remote)
-                                except Exception:
-                                    pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in br.py: %s", _exc)
                                 last_progress_t = now
                                 order_id = 0
 
@@ -2822,8 +2824,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                                 else:
                                     # no live enemy near bomb, keep waiting
                                     brain.drone_pending = pd_
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in br.py: %s", _exc)
 
                     if ticks % 15 == 0:
                         print(f"  [MOVE] {tag} tick={ticks} pos={brain.my_pos} "
@@ -3040,8 +3042,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                 if (move_task is None or move_task.done()) and time.time() - match_start > 10:
                     move_task = asyncio.create_task(move_loop())
                     print(f"  [MOVE] fallback started for {tag}")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in br.py: %s", _exc)
     finally:
         ping_stop.set()
         for t in (ping_task, hello_task, move_task):
@@ -3050,8 +3052,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         if sock:
             try:
                 sock.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in br.py: %s", _exc)
         if squad_done is not None:
             squad_done["count"] = squad_done.get("count", 0) + 1
             if squad_done["count"] >= squad_done["total"]:
@@ -3201,7 +3203,7 @@ async def login_account(rec, cfg, tag):
 
 
 async def get_guest_token(uid, password, max_retries=6):
-    url = "https://100067.connect.garena.com/oauth/guest/token/grant"
+    url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
     versions = ['4.0.18P6', '4.0.19P7', '4.0.20P1', '4.1.0P3', '4.1.5P2', '4.2.1P8',
                 '4.2.3P1', '5.0.1B2', '5.0.2P4', '5.1.0P1', '5.2.0B1', '5.2.5P3',
                 '5.3.0B1', '5.3.2P2', '5.4.0P1', '5.4.3B2', '5.5.0P1', '5.5.2P3']
@@ -3215,7 +3217,7 @@ async def get_guest_token(uid, password, max_retries=6):
           f"Android {random.choice(android_versions)};"
           f"{random.choice(languages)};{random.choice(countries)};)")
     headers = {
-        "Host": "100067.connect.garena.com",
+        "Host": _endpoints.GARENA_OAUTH_HOST,
         "User-Agent": ua,
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept-Encoding": "gzip, deflate, br",
@@ -3257,10 +3259,10 @@ def _equip_client_url(acct):
         return srv
     r = (acct.get("region") or "IND").upper()
     if r == "IND":
-        return "https://client.ind.freefiremobile.com"
+        return _endpoints.CLIENT_IND_BASE
     if r == "BD":
         return "https://client.bd.freefiremobile.com"
-    return "https://clientbp.ggpolarbear.com"
+    return _endpoints.CLIENTBP_POLARBEAR_BASE
 
 
 async def equip_accounts(accounts):
@@ -3365,8 +3367,8 @@ async def run_one_squad(batch, region_hint=None):
                         if not w.is_closing():
                             w.close()
                             await w.wait_closed()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in br.py: %s", _exc)
                     a["writer"] = None
             await asyncio.sleep(15.0)
             region_idx += 1
@@ -3434,13 +3436,13 @@ async def run_one_squad(batch, region_hint=None):
                         w.close()
                         await w.wait_closed()
                         _log(f"TCP closed => {a.get('name', a.get('tag'))}")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in br.py: %s", _exc)
                 a["writer"] = None
             try:
                 a["jwt"] = ""
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in br.py: %s", _exc)
 
         if ONE_MATCH:
             try:
@@ -3462,8 +3464,8 @@ async def run_squad_game(accounts, region_hint=None):
     try:
         with open(UDP_LOG_FILE, "w", encoding="utf-8") as f:
             f.write(f"# {datetime.now().isoformat()}\n")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in br.py: %s", _exc)
     if not accounts:
         return
     total = len(accounts)
@@ -3473,8 +3475,8 @@ async def run_squad_game(accounts, region_hint=None):
     async def run_batch(idx, batch):
         try:
             await run_one_squad(batch, region_hint=region_hint)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in br.py: %s", _exc)
 
     await asyncio.gather(*[run_batch(i, b) for i, b in enumerate(batches, 1)], return_exceptions=True)
 

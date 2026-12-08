@@ -1,4 +1,5 @@
 from gojo_secrets import SECRET_HEX, AES_KEY, AES_IV, KEYSTREAM
+import gojo_endpoints as _endpoints
 HEX_KEY = SECRET_HEX.encode()
 HEX_KEY_STR = SECRET_HEX
 _AES_KEY = AES_KEY
@@ -317,7 +318,7 @@ def create_account(region, account_name, password_prefix):
         reset_thread_session()
         rand_part = "".join(random.choices("0123456789ABCDEF", k=16))
         password = f"{password_prefix}_{rand_part}"
-        url = "https://100067.connect.garena.com/api/v2/oauth/guest:register"
+        url = _endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest:register"
         payload = {"app_id": 100067, "client_type": 2, "password": password, "source": 2}
         body_json = json.dumps(payload, separators=(",", ":"))
         signature = hmac.new(HEX_KEY, body_json.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -326,7 +327,7 @@ def create_account(region, account_name, password_prefix):
         headers = _merge_headers({
             "User-Agent": random_ua(), "Connection": "Keep-Alive", "Accept": "application/json",
             "Accept-Encoding": "gzip", "Authorization": f"Signature {signature}",
-            "Content-Type": "application/json; charset=utf-8", "Host": "100067.connect.garena.com",
+            "Content-Type": "application/json; charset=utf-8", "Host": _endpoints.GARENA_OAUTH_HOST,
         }, device=dev)
 
         resp = _register_guest_with_fallback(url, headers, body_json)
@@ -348,7 +349,7 @@ def create_account(region, account_name, password_prefix):
 
 def get_token(uid, password, region, account_name, password_prefix):
     try:
-        url = "https://100067.connect.garena.com/oauth/guest/token/grant"
+        url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
         dev = get_thread_device()
         headers = _merge_headers({"Content-Type": "application/x-www-form-urlencoded", "User-Agent": random_ua()}, device=dev)
         body = {"uid": uid, "password": password, "response_type": "token", "client_type": "2", "client_secret": HEX_KEY_STR, "client_id": "100067"}
@@ -372,7 +373,7 @@ def get_token(uid, password, region, account_name, password_prefix):
 
 def major_register(access_token, open_id, field, uid, password, region, account_name, password_prefix, raw_access_token):
     try:
-        url = ("https://loginbp.ppmainecoonghj.com/MajorRegister" if region.upper() not in ["ME","TH"] else "https://loginbp.common.ggbluefox.com/MajorRegister")
+        url = _endpoints.loginbp_base_for_region(region) + "/MajorRegister"
         name = generate_random_name(account_name)
         dev = get_thread_device()
         headers = _merge_headers({
@@ -463,7 +464,7 @@ def major_login(uid, password, access_token, open_id, region):
             headers = major_login_profile.major_login_headers()
         else:
             data = build_login_payload(access_token, open_id, region)
-            url = ("https://loginbp.ppmainecoonghj.com/MajorLogin" if region.upper() not in ["ME", "TH"] else "https://loginbp.common.ggbluefox.com/MajorLogin")
+            url = _endpoints.loginbp_base_for_region(region) + "/MajorLogin"
             headers = _merge_headers({
                 'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
                 'Accept': '*/*', 'Accept-Encoding': 'deflate, gzip', 'Authorization': 'Bearer', 'X-GA': 'v1 1', 'X-Ga-Sv': '1789534056',
@@ -507,7 +508,7 @@ def major_login(uid, password, access_token, open_id, region):
 
 def force_region_bind(region, jwt_token):
     try:
-        url = ("https://loginbp.common.ggbluefox.com/ChooseRegion" if region.upper() in ["ME","TH"] else "https://loginbp.ppmainecoonghj.com/ChooseRegion")
+        url = _endpoints.loginbp_base_for_region(region) + "/ChooseRegion"
         region_code = "RU" if region.upper() == "CIS" else region.upper()
         encrypted = encrypt_api(build_proto({1: region_code}).hex())
         dev = get_thread_device()

@@ -11,6 +11,9 @@ import json
 import time
 import asyncio
 import traceback
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -530,7 +533,7 @@ async def execute_squad_pipeline(task_id: int):
             await asyncio.sleep(1.2)
 
     except Exception as e:
-        traceback.print_exc()
+        logger.exception("Squad runner error")
         # Refund token on failure so points are never wasted!
         user_id = task.get("user_id")
         if user_id:

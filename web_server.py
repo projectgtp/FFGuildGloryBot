@@ -34,16 +34,19 @@ except Exception:
 
 import db
 import squad_runner
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("🚀 [STARTUP] Initializing database and auto-resuming 24/7 squads...")
+    logger.info("[STARTUP] Initializing database and auto-resuming 24/7 squads...")
     db.init_db()
     if psutil is not None:
         psutil.cpu_percent(interval=None)  # Seed CPU measurement
     asyncio.create_task(squad_runner.resume_all_active_squads())
     yield
-    print("🛑 [SHUTDOWN] Web server shutting down gracefully...")
+    logger.info("[SHUTDOWN] Web server shutting down gracefully...")
 
 app = FastAPI(title="GOJO SQUAD OS", version="1.0.0", lifespan=lifespan)
 
@@ -124,40 +127,27 @@ class BulkCouponRequest(BaseModel):
 
 
 # ═══════════════ SECURITY & BRUTE-FORCE RATE LIMITER ═══════════════
-FAILED_LOGIN_ATTEMPTS = {}  # ip -> {"count": int, "locked_until": float}
+# Brute-force rate limiting is persistent (SQLite login_attempts table in
+# db.py) so it survives restarts. Same policy as before: 5 fails = 15 min lock.
 ADMIN_REQUEST_LOG = {}      # ip -> [timestamps]
 
-def check_login_rate_limit(client_ip: str):
-    now = time.time()
-    # Auto-prune expired IP entries older than 30 minutes to prevent memory leaks
-    expired = [ip for ip, d in list(FAILED_LOGIN_ATTEMPTS.items()) if d.get("locked_until", 0) < now and now - d.get("last_attempt", now) > 1800]
-    for ip in expired:
-        FAILED_LOGIN_ATTEMPTS.pop(ip, None)
 
-    info = FAILED_LOGIN_ATTEMPTS.get(client_ip)
-    if info:
-        if info.get("locked_until", 0) > now:
-            remaining = int(info["locked_until"] - now)
-            raise HTTPException(
-                status_code=429,
-                detail=f"Security Alert: Too many failed login attempts! IP locked for {remaining} seconds."
-            )
-        elif now > info.get("locked_until", 0) and info.get("locked_until", 0) > 0:
-            FAILED_LOGIN_ATTEMPTS.pop(client_ip, None)
+def check_login_rate_limit(client_ip: str):
+    locked, remaining = db.check_login_rate_limit_db(client_ip)
+    if locked:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Security Alert: Too many failed login attempts! IP locked for {remaining} seconds."
+        )
 
 
 def record_failed_login(client_ip: str):
-    now = time.time()
-    info = FAILED_LOGIN_ATTEMPTS.setdefault(client_ip, {"count": 0, "locked_until": 0, "last_attempt": now})
-    info["count"] += 1
-    info["last_attempt"] = now
-    if info["count"] >= 5:
-        info["locked_until"] = now + 900  # 15 min lockout
-        print(f"🚨 [SECURITY ALERT] IP {client_ip} LOCKED for 15 minutes due to 5 failed attempts!")
+    if db.record_failed_login_db(client_ip):
+        logger.warning("IP locked for 15 minutes due to 5 failed attempts")
 
 
 def clear_failed_login(client_ip: str):
-    FAILED_LOGIN_ATTEMPTS.pop(client_ip, None)
+    db.clear_failed_login_db(client_ip)
 
 
 # Cryptographic Session Auth Dependency (Anti-Cracking / Anti-ID Manipulation)
@@ -179,7 +169,7 @@ def get_current_user(authorization: Optional[str] = Header(None)):
 def require_admin(request: Request, user: dict = Depends(get_current_user)):
     if user.get("role") != "admin":
         client_ip = request.client.host if request.client else "unknown"
-        print(f"🚨 [SECURITY] Unauthorized Admin attempt blocked for User #{user.get('id')} from IP {client_ip}")
+        logger.warning("Unauthorized Admin attempt blocked for a user from an IP")
         raise HTTPException(status_code=403, detail="Forbidden: Master Admin privileges required")
     return user
 
@@ -224,6 +214,14 @@ def get_me(user: dict = Depends(get_current_user)):
     return {"status": "ok", "user": user}
 
 
+@app.post("/api/auth/logout")
+def logout(user: dict = Depends(get_current_user)):
+    """Revoke the caller's session token. The token stops working at once;
+    the user must log in again to get a new one (login also rotates it)."""
+    db.invalidate_user_session(user["id"])
+    return {"status": "ok", "message": "Logged out - session token revoked."}
+
+
 # --- 2. CLIENT PANEL ROUTES ---
 @app.get("/api/client/status")
 def client_status(user: dict = Depends(get_current_user)):
@@ -259,22 +257,24 @@ async def launch_squad(req: LaunchSquadRequest, user: dict = Depends(get_current
         raise HTTPException(status_code=400, detail="Insufficient points! You need at least 1 token per squad.")
     # v8: max 3 active squads per user (was 1 in v7). Each is 4 bots;
     # generation is still serialized (v7 lock) so account files don't mix.
+    # This is only a fast path: the cap is enforced inside
+    # db.create_squad_task_and_deduct (BEGIN IMMEDIATE), so two
+    # concurrent launches cannot both slip past it.
     _active_statuses = {"pending", "matching", "generating", "joining", "running"}
     _my_tasks = db.get_user_squad_tasks(user["id"]) or []
     _active = [t for t in _my_tasks if str(t.get("status") or "").lower() in _active_statuses]
     if len(_active) >= 3:
         raise HTTPException(status_code=400, detail="You already have 3 active squads - stop/delete one first to launch another.")
 
-    # Create task FIRST (prevents token loss if validation/DB fails)
+    # Task creation + 1-token deduction in ONE DB transaction
+    # (db.create_squad_task_and_deduct): either both land or neither does.
     try:
-        task = db.create_squad_task(user["id"], req.region, req.guild_id, req.guild_name or "", mode=req.mode or "BR")
+        task = db.create_squad_task_and_deduct(
+            user["id"], req.region, req.guild_id, req.guild_name or "", mode=req.mode or "BR")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to create squad task: {str(e)}")
-
-    # Deduct 1 point transactionally
-    db.update_user_tokens(user["id"], -1)
 
     # Spawn background task
     asyncio.create_task(squad_runner.execute_squad_pipeline(task["id"]))
@@ -569,10 +569,8 @@ if __name__ == "__main__":
     sec_thread.start()
 
     PORT = int(os.environ.get("PORT", 25022))
-    print("\n" + "=" * 60)
-    print("  🚀 GOJO SQUAD OS WEB SERVER STARTING")
-    print(f"  🌐 Access Dashboard at: http://localhost:8000 AND http://localhost:{PORT}")
-    print(f"  🔗 Proxied Cloudflare Port: :{PORT}")
-    print("  Master Admin: set via GOJO_ADMIN_USER (not shown)")
-    print("=" * 60 + "\n")
+    logger.info("GOJO SQUAD OS WEB SERVER STARTING")
+    logger.info("Access Dashboard at: http://localhost:8000 AND http://localhost:%s", PORT)
+    logger.info("Proxied Cloudflare Port: :%s", PORT)
+    logger.info("Master Admin: set via GOJO_ADMIN_USER (not shown)")
     uvicorn.run("web_server:app", host=os.environ.get("WEB_HOST", "127.0.0.1"), port=PORT, reload=False)

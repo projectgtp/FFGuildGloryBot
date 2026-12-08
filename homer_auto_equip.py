@@ -1,4 +1,5 @@
 from gojo_secrets import xK, xV
+import gojo_endpoints as _endpoints
 import os, time, requests, urllib3, threading
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,7 +19,7 @@ SKILL_HOMOR = 5506
 
 REGION_CLIENT_MAP = {
     "BD":  f"https://{CLIENT_HOST}",
-    "IND": "https://client.ind.freefiremobile.com",
+    "IND": _endpoints.CLIENT_IND_BASE,
     "ME":  f"https://{CLIENT_HOST}",
 }
 
@@ -150,7 +151,7 @@ def oauth(uid, pwd):
     }
     try:
         R = requests.post(
-            "https://100067.connect.garena.com/oauth/guest/token/grant",
+            _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant",
             headers=H,
             data={
                 "uid": uid, "password": pwd, "response_type": "token",

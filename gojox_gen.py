@@ -1,4 +1,5 @@
 from gojo_secrets import HKEY, KEYSTREAM, xK, xV
+import gojo_endpoints as _endpoints
 import asyncio, json, os, time, uuid, random, string, hashlib, hmac, warnings, socket, sys, threading
 from datetime import datetime, timezone
 
@@ -12,13 +13,13 @@ if sys.platform == "win32":
 
 # ═══════════════ NETWORK & DNS FIX FOR GARENA ═══════════════
 _ORIG_GETADDRINFO = socket.getaddrinfo
-_GARENA_FAST_IPS = ["43.205.19.48", "34.124.234.158"]
+_GARENA_FAST_IPS = list(_endpoints.GARENA_FAST_IPS)
 
 def _patched_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     try:
         return _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
     except socket.gaierror:
-        if host == "100067.connect.garena.com":
+        if host == _endpoints.GARENA_OAUTH_HOST:
             ip = random.choice(_GARENA_FAST_IPS)
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, port))]
         raise
@@ -539,15 +540,15 @@ def guest_register(device_id, max_retries=15):
             headers = {
                 "User-Agent": ua, "Authorization": f"Signature {_gen_sig(body)}",
                 "Accept": "application/json", "Content-Type": "application/json; charset=utf-8",
-                "Host": "100067.connect.garena.com", "Connection": "Keep-Alive",
+                "Host": _endpoints.GARENA_OAUTH_HOST, "Connection": "Keep-Alive",
             }
             p = get_next_proxy() if attempt > 0 else None
             prox = {"http": f"http://{p}", "https": f"http://{p}"} if p else None
 
             if prox:
-                r = requests.post("https://100067.connect.garena.com/api/v2/oauth/guest:register", headers=headers, data=body, timeout=3.5, proxies=prox)
+                r = requests.post(_endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest:register", headers=headers, data=body, timeout=3.5, proxies=prox)
             else:
-                r = _GLOBAL_HTTP_SESSION.post("https://100067.connect.garena.com/api/v2/oauth/guest:register", headers=headers, data=body, timeout=3.0)
+                r = _GLOBAL_HTTP_SESSION.post(_endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest:register", headers=headers, data=body, timeout=3.0)
 
             if r.status_code == 200:
                 j = r.json()
@@ -576,15 +577,15 @@ def guest_token(uid, max_retries=8):
             headers = {
                 "User-Agent": MSDK_UA, "Accept": "application/json",
                 "Content-Type": "application/json; charset=utf-8",
-                "Host": "100067.connect.garena.com", "Connection": "Keep-Alive",
+                "Host": _endpoints.GARENA_OAUTH_HOST, "Connection": "Keep-Alive",
             }
             p = get_next_proxy() if attempt > 0 else None
             prox = {"http": f"http://{p}", "https": f"http://{p}"} if p else None
 
             if prox:
-                r = requests.post("https://100067.connect.garena.com/api/v2/oauth/guest/token:grant", headers=headers, data=body, timeout=10.0, proxies=prox)
+                r = requests.post(_endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest/token:grant", headers=headers, data=body, timeout=10.0, proxies=prox)
             else:
-                r = _GLOBAL_HTTP_SESSION.post("https://100067.connect.garena.com/api/v2/oauth/guest/token:grant", headers=headers, data=body, timeout=10.0)
+                r = _GLOBAL_HTTP_SESSION.post(_endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest/token:grant", headers=headers, data=body, timeout=10.0)
 
             if r.status_code == 200:
                 j = r.json()
@@ -593,7 +594,7 @@ def guest_token(uid, max_retries=8):
                     return {"access_token": d["access_token"], "open_id": d.get("open_id", "")}
             # Fallback to v1 form-urlencoded grant endpoint
             r_v1 = requests.post(
-                "https://100067.connect.garena.com/oauth/guest/token/grant",
+                _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant",
                 headers={"User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B)",
                          "Content-Type": "application/x-www-form-urlencoded"},
                 data={"uid": str(uid), "password": pw, "response_type": "token",
@@ -627,34 +628,34 @@ def set_server_region(reg):
         LANG = "en"
         JSON_FILE = "account_ind.json"
         TXT_FILE = "account_ind.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://client.ind.freefiremobile.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://client.ind.freefiremobile.com"
+        BIO_URL = _endpoints.CLIENT_IND_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENT_IND_BASE
     elif reg == "BD":
         LANG = "en"
         JSON_FILE = "account_bd.json"
         TXT_FILE = "account_bd.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://clientbp.ppmainecoonghj.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://clientbp.ppmainecoonghj.com"
+        BIO_URL = _endpoints.CLIENTBP_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENTBP_BASE
     elif reg == "ME":
         LANG = "ar"
         JSON_FILE = "account_me.json"
         TXT_FILE = "account_me.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://clientbp.ggpolarbear.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://clientbp.ggpolarbear.com"
+        BIO_URL = _endpoints.CLIENTBP_POLARBEAR_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENTBP_POLARBEAR_BASE
     else:
         LANG = "en"
         JSON_FILE = f"account_{reg.lower()}.json"
         TXT_FILE = f"account_{reg.lower()}.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://clientbp.ppmainecoonghj.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://clientbp.ppmainecoonghj.com"
+        BIO_URL = _endpoints.CLIENTBP_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENTBP_BASE
 
 def _rand_regional_ip(region="IND"):
     reg = str(region or "IND").upper()
@@ -1258,10 +1259,10 @@ REGION = "IND"
 LANG = "en"
 JSON_FILE = "account_ind.json"
 TXT_FILE = "account_ind.txt"
-LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+LOGIN_HOST = _endpoints.LOGINBP_HOST
 MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-BIO_URL = "https://client.ind.freefiremobile.com/UpdateSocialBasicInfo"
-DEFAULT_CLIENT_URL = "https://client.ind.freefiremobile.com"
+BIO_URL = _endpoints.CLIENT_IND_BASE + "/UpdateSocialBasicInfo"
+DEFAULT_CLIENT_URL = _endpoints.CLIENT_IND_BASE
 RELEASE_VERSION = "OB55"
 UNITY_VERSION = "2018.4.12f1"
 CLIENT_VERSION = "1.134.14"
@@ -1288,10 +1289,10 @@ async def main():
         LANG = "en"
         JSON_FILE = "account_bd.json"
         TXT_FILE = "account_bd.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://clientbp.ppmainecoonghj.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://clientbp.ppmainecoonghj.com"
+        BIO_URL = _endpoints.CLIENTBP_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENTBP_BASE
         RELEASE_VERSION = "OB55"
         UNITY_VERSION = "2018.4.12f1"
         CLIENT_VERSION = "1.134.14"
@@ -1305,10 +1306,10 @@ async def main():
         LANG = "en"
         JSON_FILE = "account_ind.json"
         TXT_FILE = "account_ind.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://client.ind.freefiremobile.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://client.ind.freefiremobile.com"
+        BIO_URL = _endpoints.CLIENT_IND_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENT_IND_BASE
         RELEASE_VERSION = "OB55"
         UNITY_VERSION = "2018.4.12f1"
         CLIENT_VERSION = "1.134.14"
@@ -1323,10 +1324,10 @@ async def main():
         LANG = "en"
         JSON_FILE = "account_bd.json"
         TXT_FILE = "account_bd.txt"
-        LOGIN_HOST = "loginbp.ppmainecoonghj.com"
+        LOGIN_HOST = _endpoints.LOGINBP_HOST
         MAJOR_LOGIN_URL = f"https://{LOGIN_HOST}/MajorLogin"
-        BIO_URL = "https://clientbp.ppmainecoonghj.com/UpdateSocialBasicInfo"
-        DEFAULT_CLIENT_URL = "https://clientbp.ppmainecoonghj.com"
+        BIO_URL = _endpoints.CLIENTBP_BASE + "/UpdateSocialBasicInfo"
+        DEFAULT_CLIENT_URL = _endpoints.CLIENTBP_BASE
         RELEASE_VERSION = "OB55"
         UNITY_VERSION = "2018.4.12f1"
         CLIENT_VERSION = "1.134.14"

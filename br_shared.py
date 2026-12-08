@@ -17,6 +17,8 @@ NOT moved here (deliberately):
   STICK_DIST, JHUND_*, LEADER_DEADZONE, _PLAY_VERSION, ACCOUNTS_FILE,
   UDP_CMD, _C_S1, and ariyan_br_engine.py's REGION_LANG.
 """
+
+import gojo_endpoints as _endpoints
 REGION_LIST = ["IND", "ID", "TH", "ME", "EUROPE", "VN", "BD", "PK", "TW", "RU", "NA", "SAC", "BR", "SG", "US"]
 
 REGION_LANG = {
@@ -34,9 +36,9 @@ REGION_GROUP = {
 }
 
 REGION_URLS = {
-    "IND": {"server": "https://loginbp.ppmainecoonghj.com/", "client": "https://client.ind.freefiremobile.com/"},
-    "AMERICA": {"server": "https://loginbp.ppmainecoonghj.com/", "client": "https://client.us.freefiremobile.com/"},
-    "OTHERS": {"server": "https://loginbp.ppmainecoonghj.com/", "client": "https://clientbp.ggpolarbear.com/"},
+    "IND": {"server": _endpoints.LOGINBP_BASE_SLASH, "client": _endpoints.CLIENT_IND_BASE + "/"},
+    "AMERICA": {"server": _endpoints.LOGINBP_BASE_SLASH, "client": _endpoints.CLIENT_US_BASE + "/"},
+    "OTHERS": {"server": _endpoints.LOGINBP_BASE_SLASH, "client": _endpoints.CLIENTBP_POLARBEAR_BASE + "/"},
 }
 
 APP_ID = 100067
@@ -75,8 +77,8 @@ HARDCODED_CONFIG = {
     "region": REGION,
     "lang": LANG_CODE,
     "country_code": REGION,
-    "server_url": "https://loginbp.ppmainecoonghj.com/",
-    "client_url": "https://client.ind.freefiremobile.com/",
+    "server_url": _endpoints.LOGINBP_BASE_SLASH,
+    "client_url": _endpoints.CLIENT_IND_BASE + "/",
 }
 
 MOVE_INTERVAL = 1.0 / MOVE_HZ

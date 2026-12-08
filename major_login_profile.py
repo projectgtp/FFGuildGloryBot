@@ -4,10 +4,12 @@ Callers supply their existing account/runtime values (open_id, access_token, dev
 """
 from datetime import datetime
 
+import gojo_endpoints as _endpoints
+
 PROFILE_ID = 'major-py-ind-ob55-2.133.21'
 CLIENT_VERSION = '2.133.21'
 RELEASE_VERSION = 'OB55'
-MAJOR_LOGIN_URL = 'https://loginbp.ppmainecoonghj.com/MajorLogin'
+MAJOR_LOGIN_URL = _endpoints.LOGINBP_BASE + '/MajorLogin'
 
 
 def major_login_headers():

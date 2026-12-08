@@ -1,5 +1,9 @@
 from br_shared import CRC7_TABLE, _DELTA, _FIELD_NAMES, _FIELD_SIZES, _ROUNDS
 from gojo_secrets import HEX_KEY, API_KEY, AES_KEY, AES_IV, KEYSTREAM
+import gojo_endpoints as _endpoints
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 # -*- coding: utf-8 -*-
 # ===================================================================
 #  ARIYAN BR RANK GLORY BOT (Create  Invite  Accept  PK  In-Game)
@@ -15,15 +19,16 @@ if sys.platform == "win32":
         if hasattr(sys.stdout, 'reconfigure'):
             sys.stdout.reconfigure(encoding='utf-8', errors='replace')
             sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 import warnings
 warnings.filterwarnings("ignore")
 try:
     import urllib3
     urllib3.disable_warnings()
-except Exception:
-    pass
+except Exception as _exc:
+    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 from google_play_scraper import app as play_scraper
 from Crypto.Cipher import AES
@@ -34,10 +39,10 @@ try:
     import thunderFF_pb2
 except ImportError:
     thunderFF_pb2 = None
-try:
-    import FYTFF_pb2
-except ImportError:
-    FYTFF_pb2 = None
+# Reconstructed generated module — see proto/FYTFF.proto (RECONSTRUCTED,
+# UNVERIFIED, field numbers from the captured BR_HEX packet + usage).
+# Regenerate with: protoc --python_out=. -I proto proto/FYTFF.proto
+import FYTFF_pb2
 try:
     import game
     _GAME_AVAILABLE = True
@@ -149,8 +154,8 @@ MOVEMENT_STATE_PRONE_CHANCE  = 0.06
 ENABLE_HTTP_PING = True
 PING_INTERVAL    = 20.0
 PING_TIMEOUT     = 8.0
-PING_URL         = "https://loginbp.ppmainecoonghj.com/Ping"
-PING_REAL_IP     = "103.109.214.211"
+PING_URL = _endpoints.PING_URL
+PING_REAL_IP = _endpoints.PING_REAL_IP
 
 FALLBACK_UID = ""
 FALLBACK_PASSWORD = ""
@@ -232,12 +237,12 @@ GEN_GgreBlob = bytes.fromhex(
     "79f2ffe3abd7408ccd2236a7b89b2606247a732c10c4"
 )
 
-GEN_LoginDataApi = "http://148.113.25.200:2849/getlogindata"
+GEN_LoginDataApi = _endpoints.GEN_LOGINDATA_API
 
 
 def _gen_veraddr():
     r = httpx.get(
-        "https://version.ggwhitehawk.com/live/ver.php",
+        _endpoints.VERSION_URL,
         params={
             "version": "1.132.21",
             "lang": "bn",
@@ -276,7 +281,7 @@ def _gen_sig(payload):
 def _gen_reg(app_ver):
     Pwd = _gen_pwd()
     UaStr = random.choice(GEN_UserAgents)
-    Url = "https://100067.connect.garena.com/api/v2/oauth/guest:register"
+    Url = _endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest:register"
     Data = {"app_id": 100067, "client_type": 2, "password": Pwd, "source": 2}
     Text = json.dumps(Data, separators=(',', ':'))
     Sig = _gen_sig(Text)
@@ -286,7 +291,7 @@ def _gen_reg(app_ver):
         "Cookie": GEN_SharedCookie,
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "Host": "100067.connect.garena.com",
+        "Host": _endpoints.GARENA_OAUTH_HOST,
         "Connection": "Keep-Alive",
         "Accept-Encoding": "gzip",
     }
@@ -299,12 +304,12 @@ def _gen_reg(app_ver):
 
 def _gen_accs(uid, pwd, app_ver):
     UaStr = random.choice(GEN_UserAgents)
-    Url = "https://100067.connect.garena.com/api/v2/oauth/guest/token:grant"
+    Url = _endpoints.GARENA_OAUTH_BASE + "/api/v2/oauth/guest/token:grant"
     Hdr = {
         "User-Agent": UaStr,
         "Accept": "application/json",
         "Content-Type": "application/json; charset=utf-8",
-        "Host": "100067.connect.garena.com",
+        "Host": _endpoints.GARENA_OAUTH_HOST,
         "Connection": "Keep-Alive",
         "Accept-Encoding": "gzip",
     }
@@ -510,8 +515,8 @@ def _save_glory(n: int) -> None:
     try:
         with open(GLORY_FILE, "w", encoding="utf-8") as f:
             json.dump({"glory": n, "updated_at": datetime.now().isoformat()}, f, indent=2)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 GLORY_COUNT = _load_glory()
 _glory_lock = asyncio.Lock()
@@ -580,8 +585,8 @@ def get_device_for_account(account_identifier):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_DEVICES_MEMORY_CACHE, f, indent=2)
         os.replace(tmp, DEVICES_FILE)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     return dev
 
 # =========================== DNS ===========================
@@ -603,8 +608,9 @@ async def resolve_host_cloudflare(hostname):
             ip = info[0][4][0]
             _DNS_CACHE[hostname] = (ip, now + _DNS_CACHE_TTL)
             return ip
-    except Exception: pass
-    return "202.81.106.94"
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+    return _endpoints.FUNCTIONAL_ADDRS_FALLBACK_IP
 
 def optimize_tcp_socket(sock):
     try:
@@ -612,13 +618,15 @@ def optimize_tcp_socket(sock):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def optimize_udp_socket(sock):
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 131072)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 131072)
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 # =========================== HTTP CLIENT ===========================
 client = httpx.AsyncClient(timeout=10.0,
@@ -652,32 +660,38 @@ def _pb(tag, t, color=Colors.WHITE):
             return
         t_str = datetime.now().strftime("%H:%M:%S")
         print(f"{color}[{t_str}] [ARIYAN{tag}] {t}{Colors.RESET}", flush=True)
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def print_colored(t, c=Colors.WHITE):
     _pb("", t, c)
     try: bot_state.log(t, "info")
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def print_success(t):
     _pb(" ✓", t, Colors.GREEN)
     try: bot_state.log(t, "success")
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def print_error(t):
     _pb(" ✗", t, Colors.FAIL)
     try: bot_state.log(t, "error")
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def print_warning(t):
     _pb(" !", t, Colors.WARNING)
     try: bot_state.log(t, "warning")
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def print_info(t):
     _pb(" i", t, Colors.CYAN)
     try: bot_state.log(t, "info")
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def get_proto_field(d, key, default=None):
     if not d or not isinstance(d, dict): return default
@@ -769,7 +783,8 @@ async def _team_member_join(uid, ts=None, confirmed: bool = False):
                 joined = p_uid in ts["members"]
                 tag = f"IN_TEAM ({after}/{TEAM_SIZE}) [{role}]" if joined else f"JOINING ({after}/{TEAM_SIZE}) [{role}]"
                 bot_state.update_status(p_uid, tag, await _get_match_count(p_uid))
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     return after
 
 async def _team_member_leave(uid, ts=None):
@@ -817,8 +832,8 @@ def _load_token_cache():
         return _token_cache_memo
     if not os.path.exists(TOKEN_CACHE_FILE): return {}
     try:
-        with open(TOKEN_CACHE_FILE, "r", encoding="utf-8") as f:
-            content = f.read().strip()
+        import gojo_storage
+        content = gojo_storage.read_text_file(TOKEN_CACHE_FILE).strip()
         if not content: return {}
         data = json.loads(content)
         if not isinstance(data, dict): raise ValueError("root must be dict")
@@ -828,16 +843,16 @@ def _load_token_cache():
     except Exception as e:
         print_error(f"Token cache corrupt -> delete: {e}")
         try: os.remove(TOKEN_CACHE_FILE)
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         return {}
 
 def _save_token_cache(cache):
     global _token_cache_memo, _token_cache_memo_time
     try:
-        tmp = TOKEN_CACHE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cache, f, indent=2, default=_json_serializer)
-        os.replace(tmp, TOKEN_CACHE_FILE)
+        import gojo_storage
+        gojo_storage.write_text_file(
+            TOKEN_CACHE_FILE, json.dumps(cache, indent=2, default=_json_serializer))
         _token_cache_memo = cache; _token_cache_memo_time = time.time()
     except Exception as e: print_error(f"Cache save: {e}")
 
@@ -867,12 +882,12 @@ def cache_get(uid):
                                     'server_time': int(a.get("server_time") or time.time()),
                                     'aes_ak': bytes.fromhex(a["aes_ak"]) if (a.get("aes_ak") and isinstance(a["aes_ak"], str)) else (a.get("aes_ak") or AES_KEY),
                                     'iv_i': bytes.fromhex(a["iv_i"]) if (a.get("iv_i") and isinstance(a["iv_i"], str)) else (a.get("iv_i") or AES_IV),
-                                    'functional_addrs': a.get("functional_addrs") or "202.81.106.94:39699",
-                                    'informational_addrs': a.get("informational_addrs") or "202.81.106.13:39801",
+                                    'functional_addrs': a.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                                    'informational_addrs': a.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
                                     'release_version': "OB55",
                                     'client_version': "1.132.21",
-                                    'server_url': a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
-                                    'login_host': a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
+                                    'server_url': a.get("server_url") or _endpoints.CLIENTBP_BASE,
+                                    'login_host': a.get("server_url") or _endpoints.CLIENTBP_BASE,
                                     'login_payload_data': b"",
                                     'auth_type': 'guest',
                                     'auth_uid': str(uid),
@@ -882,7 +897,8 @@ def cache_get(uid):
                                 }
                                 cache[str(uid)] = e
                                 break
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         # Fallback to teams/*.json
         if not e and os.path.exists(TEAMS_DIR):
             try:
@@ -906,12 +922,12 @@ def cache_get(uid):
                                                 'server_time': int(a.get("server_time") or time.time()),
                                                 'aes_ak': bytes.fromhex(a["aes_ak"]) if (a.get("aes_ak") and isinstance(a["aes_ak"], str)) else (a.get("aes_ak") or AES_KEY),
                                                 'iv_i': bytes.fromhex(a["iv_i"]) if (a.get("iv_i") and isinstance(a["iv_i"], str)) else (a.get("iv_i") or AES_IV),
-                                                'functional_addrs': a.get("functional_addrs") or "202.81.106.94:39699",
-                                                'informational_addrs': a.get("informational_addrs") or "202.81.106.13:39801",
+                                                'functional_addrs': a.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                                                'informational_addrs': a.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
                                                 'release_version': "OB55",
                                                 'client_version': "1.132.21",
-                                                'server_url': a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
-                                                'login_host': a.get("server_url") or "https://clientbp.ppmainecoonghj.com",
+                                                'server_url': a.get("server_url") or _endpoints.CLIENTBP_BASE,
+                                                'login_host': a.get("server_url") or _endpoints.CLIENTBP_BASE,
                                                 'login_payload_data': b"",
                                                 'auth_type': 'guest',
                                                 'auth_uid': str(uid),
@@ -922,8 +938,10 @@ def cache_get(uid):
                                             cache[str(uid)] = e
                                             break
                                 if e: break
-                        except Exception: pass
-            except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     if not e or not e.get("token"): return None
     if str(e.get("account_id", "")).isdigit(): e["account_id"] = int(e["account_id"])
     if not isinstance(e.get("login_payload_data"), (bytes, bytearray)):
@@ -933,7 +951,7 @@ def cache_get(uid):
         else:
             e["login_payload_data"] = b""
     if not e.get("functional_addrs"):
-        e["functional_addrs"] = "202.81.106.94:39699"
+        e["functional_addrs"] = _endpoints.FUNCTIONAL_ADDRS
     if isinstance(e.get("aes_ak"), str) and e["aes_ak"]:
         try: e["aes_ak"] = bytes.fromhex(e["aes_ak"])
         except Exception: e["aes_ak"] = AES_KEY
@@ -977,7 +995,8 @@ def _update_cache_profile(data, level, exp):
             if k in cache and isinstance(cache[k], dict):
                 cache[k]['level'] = level; cache[k]['exp'] = exp; ch = True
         if ch: _save_token_cache(cache)
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 # =========================== ENCRYPTION ===========================
 async def aes_encrypt(payload, key, iv):
@@ -1008,7 +1027,7 @@ async def version_config(region="ID"):
             return _VER_CACHE[reg][0]
         app_version = get_app_version(reg)
         lang = REGION_LANG.get(reg, "en")
-        url = (f"https://version.ggwhitehawk.com/live/ver.php?version={app_version}"
+        url = (f"{_endpoints.VERSION_URL}?version={app_version}"
                f"&lang={lang}&device=android&channel=android&appstore=googleplay"
                f"&region={reg}&whitelist_version=1.3.0&whitelist_sp_version=1.0.0")
         try:
@@ -1016,7 +1035,7 @@ async def version_config(region="ID"):
             d = r.json()
             su = d.get("server_url"); rv = d.get("remote_version"); lr = d.get("latest_release_version")
             gops = [u.strip() for u in d.get("gop_url","").split(";") if u.strip()]
-            gop_1 = gops[0] if gops else "https://ffmconnect.ppmainecoonghj.com"
+            gop_1 = gops[0] if gops else _endpoints.FFMCONNECT_BASE
             if d.get("vercfg_sign"):
                 _VERCFG_SIGN_CACHE[reg] = str(d["vercfg_sign"])
             if su:
@@ -1025,13 +1044,13 @@ async def version_config(region="ID"):
                 return res
         except Exception as e:
             print_error(f"[VERCONFIG] {e}")
-        fallback = ("OB55", "1.132.21", "https://loginbp.ppmainecoonghj.com/", "https://ffmconnect.ppmainecoonghj.com", app_version or "1.132.21")
+        fallback = ("OB55", "1.132.21", _endpoints.LOGINBP_BASE_SLASH, _endpoints.FFMCONNECT_BASE, app_version or "1.132.21")
         _VER_CACHE[reg] = (fallback, time.time())
         return fallback
 
 async def get_access_token(uid, password):
-    url = "https://100067.connect.garena.com/oauth/guest/token/grant"
-    hdrs = {"Host":"100067.connect.garena.com",
+    url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
+    hdrs = {"Host": _endpoints.GARENA_OAUTH_HOST,
         "User-Agent":"Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B Build/SP1A.210812.016)",
         "Content-Type":"application/x-www-form-urlencoded",
         "Accept-Encoding":"gzip, deflate, br","Connection":"close"}
@@ -1057,7 +1076,8 @@ async def get_access_token(uid, password):
             if r.status_code == 429:
                 await asyncio.sleep(2.0 * (attempt + 1) + random.uniform(0.5, 1.5))
                 continue
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         await asyncio.sleep(random.uniform(0.3, 0.8))
     return None
 
@@ -1535,17 +1555,20 @@ def _build_real_login_fields(access_token, open_id, platform, client_version, de
         if dev.get("system_software"): f[8] = str(dev["system_software"])
         if dev.get("screen_width"):
             try: f[12] = int(dev["screen_width"])
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         if dev.get("screen_height"):
             try: f[13] = int(dev["screen_height"])
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         if f.get(12, 0) < f.get(13, 0):
             f[12], f[13] = f[13], f[12]
         if dev.get("screen_dpi"): f[14] = str(dev["screen_dpi"])
         if dev.get("processor_details"): f[15] = str(dev["processor_details"])
         if dev.get("memory"):
             try: f[16] = int(dev["memory"])
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         if dev.get("gpu_renderer"): f[17] = str(dev["gpu_renderer"])
         if dev.get("gpu_version"): f[18] = str(dev["gpu_version"])
         if dev.get("model"):
@@ -1606,8 +1629,8 @@ async def get_server_time_async():
         if sd:
             dt = datetime.strptime(sd, "%a, %d %b %Y %H:%M:%S GMT")
             return int(dt.replace(tzinfo=timezone.utc).timestamp()), dt.strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     return int(time.time()), time.strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -1763,7 +1786,7 @@ async def build_majorlogin_payload(open_id, access_token, platform, client_versi
 # ==================== GL Login HTTP (LEVEL-UP-OUT) ====================
 async def gl_major_login(payload, login_url, release_version):
     url = f"{login_url.rstrip('/')}/MajorLogin"
-    _host = login_url.replace("https://", "").replace("http://", "").split("/")[0] or "loginbp.ppmainecoonghj.com"
+    _host = login_url.replace("https://", "").replace("http://", "").split("/")[0] or _endpoints.LOGINBP_HOST
     req_headers = {
         "Host": _host,
         "Accept": "*/*",
@@ -1816,7 +1839,7 @@ async def gl_major_login(payload, login_url, release_version):
 
 async def gl_get_login_data(payload, jwt_token, server_url, release_version):
     url = f"{server_url.rstrip('/')}/GetLoginData"
-    _host = server_url.replace("https://","").replace("http://","").split("/")[0] or "clientbp.ppmainecoonghj.com"
+    _host = server_url.replace("https://","").replace("http://","").split("/")[0] or _endpoints.CLIENTBP_HOST
     hdrs = {
         "Host": _host, "Accept": "*/*", "Accept-Encoding": "deflate, gzip",
         "Authorization": f"Bearer {jwt_token}",
@@ -1840,7 +1863,8 @@ async def gl_get_login_data(payload, jwt_token, server_url, release_version):
                         from protobuf_decoder.protobuf_decoder import Parser
                         c = {str(f.id): f for f in Parser().parse(content[off:])}
                         if c and len(c) >= 3: return c
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         return None
     except Exception: return None
 
@@ -1864,7 +1888,7 @@ async def send_majorlogin(data, release_version, server_url):
         url = f"{server_url}MajorLogin" if server_url.endswith('/') else f"{server_url}/MajorLogin"
         hdrs = headers.copy(); hdrs["ReleaseVersion"] = str(release_version)
         hdrs["X-GA-SV"] = str(int(time.time()))
-        hdrs["Host"] = server_url.replace("https://", "").replace("http://", "").split("/")[0] or "loginbp.ppmainecoonghj.com"
+        hdrs["Host"] = server_url.replace("https://", "").replace("http://", "").split("/")[0] or _endpoints.LOGINBP_HOST
         r = await client.post(url, headers=hdrs, data=data)
         if r.status_code != 200:
             print_error(f"[MAJORLOGIN] HTTP {r.status_code}"); return None
@@ -1898,9 +1922,9 @@ async def send_getlogin(data, base_url, token, release_version):
         hdrs['Authorization'] = f"Bearer {token}"
         try:
             from urllib.parse import urlparse as _urlp
-            hdrs['Host'] = (_urlp(base_url).hostname or "clientbp.ppmainecoonghj.com")
+            hdrs['Host'] = (_urlp(base_url).hostname or _endpoints.CLIENTBP_HOST)
         except Exception:
-            hdrs['Host'] = "clientbp.ppmainecoonghj.com"
+            hdrs['Host'] = _endpoints.CLIENTBP_HOST
         r = await client.post(url, headers=hdrs, data=data)
         if r.status_code != 200: return None
         c = r.content
@@ -1911,7 +1935,8 @@ async def send_getlogin(data, base_url, token, release_version):
         try:
             rp.ParseFromString(c)
             if rp.functional_addrs or rp.informational_addrs: ok = True
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         if not ok:
             for off in range(min(128, len(c))):
                 try:
@@ -1923,7 +1948,8 @@ async def send_getlogin(data, base_url, token, release_version):
         try:
             parsed = Parser().parse(c.hex())
             dd = await parse_results(parsed)
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         return rp, dd
     except Exception: return None
 
@@ -1944,13 +1970,13 @@ async def send_ping(account_id, token, release_version, ping_url=None):
             'x-ga': 'v1 1',
             'x-unity-version': '2018.4.12f1',
         }
-        r = await client.post(str(ping_url or PING_URL), headers=hdrs, content=payload, timeout=PING_TIMEOUT)
+        r = await client.post(str(ping_url or _endpoints.PING_URL), headers=hdrs, content=payload, timeout=PING_TIMEOUT)
         return r.status_code == 200
     except Exception: return False
 
 async def ping_worker(account_id, token, release_version, region="ID", ping_url=None):
     if not ENABLE_HTTP_PING: return
-    _purl = str(ping_url or PING_URL)
+    _purl = str(ping_url or _endpoints.PING_URL)
     uid_str = str(account_id); ok_count = 0; fails = 0
     try:
         await asyncio.sleep(5.0 + random.uniform(0, 2.0))
@@ -2047,7 +2073,8 @@ async def start_game_battle_royale(region, client_version, writer, key, iv):
         if hasattr(proto.main, 'client_version'):
             proto.main.client_version.remote_version = client_version
         packet = proto.SerializeToString()
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     enc = (await aes_encrypt(packet, key, iv)).hex()
     plen = len(enc) // 2
     hl = hex(plen)[2:]
@@ -2232,7 +2259,8 @@ async def keepalive_ping(sock, ip, port, key_bytes, mask, stop_event):
         pkt = await build_packet(pk, nr, 0, 3, None, 0, struct.pack("<I", counter) + b"\x00\x00",
                                  key_bytes, encrypted=False)
         try: await loop.sock_sendto(sock, pkt, (ip, port))
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         i += 1
         try: await asyncio.wait_for(stop_event.wait(), timeout=bypass_packet_jitter(3.0, 0.4))
         except asyncio.TimeoutError: pass
@@ -2729,8 +2757,8 @@ class MoveState:
                         game.LIVE.set_skill(skill_id=skill_id)
                     if ready > 0.0:
                         self.skill_ready = ready
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
     def _on_own_state(self, content):
         try:
@@ -2810,8 +2838,8 @@ async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_ev
                 pkt[1] = await crc7_buff(0, bytes(pkt[2:])) & 0x7F
                 try:
                     await loop.sock_sendto(sock, bytes(pkt), (ip, port))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=bypass_packet_jitter(1.85, 0.15))
                 return
@@ -3045,8 +3073,8 @@ async def combat_revive_worker(sock, ip, port, key_bytes, mask, state, stop_even
                             state.skill_ready = (state.server_time_ms() / 1000.0) + game.LIVE.get_skill_cooldown()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=0.6)
                 break
@@ -3075,7 +3103,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         loop = asyncio.get_event_loop()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try: sock.bind(('0.0.0.0', 0))
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         optimize_udp_socket(sock); sock.setblocking(False)
         udp_key_bytes = bytes.fromhex(udp_key)
         await asyncio.sleep(bypass_hello_delay())
@@ -3127,19 +3156,19 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                 ru, _ = await layouts_from_mask(match_code)
                 pkt407 = await build_packet(0x5C, ru, 2, game.CMD_SHOW_MATCH_RESULT, 200, 1, b"", udp_key_bytes, encrypted=True)
                 await loop.sock_sendto(sock, pkt407, (rip, port))
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             if api_token:
                 try:
                     if server_url:
                         game.set_base_url(server_url)
                     game.claim_in_background(api_token, verbose=False)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             try:
                 await add_glory(1)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
         while not local_closed:
             if time.time() - t0 > MAX_MATCH_DURATION: break
@@ -3152,7 +3181,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     if frame:
                         try:
                             move_state.on_server_frame(frame)
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                         pt = await classify(frame)
                         if frame['cmd'] == 103 or (frame['cmd'] == 107 and move_state.is_my_dead(frame.get('content') or b"")):
                             await finish_match_and_claim()
@@ -3162,7 +3192,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                                 _, nr = await layouts_from_mask(match_code)
                                 a = await build_packet(0x68, nr, 0, 2, None, 1, b"\x01\x00", udp_key_bytes)
                                 await loop.sock_sendto(sock, a, saddr)
-                            except Exception: pass
+                            except Exception as _exc:
+                                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                             continue
                         if pt in ["ACK", "PING", "HELLO", "JOIN_MATCH"]:
                             if pt == "HELLO" and ack_state == "waiting_for_hello_reply":
@@ -3193,7 +3224,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                         try:
                             hp = await build_hello_packet(hello_tag, udp_key_bytes, match_code)
                             await loop.sock_sendto(sock, bytes.fromhex(hp), (rip, port))
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                         last_activity = time.time()
                     if (time.time() - t0) > 25.0:
                         print_warning(f"[MATCH #{match_index}] Handshake timeout"); break
@@ -3213,10 +3245,12 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
     finally:
         if completed:
             try: bot_state.increment_match(stat_uid)
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             if on_match_complete:
                 try: asyncio.create_task(on_match_complete())
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         anti_stop.set(); move_stop.set()
         for t in (anti_task, move_task, tick_task, combat_task):
             if t:
@@ -3224,7 +3258,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                 except Exception:
                     t.cancel()
                     try: await t
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         ping_stop.set()
         if ping_task:
             ping_task.cancel()
@@ -3232,7 +3267,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
             except asyncio.CancelledError: pass
         if sock:
             try: sock.close()
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         rem = await _dec_match(stat_uid)
         total = await _get_total_match_count()
         if completed:
@@ -3240,11 +3276,13 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         else:
             print_warning(f"Match #{match_index} closed ({stat_uid}) | live={total}")
         try: bot_state.update_status(stat_uid, "IN_MATCH" if rem > 0 else "ONLINE", rem)
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 async def start_startup_safe(fn):
     try: await fn()
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 # =========================== CLAN JOIN (dedup) ===========================
 def _get_region_from_jwt(jwt_token):
@@ -3258,9 +3296,9 @@ def _get_region_from_jwt(jwt_token):
 
 def _get_region_url(region):
     r = str(region).upper()
-    if r == "IND": return "https://client.ind.freefiremobile.com"
-    if r in ("BR", "US", "NA"): return "https://client.us.freefiremobile.com"
-    return "https://clientbp.ppmainecoonghj.com"
+    if r == "IND": return _endpoints.CLIENT_IND_BASE
+    if r in ("BR", "US", "NA"): return _endpoints.CLIENT_US_BASE
+    return _endpoints.CLIENTBP_BASE
 
 def _create_clan_payload(clan_id):
     try:
@@ -3308,7 +3346,8 @@ async def _process_social_packet(raw_bytes, account_data, tag="MAIN"):
                     inner = bytes(raw_bytes[5:5 + plen])
                     d0 = decode_protobuf_dict_safe(inner) or _wrap_manual(inner)
                     if d0: candidates.append((5, d0))
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         for off in [5, 6, 10, 8, 12, 4, 0]:
             if off >= len(hex_data): continue
             try: inner = bytes.fromhex(hex_data[off:])
@@ -3354,15 +3393,18 @@ async def _process_social_packet(raw_bytes, account_data, tag="MAIN"):
                 r = await s.post(url, headers=hdrs, content=payload)
                 if r.status_code == 200 and len(r.content) > 0:
                     print_success(f"[FRIEND-{tag}]  {target}")
-        except Exception: pass
-    except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 def _wrap_manual(inner):
     try:
         alt = _decode_proto_manual(inner)
         if alt and len(alt) > 0:
             return {str(k): {"data": v} for k, v in alt.items()}
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     return None
 
 def _raw_fields_multi(data: bytes) -> dict:
@@ -3436,8 +3478,8 @@ def _parse_team_roster(inner: bytes):
                         if isinstance(v, int) and v > 100000:
                             uids.add(str(v))
                             break
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
     return team_code, uids
 
 
@@ -3465,8 +3507,8 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data,
                     await _team_member_join(_u, ts=ts, confirmed=True)
                 if _tc or _uids:
                     break
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
         candidates = []
         for off in [10, 8, 6, 12, 14, 4, 16, 0, 20, 2]:
@@ -3621,10 +3663,12 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data,
 async def functional_battle_royale(addrs, starter_packet, account_region, client_version,
                                     key, iv, account_id="", account_data=None,
                                     account_level=2, max_reconnects=10, group_id=None):
+    if not _GAME_AVAILABLE:
+        raise RuntimeError("game module is missing: restore the original game.py to enable parallel BR gameplay.")
     ts = _get_team_state(group_id)
     reconnects = 0
     if not addrs or ":" not in str(addrs):
-        addrs = "202.81.106.94:39699"
+        addrs = _endpoints.FUNCTIONAL_ADDRS
     ip, port = addrs.split(":")
     play_matches: List[asyncio.Task] = []
     no_response_count = 0
@@ -3655,9 +3699,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if cb:
                     try:
                         await cb(uid_str)
-                    except Exception:
-                        pass
-        except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
     # =========== LEADER: create  invite-loop  ready  start (with auto-recovery, 4/4 full squad) ===========
     async def _team_coordinator(my_epoch: int):
@@ -3759,7 +3804,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         if _writer_ref["w"] and not _writer_ref["w"].is_closing():
                             pkt = team_fresh(int(own_id_num), current_key, current_iv, region=account_region)
                             _writer_ref["w"].write(pkt); await _writer_ref["w"].drain()
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                     try: await asyncio.wait_for(heartbeat_stop.wait(), timeout=TEAM_HEARTBEAT_INTERVAL)
                     except asyncio.TimeoutError: pass
             hb_task = asyncio.create_task(heartbeat_loop())
@@ -3781,7 +3827,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     if peer_uid == uid_str: continue
                     pa = None
                     try: pa = info["data"].get("account_id")
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                     invite_targets.append(int(pa or peer_uid))
                 if USER_GAME_UID:
                     invite_targets.append(int(USER_GAME_UID))
@@ -3810,7 +3857,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             final_cnt = await _team_member_count(ts=ts)
             heartbeat_stop.set()
             try: hb_task.cancel(); await asyncio.gather(hb_task, return_exceptions=True)
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
             if final_cnt < TEAM_SIZE:
                 if _team_active["flag"] and ts.get("epoch") == my_epoch:
@@ -3870,7 +3918,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _pam = await _get_match_count(_puid)
                                 if MAX_CONCURRENT_MATCHES <= 0 or _pam < MAX_CONCURRENT_MATCHES:
                                     bot_state.update_status(_puid, "SEARCHING", _pam)
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 except Exception as e:
                     if DEBUG_TEAM_PACKETS: print_warning(f"[SQUAD] start err: {e}")
                 try: await asyncio.wait_for(asyncio.sleep(START_MATCH_INTERVAL), timeout=START_MATCH_INTERVAL + 0.5)
@@ -3912,14 +3961,17 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             if _search_started_at["t"] is None:
                                 _search_started_at["t"] = asyncio.get_running_loop().time()
                             try: bot_state.update_status(uid_str, "SEARCHING", await _get_match_count(uid_str))
-                            except Exception: pass
+                            except Exception as _exc:
+                                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                         except Exception as e:
                             if DEBUG_TEAM_PACKETS: print_warning(f"[SQUAD] member ready err: {e}")
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 try: await asyncio.wait_for(asyncio.sleep(START_MATCH_INTERVAL), timeout=START_MATCH_INTERVAL + 0.5)
                 except asyncio.TimeoutError: pass
         except asyncio.CancelledError: raise
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
     try:
         while True:
@@ -3928,7 +3980,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             try:
                 if bot_state.is_paused(uid_str):
                     try: bot_state.update_status(uid_str, "PAUSED", await _get_match_count(uid_str))
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                     await asyncio.sleep(2.0)
                     continue
 
@@ -3952,7 +4005,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         try:
                             lv = int(fresh.get('level', current_level) or current_level)
                             if lv != current_level: current_level = lv
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                     elif (not current_token) or (reconnect_count_total > 0 and (time.time() - session_loaded_at) >= TOKEN_CACHE_TTL):
                         print_warning(f"[FUNC] Cache miss/expired {uid_str} -> re-login")
                         try:
@@ -3960,7 +4014,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 cache_invalidate(str(current_account_data['auth_uid']))
                             if current_account_data.get('auth_token'):
                                 cache_invalidate(f"tok_{current_account_data['auth_token'][:20]}")
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                         raise ConnectionError("Cache expired")
 
                 try:
@@ -3969,7 +4024,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         if ll != current_level:
                             print_info(f"[LEVEL] {uid_str}: {current_level} -> {ll}")
                             current_level = ll
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
                 rip = await resolve_host_cloudflare(ip)
                 reader, writer = await asyncio.open_connection(rip, int(port))
@@ -3982,7 +4038,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     ka = await send_keep_alive(account_region)
                     if ka and not writer.is_closing():
                         writer.write(ka); await asyncio.wait_for(writer.drain(), timeout=3)
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
                 async def func_gateway_keepalive():
                     ka_bytes = await send_keep_alive(account_region)
@@ -4064,7 +4121,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     active = await _get_match_count(uid_str)
                     if bot_state.is_paused(uid_str):
                         try: bot_state.update_status(uid_str, "PAUSED", active)
-                        except Exception: pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                         await asyncio.sleep(1.0)
                         last_watchdog_check = asyncio.get_running_loop().time()
                         no_response_count = 0
@@ -4085,7 +4143,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     else:
                         st_label = "ONLINE"
                     try: bot_state.update_status(uid_str, st_label, active)
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
                     now = asyncio.get_running_loop().time()
                     any_peer_holding = False
@@ -4097,8 +4156,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if await _get_match_count(_pid) >= MAX_CONCURRENT_MATCHES:
                                     any_peer_holding = True
                                     break
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                     # Keep team-wait clock reset while waiting for peers to come online or holding at cap
                     waiting_peers = (TEAM_MODE and len(ts["peers"]) < TEAM_BOTS)
                     if holding_max or any_peer_holding or waiting_peers:
@@ -4186,7 +4245,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         if isinstance(_cand, dict) and ("5" in _cand or "42" in _cand):
                                             res = _cand
                                             break
-                                    except Exception: pass
+                                    except Exception as _exc:
+                                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
                             token = udp_key = match_code = server_ip_port = None
                             match_account_id = block_val = None
@@ -4211,7 +4271,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         ts["team_code"] = str(match_code)
                                     if DEBUG_TEAM_PACKETS:
                                         print_colored(f"[PK] Room={match_code} Server={server_ip_port} Key={udp_key}", Colors.MAGENTA)
-                                except Exception: pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
                                 acc_tok = current_account_data.get('access_token', '') if current_account_data else ""
                                 api_tok = current_account_data.get('token', '') if current_account_data else ""
@@ -4224,7 +4285,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     mode_id=mid, map_id=mp)
                                 match_index = await _inc_match(uid_str)
                                 try: bot_state.increment_match_started()
-                                except Exception: pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                                 total = await _get_total_match_count()
 
                                 new_match = asyncio.create_task(play_game(
@@ -4239,7 +4301,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 consecutive_parse_failures = 0
                                 active_now = await _get_match_count(uid_str)
                                 try: bot_state.update_status(uid_str, "IN_MATCH", active_now)
-                                except Exception: pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                                 print_success(f"Match #{match_index} started ({uid_str} -> {server_ip_port}) | live={total}")
 
                                 # Parallel loop reset: detach peer & clear stale search/team state so next parallel match starts cleanly
@@ -4254,7 +4317,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 try:
                                     writer.close()
                                     await asyncio.wait_for(writer.wait_closed(), timeout=0.3)
-                                except Exception: pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                                 await asyncio.sleep(NEW_MATCH_DELAY)
                                 reconnects = 0
                                 reconnect_count_total += 1
@@ -4265,14 +4329,16 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if consecutive_parse_failures >= MAX_CONSECUTIVE_PARSE_FAILURES:
                                     consecutive_parse_failures = 0
                                 try: writer.close(); await writer.wait_closed()
-                                except Exception: pass
+                                except Exception as _exc:
+                                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                                 await asyncio.sleep(NON_MATCH_RECONNECT_DELAY)
                                 break
                         except Exception as e:
                             print_error(f"[FUNC] Match parse: {e}")
                             consecutive_parse_failures += 1
                             try: writer.close(); await writer.wait_closed()
-                            except Exception: pass
+                            except Exception as _exc:
+                                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                             await asyncio.sleep(NON_MATCH_RECONNECT_DELAY)
                             break
 
@@ -4303,7 +4369,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 play_matches[:] = [m for m in play_matches if not m.done()]
                 if writer:
                     try: writer.close(); await writer.wait_closed()
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 if "Cache expired" in err_s:
                     print_warning(f"[LOGIN] Refreshing session for {uid_str}")
                     break
@@ -4328,7 +4395,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if gateway_ping_task: gateway_ping_task.cancel()
                 if writer:
                     try: writer.close(); await writer.wait_closed()
-                    except Exception: pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 async with ts["lock"]:
                     ts["peers"].pop(uid_str, None)
                     if not ts.get("fixed_leader") and ts["leader_uid"] == uid_str:
@@ -4366,7 +4434,8 @@ async def informational(addrs, starter_packet, key, iv, region="ID", max_reconne
                 ka = await send_keep_alive(region)
                 if ka and not writer.is_closing():
                     writer.write(ka); await asyncio.wait_for(writer.drain(), timeout=3)
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             async def info_ka():
                 ka = await send_keep_alive(region)
                 while True:
@@ -4383,13 +4452,15 @@ async def informational(addrs, starter_packet, key, iv, region="ID", max_reconne
             if ping_task: ping_task.cancel()
             if writer:
                 try: writer.close(); await writer.wait_closed()
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             raise
         except Exception:
             if ping_task: ping_task.cancel()
             if writer:
                 try: writer.close(); await writer.wait_closed()
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             reconnects += 1
             if reconnects > max_reconnects:
                 await asyncio.sleep(3); reconnects = 0
@@ -4402,7 +4473,8 @@ def _register_credentials(ad):
         bot_state.account_credentials[acc_id] = ad
         if ad.get('auth_uid'): bot_state.account_credentials[str(ad['auth_uid'])] = ad
         if ad.get('auth_token'): bot_state.account_credentials[f"tok_{ad['auth_token'][:20]}"] = ad
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 async def refresh_account_profile(ad_or_uid):
     try:
@@ -4437,9 +4509,11 @@ async def refresh_account_profile(ad_or_uid):
             if acc_id in bot_state.accounts:
                 old_lv = int(bot_state.accounts[acc_id].get('level', 0) or 0)
                 old_ex = int(bot_state.accounts[acc_id].get('exp', 0) or 0)
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         try: bot_state.update_exp(acc_id, exp, level)
-        except Exception: pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         if likes > 0 and acc_id in bot_state.accounts:
             bot_state.accounts[acc_id]["likes"] = likes
         if nick and acc_id in bot_state.accounts:
@@ -4449,7 +4523,8 @@ async def refresh_account_profile(ad_or_uid):
         if likes > 0: ad['likes'] = likes
         if nick: ad['nickname'] = nick
         pass
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 async def process_account_uid_pass(uid, password, region_hint=None):
     cached = cache_get(uid)
@@ -4600,8 +4675,8 @@ async def run_account_worker(ad, label, group_id=None):
                 client=ad.get('client_version', '1.132.21'),
                 release=ad.get('release_version', 'OB55'),
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         tcp_online = await build_tcp_startup_packet(
             ad['account_id'], ad['token'], ad['server_time'],
             ad['aes_ak'], ad['iv_i'], region=reg, typ='OnLine')
@@ -4638,8 +4713,8 @@ async def run_account_worker(ad, label, group_id=None):
                     try:
                         with open(CLAN_STATE_FILE, "w", encoding="utf-8") as _cf:
                             json.dump(sorted(_done), _cf)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
         if USER_GAME_UID:
             #  captain ki friend request har 20s auto-accept (invite tabhi deliver hota hai)
@@ -4659,8 +4734,8 @@ async def run_account_worker(ad, label, group_id=None):
                             "x-unity-version": "2018.4.12f1",
                         }
                         await client.post(_url, headers=_hd, content=_pl, timeout=8.0)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             cap_task = asyncio.create_task(_cap_friend_loop())
         info_task = None
         if ad.get('informational_addrs') and ad['informational_addrs'] != ad.get('functional_addrs'):
@@ -4670,7 +4745,7 @@ async def run_account_worker(ad, label, group_id=None):
             except Exception:
                 info_task = None
         if ENABLE_HTTP_PING:
-            _phost = str(ad.get('login_host') or PING_URL).rstrip('/')
+            _phost = str(ad.get('login_host') or _endpoints.PING_URL).rstrip('/')
             _purl = _phost if _phost.endswith('/Ping') else (_phost + '/Ping')
             ping_task = asyncio.create_task(ping_worker(acc_id, ad['token'], ad.get('release_version', 'OB55'), region=reg, ping_url=_purl))
             if DEBUG_TEAM_PACKETS: print_success(f"[PING] Started {acc_id}")
@@ -4679,13 +4754,15 @@ async def run_account_worker(ad, label, group_id=None):
             try:
                 f = bot_state.account_credentials.get(acc_id)
                 if f: await refresh_account_profile(f)
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             while True:
                 await asyncio.sleep(EXP_REFRESH_INTERVAL + random.uniform(-3.0, 3.0))
                 try:
                     f = bot_state.account_credentials.get(acc_id)
                     if f: await refresh_account_profile(f)
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
         exp_task = asyncio.create_task(exp_refresher())
         #  Always Battle Royale
         await functional_battle_royale(
@@ -4701,7 +4778,8 @@ async def run_account_worker(ad, label, group_id=None):
         for t in (info_task, exp_task, ping_task, cap_task):
             if t:
                 try: await t
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id=None):
     global CLAN_ID, AUTO_JOIN_CLAN
@@ -4712,17 +4790,20 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
         try:
             print_info(f"[LOGIN] Guest {uid}...")
             try: bot_state.update_status(str(uid), "CONNECTING")
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             ad = await process_account_uid_pass(uid, password, region_hint=region_override)
             if ad == "BANNED":
                 print_error(f"[BANNED] Account {uid} permanently banned — stopping worker")
                 try: bot_state.update_status(str(uid), "ERROR")
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 break
             if not ad:
                 print_error(f"Login failed {uid}, retry 15s")
                 try: bot_state.update_status(str(uid), "ERROR")
-                except Exception: pass
+                except Exception as _exc:
+                    logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
                 await asyncio.sleep(15); continue
             if region_override:
                 ad['region'] = region_override
@@ -4743,7 +4824,8 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
         except asyncio.CancelledError:
             print_warning(f"Worker {uid} stopped")
             try: bot_state.update_status(str(uid), "OFFLINE")
-            except Exception: pass
+            except Exception as _exc:
+                logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
             break
         except Exception as e:
             print_error(f"Error {uid}: {e}, retry 10s")
@@ -4843,7 +4925,8 @@ async def main():
     try:
         bot_state.refresh_callbacks["on_account_added"] = on_account_added
         bot_state.refresh_callbacks["on_refresh_account"] = on_refresh_account
-    except Exception: pass
+    except Exception as _exc:
+        logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
     if not _accs:
         print_warning(f"No accounts in {ACCOUNTS_FILE}.")

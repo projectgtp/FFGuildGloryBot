@@ -13,6 +13,7 @@ Usage:
     python main.py --cli
     python main.py --gen
     python main.py --homer
+    python main.py --check          # Validate env vars, imports, missing modules (no launch)
 
 Do NOT run this until you have read README.md - see the audit
 warnings (protect.py quarantined, secrets now via env vars in
@@ -25,6 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+
+from gojo_env import load_dotenv
+
+load_dotenv()
 
 TARGETS = {
     "termux": "termux_runner.py",
@@ -52,6 +57,9 @@ def main() -> None:
     if any(a in ("-h", "--help") for a in args):
         print(__doc__)
         return
+    if any(a in ("--check", "check") for a in args):
+        from gojo_check import run_check
+        raise SystemExit(run_check())
     mode = "termux"
     rest = []
     for a in args:

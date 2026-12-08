@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -36,7 +39,12 @@ _REQUIREMENT_MODULES = {
 
 
 def _ensure_requirements():
-    """Pehli baar Termux mein zaroori Python packages install kar do."""
+    """Check required packages; never pip-install at startup.
+
+    Missing packages are reported with the install command and the
+    process exits, so a half-installed environment cannot start a squad.
+    Optional packages (psutil, pydantic, cryptography) only warn.
+    """
     req = ROOT / "requirements.txt"
     if not req.exists():
         return
@@ -51,31 +59,21 @@ def _ensure_requirements():
         try:
             spec = importlib.util.find_spec(module)
         except (ImportError, ModuleNotFoundError, ValueError):
-            # find_spec raises (instead of returning None) when a parent
-            # package such as `google` is not installed at all.
             spec = None
         if spec is None:
             missing.append(name)
     if not missing:
         return
-    print("Installing required packages: " + ", ".join(missing), flush=True)
-    # Install one by one: a single failing package (e.g. psutil on Android)
-    # must not block the other 13.
+    optional = {"psutil", "pydantic", "cryptography"}
+    required = [m for m in missing if m not in optional]
     for _pkg in missing:
-        if _pkg == "psutil" and sys.platform == "android":
-            print("Skipping psutil on Android (pip cannot build it; web telemetry will show 0). For telemetry: pkg install python-psutil", flush=True)
-            continue
-        if _pkg in ("pydantic", "cryptography") and sys.platform == "android":
-            print(f"Skipping {_pkg} on Android (needs Rust/maturin, no Android wheel; not needed for Termux direct mode). For --web: pkg install python-cryptography", flush=True)
-            continue
-        try:
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", _pkg],
-                cwd=str(ROOT),
-                check=False,
-            )
-        except Exception as exc:
-            print(f"Auto-install note for {_pkg}: {exc}", flush=True)
+        if _pkg in optional:
+            print(f"Warning: optional package {_pkg} is missing (telemetry/web may be limited).", flush=True)
+    if required:
+        print("Missing required packages: " + ", ".join(required), file=sys.stderr, flush=True)
+        print("Install them first, then re-run:", file=sys.stderr, flush=True)
+        print(f"  {sys.executable} -m pip install -r requirements.txt", file=sys.stderr, flush=True)
+        raise SystemExit(1)
 
 
 _ensure_requirements()
@@ -244,11 +242,9 @@ async def _run(task_id):
                 pass
 
     task = db.get_squad_task(task_id) or {}
-    print("\n" + "=" * 62)
-    print(f"  Final status : {task.get('status', 'unknown')}")
-    print(f"  Total glory  : +{task.get('glory_gained', 0) or 0}")
-    print(f"  Last log     : {task.get('log_message', '')}")
-    print("=" * 62)
+    logger.info("Final status: %s | Total glory: +%s | Last log: %s",
+                task.get("status", "unknown"), task.get("glory_gained", 0) or 0,
+                task.get("log_message", ""))
 
 
 def main():
@@ -268,10 +264,7 @@ def main():
     db.init_db()
     squad_runner.SQUAD_AUTO_STOP_SECONDS = int(args.hours * 3600)
 
-    print("\n" + "=" * 62)
-    print("  GOJO SQUAD OS — TERMUX DIRECT (NO WEBPAGE)")
-    print("  Real 4-bot squad | Homer skill | 24H auto-stop")
-    print("=" * 62)
+    logger.info("GOJO SQUAD OS - TERMUX DIRECT (NO WEBPAGE) | Real 4-bot squad | Homer skill | 24H auto-stop")
 
     region = (args.region or _ask("Region [IND]: ", "IND")).strip().upper()
     guild_id = (args.guild_id or _ask("Guild ID (numbers only): ")).strip()

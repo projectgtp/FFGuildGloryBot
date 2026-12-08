@@ -2,6 +2,10 @@
 
 import os
 import sqlite3
+from gojo_logging import get_logger
+
+logger = get_logger(__name__)
+
 import hashlib
 import hmac
 import secrets
@@ -143,7 +147,7 @@ def init_db():
     admin_user = os.environ.get("GOJO_ADMIN_USER", "").strip()
     admin_pass_plain = os.environ.get("GOJO_ADMIN_PASSWORD", "")
     if not admin_user or not admin_pass_plain:
-        print("[SECURITY] GOJO_ADMIN_USER / GOJO_ADMIN_PASSWORD not set - no default admin created.")
+        logger.warning("GOJO_ADMIN_USER / GOJO_ADMIN_PASSWORD not set - no default admin created.")
     else:
         if len(admin_pass_plain) < 8:
             raise ValueError("GOJO_ADMIN_PASSWORD must be at least 8 characters - set a longer one, e.g. export GOJO_ADMIN_PASSWORD='mysecret123' (8+ chars), then run again. Your current password was shorter than 8 characters.")
@@ -178,6 +182,16 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN session_expires_at TIMESTAMP")
     except Exception:
         pass
+
+    # Persistent brute-force rate limiting (survives restarts).
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS login_attempts (
+        ip TEXT PRIMARY KEY,
+        fail_count INTEGER NOT NULL DEFAULT 0,
+        locked_until REAL NOT NULL DEFAULT 0,
+        last_attempt REAL NOT NULL DEFAULT 0
+    )
+    """)
 
     conn.commit()
     conn.close()
@@ -218,6 +232,118 @@ def invalidate_user_session(user_id):
     conn.commit()
     conn.close()
     return True
+
+
+def check_login_rate_limit_db(client_ip, max_fails=5, lock_seconds=900):
+    """Return (locked, remaining_seconds) from the persistent table."""
+    conn = get_db()
+    cursor = conn.cursor()
+    now = time.time()
+    cursor.execute(
+        "DELETE FROM login_attempts WHERE locked_until < ? AND ? - last_attempt > 1800",
+        (now, now))
+    cursor.execute("SELECT fail_count, locked_until FROM login_attempts WHERE ip = ?",
+                   (str(client_ip),))
+    row = cursor.fetchone()
+    conn.commit()
+    conn.close()
+    if row and row["locked_until"] > now:
+        return True, int(row["locked_until"] - now)
+    return False, 0
+
+
+def record_failed_login_db(client_ip, max_fails=5, lock_seconds=900):
+    """Record a failed login; lock the IP after max_fails. Returns locked bool."""
+    conn = get_db()
+    cursor = conn.cursor()
+    now = time.time()
+    cursor.execute(
+        "INSERT INTO login_attempts (ip, fail_count, locked_until, last_attempt) "
+        "VALUES (?, 1, 0, ?) ON CONFLICT(ip) DO UPDATE SET "
+        "fail_count = fail_count + 1, last_attempt = excluded.last_attempt",
+        (str(client_ip), now))
+    cursor.execute("SELECT fail_count FROM login_attempts WHERE ip = ?", (str(client_ip),))
+    count = cursor.fetchone()["fail_count"]
+    locked = False
+    if count >= max_fails:
+        cursor.execute("UPDATE login_attempts SET locked_until = ? WHERE ip = ?",
+                       (now + lock_seconds, str(client_ip)))
+        locked = True
+    conn.commit()
+    conn.close()
+    return locked
+
+
+def clear_failed_login_db(client_ip):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM login_attempts WHERE ip = ?", (str(client_ip),))
+    conn.commit()
+    conn.close()
+
+
+MAX_ACTIVE_SQUADS_PER_USER = 3
+_ACTIVE_SQUAD_STATUSES = ("pending", "matching", "generating", "joining", "running")
+
+
+def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode="BR"):
+    """Create a squad task AND deduct 1 token in a single DB transaction.
+
+    Either both land or neither does. Raises ValueError for a bad guild
+    ID, insufficient tokens, or the 3-active-squad cap; any other error
+    rolls the transaction back.
+
+    The 3-squad cap is enforced HERE, inside the transaction, not just
+    by the web route's pre-check (which two concurrent launches could
+    both pass). BEGIN IMMEDIATE takes the write lock before the count
+    is read, so two simultaneous launches serialise: the second one
+    sees the first one's task and is refused. The route's pre-check in
+    web_server.py is now only a fast path for a clear error message.
+    """
+    clean_gid = "".join(filter(str.isdigit, str(guild_id)))
+    if not clean_gid:
+        raise ValueError("Target Guild ID must contain numeric digits")
+    conn = get_db()
+    # Autocommit + explicit BEGIN IMMEDIATE: the write lock is held
+    # from the cap/token checks through the commit.
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("SELECT tokens FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        if not row or (row["tokens"] or 0) < 1:
+            raise ValueError("Insufficient points! You need at least 1 token per squad.")
+        placeholders = ",".join("?" * len(_ACTIVE_SQUAD_STATUSES))
+        cursor.execute(
+            f"SELECT COUNT(*) FROM squad_tasks WHERE user_id = ? "
+            f"AND status IN ({placeholders})",
+            (user_id, *_ACTIVE_SQUAD_STATUSES))
+        active = cursor.fetchone()[0]
+        if active >= MAX_ACTIVE_SQUADS_PER_USER:
+            raise ValueError(
+                "You already have 3 active squads - stop/delete one first to launch another.")
+        clean_name = guild_name.strip() if guild_name and guild_name.strip() else f"Guild #{clean_gid}"
+        _mode = str(mode or "BR").strip().upper()
+        if _mode not in ("BR", "CS"):
+            _mode = "BR"
+        cursor.execute(
+            "INSERT INTO squad_tasks (user_id, region, guild_id, guild_name, mode, status, log_message) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', 'Task created in queue')",
+            (user_id, region.upper(), clean_gid, clean_name, _mode))
+        task_id = cursor.lastrowid
+        cursor.execute("UPDATE users SET tokens = MAX(0, tokens - 1) WHERE id = ?", (user_id,))
+        cursor.execute("COMMIT")
+        cursor.execute("SELECT * FROM squad_tasks WHERE id = ?", (task_id,))
+        return dict(cursor.fetchone())
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def create_user(username, password, role="client", initial_tokens=0):

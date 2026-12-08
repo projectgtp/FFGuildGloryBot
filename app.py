@@ -63,36 +63,28 @@ def _missing_requirements(requirements_file):
 
 
 def ensure_requirements():
+    """Check required packages; never pip-install at startup.
+
+    Missing packages are reported with the install command and the
+    process exits. Optional packages (psutil, pydantic, cryptography)
+    only warn. Run: python -m pip install -r requirements.txt
+    """
     requirements_file = ROOT / 'requirements.txt'
     if not requirements_file.exists():
         return
-    try:
-        missing = _missing_requirements(requirements_file)
-        if not missing:
-            return
-        print('  Missing requirements: ' + ', '.join(missing), flush=True)
-        print('  Installing requirements for this Python interpreter...', flush=True)
-        pip_bootstrap = ("import google_dns, runpy; google_dns.install(); "
-                         "runpy.run_module('pip', run_name='__main__')")
-        # Install one by one so one failing package does not block the rest.
-        # psutil is skipped on Android - it cannot be pip-built there.
-        for _pkg in missing:
-            if _pkg == "psutil" and sys.platform == "android":
-                print("  Skipping psutil on Android (web telemetry will show 0). For telemetry: pkg install python-psutil", flush=True)
-                continue
-            if _pkg in ("pydantic", "cryptography") and sys.platform == "android":
-                print(f"  Skipping {_pkg} on Android (needs Rust/maturin, no Android wheel; not needed for direct mode). For --web: pkg install python-cryptography", flush=True)
-                continue
-            subprocess.run([sys.executable, '-c', pip_bootstrap, 'install', '--proxy=',
-                            _pkg], cwd=str(ROOT), check=False)
-        importlib.invalidate_caches()
-        remaining = _missing_requirements(requirements_file)
-        if remaining:
-            print('  Warning: Some requirements still unavailable: ' + ', '.join(remaining), file=sys.stderr)
-        else:
-            print('  Requirements installed. Starting MIDxCYBERZONE...', flush=True)
-    except Exception as exc:
-        print(f'  Notice: Auto-requirements check passed with note: {exc}', file=sys.stderr)
+    missing = _missing_requirements(requirements_file)
+    if not missing:
+        return
+    optional = {"psutil", "pydantic", "cryptography"}
+    required = [m for m in missing if m not in optional]
+    for _pkg in missing:
+        if _pkg in optional:
+            print(f'  Warning: optional package {_pkg} is missing.', file=sys.stderr)
+    if required:
+        print('  Missing required packages: ' + ', '.join(required), file=sys.stderr)
+        print('  Install them first, then re-run:', file=sys.stderr)
+        print(f'  {sys.executable} -m pip install -r requirements.txt', file=sys.stderr)
+        raise SystemExit(1)
 
 
 # Install before any runtime network clients are constructed. Child workers

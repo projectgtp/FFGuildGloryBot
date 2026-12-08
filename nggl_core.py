@@ -1,4 +1,5 @@
 from gojo_secrets import HEX_KEY, API_KEY, KEYSTREAM, AES_KEY, AES_IV
+import gojo_endpoints as _endpoints
 # -*- coding: utf-8 -*-
 # ═══════════════════════════════════════════════════════════════════
 #  NG Bot — Squad Bot v6.1
@@ -96,8 +97,8 @@ MOVEMENT_STATE_PRONE_CHANCE  = 0.06
 ENABLE_HTTP_PING = True
 PING_INTERVAL    = 20.0
 PING_TIMEOUT     = 8.0
-PING_URL         = "https://loginbp.ppmainecoonghj.com/Ping"
-PING_REAL_IP     = "103.109.214.211"
+PING_URL = _endpoints.PING_URL
+PING_REAL_IP = _endpoints.PING_REAL_IP
 
 FALLBACK_UID = ""
 FALLBACK_PASSWORD = ""
@@ -529,8 +530,8 @@ def _load_token_cache():
         _token_cache_memo = {}; _token_cache_memo_time = now
         return _token_cache_memo
     try:
-        with open(TOKEN_CACHE_FILE, "r", encoding="utf-8") as f:
-            content = f.read().strip()
+        import gojo_storage
+        content = gojo_storage.read_text_file(TOKEN_CACHE_FILE).strip()
         data = json.loads(content) if content else {}
         if not isinstance(data, dict):
             raise ValueError("root must be dict")
@@ -554,12 +555,9 @@ def _save_token_cache(cache):
         directory = os.path.dirname(os.path.abspath(TOKEN_CACHE_FILE))
         # NamedTemporaryFile creates a private 0600 file on POSIX. Replace
         # atomically instead of exposing a partly written credentials file.
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                         prefix=".token_cache-", suffix=".tmp", delete=False) as f:
-            tmp = f.name
-            json.dump(cache, f, indent=2, default=_json_serializer)
-        os.replace(tmp, TOKEN_CACHE_FILE)
-        tmp = None
+        import gojo_storage
+        gojo_storage.write_text_file(
+            TOKEN_CACHE_FILE, json.dumps(cache, indent=2, default=_json_serializer))
     except (OSError, ValueError, TypeError) as exc:
         # Do not discard unsaved entries when the normal short memo TTL ends.
         _token_cache_disk_unreadable = True
@@ -637,14 +635,14 @@ async def version_config(region="IND"):
     fallback_ver = FORCED_CLIENT_VERSION or "2.133.21"
     app_version = await get_playstore_version()
     lang = REGION_LANG.get(str(region).upper(), "en")
-    url = ("https://version.ggwhitehawk.com/live/ver.php"
-           f"?version={app_version}&lang={lang}&device=android&channel=android"
+    url = (_endpoints.VERSION_URL
+           + f"?version={app_version}&lang={lang}&device=android&channel=android"
            f"&appstore=googleplay&region={str(region).upper()}"
            "&whitelist_version=1.3.0&whitelist_sp_version=1.0.0")
     try:
         r = await client.get(url); r.raise_for_status()
         j = r.json()
-        su = j.get("server_url") or "https://loginbp.ppmainecoonghj.com/"
+        su = j.get("server_url") or _endpoints.LOGINBP_BASE_SLASH
         lr = j.get("latest_release_version") or "OB55"
         gops = [u.strip() for u in j.get("gop_url", "").split(";") if u.strip()]
         gop_1 = gops[0] if gops else "https://ffmconnect.live.gop.garenanow.com"
@@ -652,13 +650,13 @@ async def version_config(region="IND"):
         return lr, remote, su, gop_1, app_version
     except Exception as exc:
         print_warning(f"[LOGIN] Version config fallback ({type(exc).__name__})")
-        return ("OB55", fallback_ver, "https://loginbp.ppmainecoonghj.com/",
+        return ("OB55", fallback_ver, _endpoints.LOGINBP_BASE_SLASH,
                 "https://ffmconnect.live.gop.garenanow.com", app_version or fallback_ver)
 
 async def get_access_token(uid, password):
-    url = "https://100067.connect.garena.com/oauth/guest/token/grant"
+    url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
     hdrs = {
-        "Host": "100067.connect.garena.com",
+        "Host": _endpoints.GARENA_OAUTH_HOST,
         "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; SM-G998B)",
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept-Encoding": "gzip, deflate, br", "Connection": "close"
@@ -1449,10 +1447,10 @@ async def send_ping(account_id, token, release_version, ping_url=None):
             'user-agent': 'UnityPlayer/2018.4.12f1',
             'x-ga': 'v1 1', 'x-ga-sv': str(int(time.time())),
             'x-railway-edge': 'sin1', 'x-railway-request-id': req_id,
-            'x-real-ip': PING_REAL_IP, 'x-request-start': str(now_ms),
+            'x-real-ip': _endpoints.PING_REAL_IP, 'x-request-start': str(now_ms),
             'x-unity-version': '2018.4.12f1',
         }
-        r = await client.post(str(ping_url or PING_URL), headers=hdrs, content=payload, timeout=PING_TIMEOUT)
+        r = await client.post(str(ping_url or _endpoints.PING_URL), headers=hdrs, content=payload, timeout=PING_TIMEOUT)
         return r.status_code == 200
     except Exception: return False
 
@@ -2817,9 +2815,9 @@ def _get_region_from_jwt(jwt_token):
 
 def _get_region_url(region):
     region = str(region).upper()
-    if region == "IND": return "https://client.ind.freefiremobile.com"
-    if region in ["BR", "US", "NA"]: return "https://client.us.freefiremobile.com"
-    return "https://clientbp.ggpolarbear.com"
+    if region == "IND": return _endpoints.CLIENT_IND_BASE
+    if region in ["BR", "US", "NA"]: return _endpoints.CLIENT_US_BASE
+    return _endpoints.CLIENTBP_POLARBEAR_BASE
 
 
 def _create_clan_payload(clan_id):
@@ -3179,7 +3177,7 @@ async def run_account_worker(ad, label, grp: TeamGroup,
 
         if ENABLE_HTTP_PING:
             try:
-                _phost = str(ad.get("server_url") or PING_URL).rstrip("/")
+                _phost = str(ad.get("server_url") or _endpoints.PING_URL).rstrip("/")
                 _purl = _phost if _phost.endswith("/Ping") else (_phost + "/Ping")
                 ping_task = asyncio.create_task(ping_worker(
                     acc_id, ad["token"], ad["release_version"], region=reg, ping_url=_purl))
