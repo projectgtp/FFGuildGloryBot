@@ -40,6 +40,7 @@ from gojo_env import load_dotenv
 load_dotenv()
 
 try:
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
     from rich.prompt import Prompt
@@ -90,6 +91,19 @@ def _ask(prompt, default="", hint="", choices=None):
     return v or default
 
 
+def _clear():
+    """Clear the terminal so each menu draws on a clean screen."""
+    os.system("cls" if os.name == "nt" else "clear 2>/dev/null")
+
+
+def _pause():
+    """Hold the result on screen until Enter, then the menu redraws clean."""
+    try:
+        input("\nPress Enter to continue...")
+    except (EOFError, KeyboardInterrupt):
+        print()
+
+
 def _rule(title, style="cyan"):
     if _RICH:
         console.rule(f"[bold]{title}[/bold]", style=style)
@@ -100,9 +114,10 @@ def _rule(title, style="cyan"):
 def _show_menu(title, items):
     """items: list of (key, name, desc)."""
     if _RICH:
-        table = Table(show_header=False, box=None, padding=(0, 1, 0, 0))
+        table = Table(show_header=False, box=box.ROUNDED,
+                      border_style="cyan", padding=(0, 1, 0, 0))
         table.add_column("key", style="bold yellow", width=3)
-        table.add_column("name", style="bold white")
+        table.add_column("name", style="bold cyan")
         table.add_column("desc", style="dim")
         for key, name, desc in items:
             table.add_row(key + ".", name, desc)
@@ -157,6 +172,7 @@ def _run_squad():
 
 def _like_submenu():
     while True:
+        _clear()
         _rule("Like a profile", style="magenta")
         _show_menu("Like a profile", [
             ("1", "Like with saved accounts", ""),
@@ -176,6 +192,7 @@ def _like_submenu():
                 cmd += ["--count", count]
             _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
+            _pause()
         elif choice == "2":
             count = _ask("How many accounts", default="10",
                          hint="10-9999")
@@ -184,6 +201,7 @@ def _like_submenu():
                    "--pool", pool]
             _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
+            _pause()
 
 
 def _check_likes():
@@ -267,6 +285,7 @@ def _check_likes():
 
 def _tokens_submenu():
     while True:
+        _clear()
         _rule("Make tokens", style="magenta")
         _show_menu("Make tokens", [
             ("1", "Make new tokens", "create accounts"),
@@ -282,15 +301,18 @@ def _tokens_submenu():
             cmd = ["make_like_tokens.py", count, out]
             _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
+            _pause()
         elif choice == "2":
             pool = _ask("Pool file", default=POOL)
             cmd = ["like_system.py", "refresh", "--pool", pool]
             _out(f"\nStarting: {' '.join(cmd)}\n", style="bold green")
             _run(cmd)
+            _pause()
 
 
 def _other_submenu():
     while True:
+        _clear()
         _rule("Advanced", style="cyan")
         _show_menu("Advanced", [
             ("1", "Show my bots & pool", ""),
@@ -304,17 +326,21 @@ def _other_submenu():
             return
         if choice == "1":
             _show_pool()
+            _pause()
         elif choice == "2":
             print()
             _run(["main.py", "--check"])
+            _pause()
         elif choice == "3":
             _out("\nStarting web dashboard (Ctrl+C to come back)...\n",
                  style="green")
             _run(["web_server.py"])
+            _pause()
         elif choice == "4":
             _out("\nStarting parallel dashboard (Ctrl+C to come back)...\n",
                  style="green")
             _run(["ariyan_parallel_app.py"])
+            _pause()
 
 
 def _show_pool():
@@ -358,25 +384,25 @@ def _pick(valid):
 
 
 MENU = [
-    ("1", "Guild Glory", "bots, like, join, play", _run_squad),
-    ("2", "Like a profile", "sub menu", _like_submenu),
-    ("3", "Check my likes", "like count", _check_likes),
-    ("4", "Make tokens", "sub menu", _tokens_submenu),
-    ("5", "Advanced", "sub menu", _other_submenu),
+    ("1", "Guild Glory", "bots, like, join, play", _run_squad, False),
+    ("2", "Like a profile", "sub menu", _like_submenu, True),
+    ("3", "Check my likes", "like count", _check_likes, False),
+    ("4", "Make tokens", "sub menu", _tokens_submenu, True),
+    ("5", "Advanced", "sub menu", _other_submenu, True),
 ]
 
 
 def main():
-    _banner()
     while True:
-        print()
-        _show_menu("GOJO v8", [(k, n, d) for k, n, d, _f in MENU] +
+        _clear()
+        _banner()
+        _show_menu("GOJO v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
         choice = _pick(["0", "1", "2", "3", "4", "5"])
         if choice == "0":
             _out("Bye.", style="green")
             return
-        for key, _name, _desc, fn in MENU:
+        for key, _name, _desc, fn, is_submenu in MENU:
             if choice == key:
                 try:
                     fn()
@@ -384,6 +410,10 @@ def main():
                     pass
                 except Exception as e:
                     _out(f"Error: {type(e).__name__}: {e}", style="red")
+                if not is_submenu:
+                    # Sub-menus pause after their own actions; going Back
+                    # from one needs no extra Enter.
+                    _pause()
                 break
 
 
