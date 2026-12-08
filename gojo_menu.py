@@ -190,7 +190,13 @@ def _check_likes():
     _rule("Check my likes", style="cyan")
     uid = _ask("Profile UID", default=DEFAULT_UID)
     import aiohttp
+    import warnings
+
     _Orig = aiohttp.ClientSession
+    # Subclassing ClientSession is discouraged by aiohttp (it works,
+    # but prints a DeprecationWarning) — silence that one warning.
+    warnings.filterwarnings(
+        "ignore", message=".*ClientSession is discouraged.*")
 
     class _P(_Orig):
         def __init__(self, *a, **k):
