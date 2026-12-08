@@ -77,7 +77,10 @@ def _ensure_requirements():
             missing.append(name)
     if not missing:
         return
-    optional = {"psutil", "pydantic", "cryptography", "pytest"}
+    # fastapi + uvicorn are web-dashboard only (web_server.py, --web):
+    # the Termux run never imports them, and fastapi cannot install on
+    # Termux (pydantic-core has no Android wheel and will not build).
+    optional = {"psutil", "pydantic", "cryptography", "pytest", "fastapi", "uvicorn"}
     required = [m for m in missing if m not in optional]
     for _pkg in missing:
         if _pkg in optional:
