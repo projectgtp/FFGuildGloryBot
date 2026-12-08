@@ -16,6 +16,13 @@ import time
 from pathlib import Path
 from gojo_logging import get_logger
 
+# Live glory for the ticker (glory_live.py). Optional: if the file is
+# missing on an old checkout, the runner still works and shows "--".
+try:
+    import glory_live
+except Exception:
+    glory_live = None
+
 logger = get_logger(__name__)
 
 ROOT = Path(__file__).resolve().parent
@@ -231,6 +238,7 @@ async def _stop_squad(task_id, runner):
 
 async def _monitor(task_id, runner):
     last_log = None
+    last_refresh = 0.0
     while True:
         task = db.get_squad_task(task_id) or {}
         info = squad_runner.TELEMETRY.get("running_tasks", {}).get(task_id) or {}
@@ -238,6 +246,19 @@ async def _monitor(task_id, runner):
         if log and log != last_log:
             print(f"\n[{time.strftime('%H:%M:%S')}] {log}")
             last_log = log
+
+        # Live glory: refresh in the background every 60s, show the
+        # cached number in green. Never blocks the ticker.
+        if glory_live is not None:
+            now = time.time()
+            if now - last_refresh >= 60:
+                last_refresh = now
+                guild_id = task.get("guild_id") or "3092262952"
+                asyncio.create_task(glory_live.refresh(str(guild_id)))
+            total = glory_live.get_total()
+        else:
+            total = None
+        glory_txt = f"\033[92m{total}\033[0m" if total is not None else "--"
 
         deadline = info.get("deadline_at")
         if not deadline:
@@ -247,7 +268,7 @@ async def _monitor(task_id, runner):
         status = str(task.get("status") or "starting").upper()
         print(
             f"\r\033[2K[TERMUX] {status} | Round {info.get('round', 0)} | "
-            f"Glory: unknown (not measured) | Auto-stop {_fmt(remaining)}",
+            f"Glory: {glory_txt} | Auto-stop {_fmt(remaining)}",
             end="",
             flush=True,
         )
@@ -272,9 +293,11 @@ async def _run(task_id):
                 pass
 
     task = db.get_squad_task(task_id) or {}
-    # Audit C7: glory is not measured in this build; never print a number.
-    logger.info("Final status: %s | Glory: unknown (not measured) | Last log: %s",
+    # Glory is now read live from the server for the ticker (glory_live).
+    total = glory_live.get_total() if glory_live is not None else None
+    logger.info("Final status: %s | Glory: %s | Last log: %s",
                 task.get("status", "unknown"),
+                total if total is not None else "unknown",
                 task.get("log_message", ""))
 
 
