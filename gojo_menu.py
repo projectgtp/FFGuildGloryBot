@@ -14,6 +14,9 @@ Menu:
     5. Other (sub menu: bots & pool, check setup, dashboards)
     0. Exit
 
+Looks: uses Rich (colors, panels, lines) when installed
+(`pip install rich`); falls back to plain text when it is not.
+
 The menu loads .env itself, so the tools it starts inherit the keys —
 no `set -a; . ./.env` needed before running it. It never prints
 tokens or passwords; option 5 shows only uid, name and region.
@@ -32,19 +35,76 @@ from gojo_env import load_dotenv
 
 load_dotenv()
 
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.prompt import Prompt
+    from rich.table import Table
+
+    _RICH = True
+    console = Console()
+except ImportError:
+    _RICH = False
+    console = None
+
 DEFAULT_UID = "5722654114"
 DEFAULT_GUILD = "3092262952"
 POOL = "like_pool.json"
 TOKENS = "token_bd_new.json"
 
 
+def _out(text, style=None):
+    if _RICH:
+        console.print(text, style=style)
+    else:
+        print(text)
+
+
 def _ask(prompt, default=""):
+    if _RICH:
+        try:
+            return Prompt.ask(f"[cyan]{prompt}[/cyan]", default=default)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(0)
     try:
         v = input(f"{prompt} [{default}]: ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
         raise SystemExit(0)
     return v or default
+
+
+def _rule(title, style="cyan"):
+    if _RICH:
+        console.rule(f"[bold]{title}[/bold]", style=style)
+    else:
+        print(f"\n-- {title} --")
+
+
+def _show_menu(title, items):
+    """items: list of (key, name, desc)."""
+    if _RICH:
+        table = Table(show_header=False, box=None, padding=(0, 1, 0, 0))
+        table.add_column("key", style="bold yellow", width=3)
+        table.add_column("name", style="bold white")
+        table.add_column("desc", style="dim")
+        for key, name, desc in items:
+            table.add_row(key + ".", name, desc)
+        console.print(table)
+    else:
+        for key, name, desc in items:
+            print(f"{key}. {name} ({desc})" if desc else f"{key}. {name}")
+
+
+def _banner():
+    if _RICH:
+        console.print(
+            Panel("[bold cyan]GOJO v8[/bold cyan]\n"
+                  "[dim]Guild Glory  •  Likes  •  Tokens[/dim]",
+                  border_style="cyan", padding=(0, 2)))
+    else:
+        print("\n===== GOJO v8 =====")
 
 
 def _run(cmd, extra_env=None):
@@ -55,12 +115,12 @@ def _run(cmd, extra_env=None):
     try:
         return subprocess.run([sys.executable] + cmd, env=env).returncode
     except KeyboardInterrupt:
-        print("\nStopped.")
+        _out("\nStopped.", style="yellow")
         return 130
 
 
 def _run_squad():
-    print("\n-- Guild Glory --")
+    _rule("Guild Glory", style="green")
     fresh = _ask("Fresh bots? (y = create 4 new, n = use saved accounts)",
                  "y").lower().startswith("y")
     like = _ask("Like the profile? (y = like, n = already liked, skip)",
@@ -73,21 +133,19 @@ def _run_squad():
         cmd.append("--fresh")
     if not like:
         cmd.append("--no-like")
-    print(f"\nStarting (live log below): {' '.join(cmd)}\n")
+    _out(f"\nStarting (live log below): {' '.join(cmd)}\n", style="green")
     _run(cmd)
 
 
 def _like_submenu():
     while True:
-        print("\n-- Like a profile --")
-        print("1. Like with saved accounts")
-        print("2. Create accounts (how many) and save to pool")
-        print("0. Back")
-        try:
-            choice = input("\nPick: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nBack.")
-            return
+        _rule("Like a profile", style="magenta")
+        _show_menu("Like a profile", [
+            ("1", "Like with saved accounts", ""),
+            ("2", "Create accounts and save to pool", "how many you pick"),
+            ("0", "Back", ""),
+        ])
+        choice = _pick(["0", "1", "2"])
         if choice == "0":
             return
         if choice == "1":
@@ -97,29 +155,28 @@ def _like_submenu():
             cmd = ["like_system.py", "like", "--uid", uid, "--pool", pool]
             if count != "0":
                 cmd += ["--count", count]
-            print(f"\nStarting: {' '.join(cmd)}\n")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
             _run(cmd)
         elif choice == "2":
             count = _ask("How many accounts (10-9999)", "10")
             pool = _ask("Pool file", POOL)
             cmd = ["like_system.py", "create", "--count", count,
                    "--pool", pool]
-            print(f"\nStarting: {' '.join(cmd)}\n")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
             _run(cmd)
-        else:
-            print("Pick 0-2.")
 
 
 def _check_likes():
-    print("\n-- Check my likes --")
+    _rule("Check my likes", style="cyan")
     uid = _ask("Profile UID", DEFAULT_UID)
     pool_path = ROOT / POOL
     if not pool_path.exists():
-        print(f"No pool yet ({POOL}). Run option 2 first to make accounts.")
+        _out(f"No pool yet ({POOL}). Run option 2 first to make accounts.",
+             style="yellow")
         return
     pool = json.loads(pool_path.read_text())
     if not pool:
-        print(f"Pool is empty ({POOL}). Run option 2 first.")
+        _out(f"Pool is empty ({POOL}). Run option 2 first.", style="yellow")
         return
     import aiohttp
     _Orig = aiohttp.ClientSession
@@ -140,55 +197,52 @@ def _check_likes():
     try:
         got = asyncio.run(_read())
     except Exception as e:
-        print(f"Could not read profile: {type(e).__name__}: {e}")
+        _out(f"Could not read profile: {type(e).__name__}: {e}",
+             style="red")
         return
     if got:
-        print(f"Profile {got[2]} ({got[0]}): {got[1]} likes")
+        _out(f"Profile {got[2]} ({got[0]}): [bold]{got[1]}[/bold] likes",
+             style="green")
     else:
-        print("Could not read the profile (no answer from server).")
+        _out("Could not read the profile (no answer from server).",
+             style="red")
 
 
 def _tokens_submenu():
     while True:
-        print("\n-- Make tokens --")
-        print("1. Make new tokens (create accounts)")
-        print("2. Refresh tokens from saved accounts")
-        print("0. Back")
-        try:
-            choice = input("\nPick: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nBack.")
-            return
+        _rule("Make tokens", style="magenta")
+        _show_menu("Make tokens", [
+            ("1", "Make new tokens", "create accounts"),
+            ("2", "Refresh tokens from saved accounts", ""),
+            ("0", "Back", ""),
+        ])
+        choice = _pick(["0", "1", "2"])
         if choice == "0":
             return
         if choice == "1":
             count = _ask("How many tokens", "44")
             out = _ask("Save to", TOKENS)
             cmd = ["make_like_tokens.py", count, out]
-            print(f"\nStarting: {' '.join(cmd)}\n")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
             _run(cmd)
         elif choice == "2":
             pool = _ask("Pool file", POOL)
             cmd = ["like_system.py", "refresh", "--pool", pool]
-            print(f"\nStarting: {' '.join(cmd)}\n")
+            _out(f"\nStarting: {' '.join(cmd)}\n", style="green")
             _run(cmd)
-        else:
-            print("Pick 0-2.")
 
 
 def _other_submenu():
     while True:
-        print("\n-- Other --")
-        print("1. Show my bots & pool")
-        print("2. Check setup (READY?)")
-        print("3. Web dashboard (runs until Ctrl+C)")
-        print("4. Parallel dashboard (runs until Ctrl+C)")
-        print("0. Back")
-        try:
-            choice = input("\nPick: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nBack.")
-            return
+        _rule("Other", style="cyan")
+        _show_menu("Other", [
+            ("1", "Show my bots & pool", ""),
+            ("2", "Check setup", "READY?"),
+            ("3", "Web dashboard", "runs until Ctrl+C"),
+            ("4", "Parallel dashboard", "runs until Ctrl+C"),
+            ("0", "Back", ""),
+        ])
+        choice = _pick(["0", "1", "2", "3", "4"])
         if choice == "0":
             return
         if choice == "1":
@@ -197,17 +251,17 @@ def _other_submenu():
             print()
             _run(["main.py", "--check"])
         elif choice == "3":
-            print("\nStarting web dashboard (Ctrl+C to come back)...\n")
+            _out("\nStarting web dashboard (Ctrl+C to come back)...\n",
+                 style="green")
             _run(["web_server.py"])
         elif choice == "4":
-            print("\nStarting parallel dashboard (Ctrl+C to come back)...\n")
+            _out("\nStarting parallel dashboard (Ctrl+C to come back)...\n",
+                 style="green")
             _run(["ariyan_parallel_app.py"])
-        else:
-            print("Pick 0-4.")
 
 
 def _show_pool():
-    print("\n-- My bots & pool --")
+    _rule("My bots & pool", style="cyan")
     try:
         import gojo_storage
         accs = gojo_storage.load_json_file("account_bd.json", default=[])
@@ -215,58 +269,67 @@ def _show_pool():
             accs = accs.get("accounts") or []
     except Exception:
         accs = []
-    print(f"Squad accounts (account_bd.json): {len(accs)}")
+    _out(f"Squad accounts (account_bd.json): [bold]{len(accs)}[/bold]")
     for a in accs[-10:]:
-        print(f"  {a.get('name')}  uid {a.get('uid')}")
+        _out(f"  {a.get('name')}  uid {a.get('uid')}")
     pool_path = ROOT / POOL
     if pool_path.exists():
         pool = json.loads(pool_path.read_text())
-        print(f"Like pool ({POOL}): {len(pool)} accounts")
+        _out(f"Like pool ({POOL}): [bold]{len(pool)}[/bold] accounts")
         for a in pool[-10:]:
-            print(f"  {a.get('nickname')}  uid {a.get('uid')}  "
-                  f"region {a.get('region')}")
+            _out(f"  {a.get('nickname')}  uid {a.get('uid')}  "
+                 f"region {a.get('region')}")
     else:
-        print(f"Like pool ({POOL}): none yet — run option 2.")
-    print("(Tokens and passwords are never shown.)")
+        _out(f"Like pool ({POOL}): none yet — run option 2.",
+             style="yellow")
+    _out("(Tokens and passwords are never shown.)", style="dim")
+
+
+def _pick(valid):
+    if _RICH:
+        try:
+            return Prompt.ask("[bold]Pick[/bold]", choices=valid,
+                              show_choices=False)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(0)
+    try:
+        return input("\nPick: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise SystemExit(0)
 
 
 MENU = [
-    ("1", "Guild Glory (create bots or use existing, like profile or "
-          "already liked, join guild, play)",
-     _run_squad),
-    ("2", "Like a profile (sub menu)", _like_submenu),
-    ("3", "Check my likes (read a profile's like count)", _check_likes),
-    ("4", "Make tokens (sub menu)", _tokens_submenu),
-    ("5", "Other (sub menu)", _other_submenu),
+    ("1", "Guild Glory",
+     "create bots or use existing, like profile or already liked, "
+     "join guild, play", _run_squad),
+    ("2", "Like a profile", "sub menu", _like_submenu),
+    ("3", "Check my likes", "read a profile's like count", _check_likes),
+    ("4", "Make tokens", "sub menu", _tokens_submenu),
+    ("5", "Other", "sub menu", _other_submenu),
 ]
 
 
 def main():
-    print("\n===== GOJO v8 =====")
+    _banner()
     while True:
         print()
-        for key, label, _fn in MENU:
-            print(f"{key}. {label}")
-        print("0. Exit")
-        try:
-            choice = input("\nPick: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nBye.")
-            return
+        _show_menu("GOJO v8", [(k, n, d) for k, n, d, _f in MENU] +
+                   [("0", "Exit", "")])
+        choice = _pick(["0", "1", "2", "3", "4", "5"])
         if choice == "0":
-            print("Bye.")
+            _out("Bye.", style="green")
             return
-        for key, _label, fn in MENU:
+        for key, _name, _desc, fn in MENU:
             if choice == key:
                 try:
                     fn()
                 except SystemExit:
                     pass
                 except Exception as e:
-                    print(f"Error: {type(e).__name__}: {e}")
+                    _out(f"Error: {type(e).__name__}: {e}", style="red")
                 break
-        else:
-            print("Pick 0-5.")
 
 
 if __name__ == "__main__":
