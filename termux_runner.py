@@ -270,6 +270,27 @@ def main():
     # Audit M6 (2026-12-08): load .env here too, not only via main.py.
     from gojo_env import load_dotenv
     load_dotenv()
+    # LIVE-RUN FIX 2026-12-08: this VM's DNS returns fake 198.18.x.x IPs
+    # for Garena hosts and direct :443 TLS is intercepted, so the bot must
+    # reach Garena through the local egress bridge (127.0.0.1:8888, set via
+    # http_proxy/https_proxy env). requests/httpx honour that env, but
+    # aiohttp defaults trust_env=False, so every aiohttp MajorLogin died
+    # with ClientConnectorSSLError while the requests path worked. Proven
+    # by direct test on the same payload: as-is fails, trust_env=True
+    # succeeds (1.2s, parsed response). Force trust_env on for every
+    # aiohttp session in this runner process only.
+    try:
+        import aiohttp as _aiohttp
+        _OrigSession = _aiohttp.ClientSession
+
+        class _ProxiedSession(_OrigSession):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("trust_env", True)
+                super().__init__(*args, **kwargs)
+
+        _aiohttp.ClientSession = _ProxiedSession
+    except Exception:
+        pass
     parser = argparse.ArgumentParser(
         description="GOJO SQUAD OS — direct Termux runner (no webpage)"
     )
