@@ -27,10 +27,16 @@ REQUIRED_ENV = {
     "GOJO_KEYSTREAM_HEX": 32,
 }
 REQUIRED_MODULES = [
-    "httpx", "requests", "aiohttp", "urllib3", "fastapi", "uvicorn",
+    "httpx", "requests", "aiohttp", "urllib3",
     "colorama", "Crypto", "google.protobuf", "protobuf_decoder",
     "google_play_scraper",
 ]
+# Web-dashboard only (web_server.py, --web mode). The Termux run never
+# imports them, and on Termux fastapi pulls pydantic, whose pydantic-core
+# has no Android wheel and fails to build from source (no Rust target
+# for aarch64-linux-android; `pkg install python-pydantic` does not
+# exist). So they only warn here instead of failing the check.
+OPTIONAL_MODULES = ["fastapi", "uvicorn"]
 PROJECT_MODULES = [
     "db", "squad_runner", "termux_runner", "web_server", "app",
     "nggl_core", "br_engine", "br_shared", "gojo_secrets",
@@ -102,6 +108,12 @@ def run_check():
         lines.append(f"[{'OK' if spec else 'FAIL'}]   module {mod}: {'found' if spec else 'MISSING - install requirements.txt'}")
         if not spec:
             ok = False
+    for mod in OPTIONAL_MODULES:
+        try:
+            spec = importlib.util.find_spec(mod)
+        except (ImportError, ModuleNotFoundError, ValueError):
+            spec = None
+        lines.append(f"[{'OK' if spec else 'WARN'}]   module {mod}: {'found' if spec else 'MISSING - web dashboard only, Termux run does not need it'}")
     for mod in PROJECT_MODULES:
         path = ROOT / (mod + ".py")
         lines.append(f"[{'OK' if path.exists() else 'FAIL'}]   project {mod}.py: {'found' if path.exists() else 'MISSING'}")
