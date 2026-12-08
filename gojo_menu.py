@@ -11,7 +11,7 @@ Menu:
     2. Like a profile (sub menu: saved accounts / create accounts)
     3. Check my likes (read a profile's like count)
     4. Make tokens (sub menu: new tokens / refresh from saved)
-    5. Other (sub menu: bots & pool, check setup, dashboards)
+    5. Advanced (sub menu: bots & pool, check setup, dashboards)
     0. Exit
 
 Looks: uses Rich (colors, panels, lines) when installed
@@ -291,8 +291,8 @@ def _tokens_submenu():
 
 def _other_submenu():
     while True:
-        _rule("Other", style="cyan")
-        _show_menu("Other", [
+        _rule("Advanced", style="cyan")
+        _show_menu("Advanced", [
             ("1", "Show my bots & pool", ""),
             ("2", "Check setup", "READY?"),
             ("3", "Web dashboard", "runs until Ctrl+C"),
@@ -358,13 +358,11 @@ def _pick(valid):
 
 
 MENU = [
-    ("1", "Guild Glory",
-     "create bots or use existing, like profile or already liked, "
-     "join guild, play", _run_squad),
+    ("1", "Guild Glory", "bots, like, join, play", _run_squad),
     ("2", "Like a profile", "sub menu", _like_submenu),
-    ("3", "Check my likes", "read a profile's like count", _check_likes),
+    ("3", "Check my likes", "like count", _check_likes),
     ("4", "Make tokens", "sub menu", _tokens_submenu),
-    ("5", "Other", "sub menu", _other_submenu),
+    ("5", "Advanced", "sub menu", _other_submenu),
 ]
 
 
