@@ -3,9 +3,8 @@ limit persistence, and atomic squad-task + token deduction.
 
 Uses a temp gojo.db only. No network, no bot, no real accounts.
 """
-import os
+import sqlite3
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +28,26 @@ def test_session_expiry_and_logout(tmp_path, monkeypatch):
     token = user["session_token"]
     assert db.get_user_by_session_token(token) is not None
     assert db.invalidate_user_session(user["id"]) is True
+    assert db.get_user_by_session_token(token) is None
+
+
+def test_expired_session_token_returns_none(tmp_path, monkeypatch):
+    """Audit L5: session expiry itself (not just logout) must be
+    enforced — a token whose session_expires_at is in the past must
+    not authenticate, even though the token string is still stored."""
+    db_path = _use_tmp_db(tmp_path, monkeypatch)
+    user = db.create_user("dave", "password123", initial_tokens=0)
+    token = user["session_token"]
+    assert db.get_user_by_session_token(token) is not None
+    # Expire the session directly in the DB (past timestamp, same
+    # "%Y-%m-%d %H:%M:%S" format db.py writes).
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "UPDATE users SET session_expires_at = ? WHERE id = ?",
+        ("2000-01-01 00:00:00", user["id"]),
+    )
+    conn.commit()
+    conn.close()
     assert db.get_user_by_session_token(token) is None
 
 

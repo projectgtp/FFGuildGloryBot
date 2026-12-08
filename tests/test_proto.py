@@ -3,38 +3,36 @@
 Covers proto/my_message.proto -> my_message_pb2.py and
 proto/FYTFF.proto -> FYTFF_pb2.py, both generated with protoc 25.1.
 
-These tests need `protobuf` installed (requirements.txt). They do NOT
-run in the audit VM (protobuf is not installed there and pip is not
-run) — CI installs requirements and runs them. They use dummy values
-only: no live server, no real accounts, no project engine code is
-imported (BR_HEX is read by parsing ariyan_br_engine.py as text with
-ast, never by importing it).
+These tests REQUIRE `protobuf` (requirements.txt). There is deliberately
+no `pytest.importorskip("google.protobuf")` here: if protobuf is missing
+or broken, these tests must FAIL (red CI), not silently skip — a skip
+previously hid a missing-protobuf regression as a green run (audit M13).
+
+The captured BR packet lives in tests/br_hex.txt (data only, not code),
+extracted byte-identical from the BR_HEX constant that used to live in
+ariyan_br_engine.py (1285 bytes, sha256
+8e6f8e88e1d5ff60db525b256e3fe0b0e89f34a421462bf853a7aa0366b5347f).
+Reading it from a fixture keeps this test independent of that engine
+file, which is being quarantined by another workstream. These tests use
+dummy values only: no live server, no real accounts, no project engine
+code is imported.
 """
-import ast
 import sys
 from pathlib import Path
 
-import pytest
+# Hard requirement: fail, don't skip (see module docstring).
+import google.protobuf  # noqa: F401
+
+assert google.protobuf.__name__ == "google.protobuf"
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-protobuf = pytest.importorskip("google.protobuf")
-
 
 def _br_hex_bytes():
-    """Captured StartMatch packet from ariyan_br_engine.py, read as text."""
-    tree = ast.parse((ROOT / "ariyan_br_engine.py").read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "BR_HEX"
-            and isinstance(node.value, ast.Constant)
-        ):
-            return bytes.fromhex(node.value.value)
-    raise AssertionError("BR_HEX not found in ariyan_br_engine.py")
+    """Captured StartMatch packet, from the tests/br_hex.txt fixture."""
+    text = (ROOT / "tests" / "br_hex.txt").read_text(encoding="utf-8").strip()
+    return bytes.fromhex(text)
 
 
 def test_my_message_roundtrip_dummy():
