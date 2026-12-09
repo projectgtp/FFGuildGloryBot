@@ -12,6 +12,7 @@ Menu:
     3. Check my likes (read a profile's like count)
     4. Make tokens (sub menu: new tokens / refresh from saved)
     5. Advanced (sub menu: bots & pool, check setup, dashboards)
+    6. Clash Squad (4 bots, mode 15 — Squad CS Bot, unproven on phone)
     0. Exit
 
 Looks: uses Rich (colors, panels, lines) when installed
@@ -165,6 +166,53 @@ def _run_squad():
         cmd.append("--fresh")
     if not like:
         cmd.append("--no-like")
+    _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
+         style="bold green")
+    _run(cmd)
+
+
+def _clash_squad():
+    """Clash Squad — runs the real Squad CS Bot, nothing invented.
+
+    Entry: homer_player/skilluse.py main() — "Squad CS Bot — FINAL v3".
+    game_mode defaults to 15 (Clash Squad) in build_join_match_startup /
+    run_match_once, team-code squad join, play_game over UDP.
+    Checks first, in plain language, so a missing piece never looks
+    like a silent failure: the CS runner reads its own account file
+    (homer_player/accounts.json, not account_bd.json) and imports
+    protobuf_decoder at the top, so both must be there first.
+    """
+    _rule("Clash Squad", style="green")
+    _out("Squad CS Bot v3 — 4 bots, mode 15. Not proven on phone yet.",
+         style="yellow")
+    cs_accounts = ROOT / "homer_player" / "accounts.json"
+    count = 0
+    if cs_accounts.exists():
+        try:
+            data = json.loads(cs_accounts.read_text())
+            count = len(data) if isinstance(data, list) else 0
+        except Exception:
+            count = 0
+    if count < 4:
+        _out("Not ready: homer_player/accounts.json needs 4+ accounts "
+             f"(has {count}).", style="red")
+        _out("That file is the CS runner's own account list — it is not "
+             "account_bd.json. Add accounts there first, then try again.",
+             style="dim")
+        _pause()
+        return
+    import importlib.util
+    if importlib.util.find_spec("protobuf_decoder") is None:
+        _out("Not ready: the protobuf_decoder package is missing "
+             "(skilluse.py imports it).", style="red")
+        _pause()
+        return
+    region = _ask("Region", default="BD")
+    guild = _ask("Guild ID", default=DEFAULT_GUILD)
+    matches = _ask("Matches to play", default="1",
+                   hint="1 = one test match, 0 = keep playing")
+    cmd = ["homer_player/skilluse.py", "--region", region,
+           "--squads", "1", "--clan", guild, "--matches", matches]
     _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
          style="bold green")
     _run(cmd)
@@ -389,6 +437,7 @@ MENU = [
     ("3", "Check my likes", "like count", _check_likes, False),
     ("4", "Make tokens", "sub menu", _tokens_submenu, True),
     ("5", "Advanced", "sub menu", _other_submenu, True),
+    ("6", "Clash Squad", "4 bots, mode 15", _clash_squad, False),
 ]
 
 
@@ -398,7 +447,7 @@ def main():
         _banner()
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
-        choice = _pick(["0", "1", "2", "3", "4", "5"])
+        choice = _pick(["0", "1", "2", "3", "4", "5", "6"])
         if choice == "0":
             _out("Bye.", style="green")
             return

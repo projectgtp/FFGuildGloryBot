@@ -63,7 +63,13 @@ SECTIONS = [
         ("Parallel mode, 4 bots at once", DONE,
          "Most important part, proven"),
         ("Clash Squad start", IN_CODE,
-         "Start packet (mode 15) + gameplay code in homer_player/, never run on phone"),
+         "Squad CS Bot v3: homer_player/skilluse.py main() — game_mode 15 "
+         "default, team-code squad join, play_game over UDP. Launch: "
+         "gojo_menu.py option 6. Never run on phone. Needs "
+         "homer_player/accounts.json with 4+ accounts (file does not exist yet)."),
+        ("Clash Squad launch from Hub", TO_BUILD,
+         "Dashboard launch-squad accepts mode CS, but squad_runner.py "
+         "falls back to BR Ranked — no CS task path yet. Use the menu."),
         ("Lone Wolf start", IN_CODE,
          "Start packet (mode 43) in homer_player/config.py, never run on phone"),
         ("Create custom team", IN_CODE,
@@ -140,6 +146,9 @@ NOTES = [
     "ARIYANFF proto — packet 59% missing, cannot finish safely.",
     "infoClan proto — field numbers guessed, not proven from a packet.",
     "New-account creation on phone — last run reused saved accounts.",
+    "homer_player/homer_worker.py run() cannot run: anugl_match_engine.py "
+    "was deleted, so the CS worker transport is missing — the Squad CS Bot "
+    "(skilluse.py) is the only CS runner.",
 ]
 
 # --- Live Bot View: take over ---

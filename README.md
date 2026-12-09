@@ -695,3 +695,51 @@ FastAPI TestClient: same three routes, all 200. No live server was
 run, no match/account code was run, nothing was pushed.
 Phone test still needed: open the page on the phone, check the
 live view while a squad runs, and try Stop squad.
+
+## Clash Squad (2026-12-09, step 2)
+
+Clash Squad is now reachable from the menu — option 6. It runs the
+real Squad CS Bot, nothing invented:
+
+    python main.py            # menu, pick 6
+    # or: python homer_player/skilluse.py --region BD --squads 1 \
+    #        --clan 3092262952 --matches 1
+
+What it runs, exactly: `homer_player/skilluse.py` `main()` →
+`main_async()` → `run_match_once()` — "Squad CS Bot — FINAL v3".
+game_mode defaults to 15 (Clash Squad) in
+`build_join_match_startup` / `run_match_once` (the server's
+match_info field 7, or 15 when absent), team-code squad join
+(`br_start_squad_pkt` / `br_join_team_pkt`), then `play_game`
+over UDP. Start packet helper: `homer_player/tools.py`
+`clash_start_packet()` (`config.Clash_Mode = 15`); in-match
+movement + Homer: `homer_player/cs_gameplay.py` `CSGameplay.tick()`.
+
+Before it runs, the menu checks two things and says so plainly
+instead of failing silently:
+- `homer_player/accounts.json` must hold 4+ accounts — that file
+  is the CS runner's own list, it is **not** `account_bd.json`,
+  and it does not exist yet. Add accounts there first.
+- `protobuf_decoder` must be installed — `skilluse.py` imports
+  it at the top. (It is in the project's `.venv` here.)
+
+What is **not** wired, on purpose:
+- **No Hub launch button.** The dashboard's launch-squad already
+  accepts mode `CS`, but `squad_runner.py` `execute_squad_pipeline`
+  falls back to BR Ranked and only logs it — a Hub CS button today
+  would run BR while saying CS. So the Features page lists
+  "Clash Squad launch from Hub" as **To build**, and the menu is
+  the only launch. The old README note "CS mode is not implemented
+  (audit M23)" still describes that dashboard path.
+- **No `homer_worker.py` path.** `homer_player/homer_worker.py`
+  `run()` raises: `anugl_match_engine.py` was deleted, so its CS
+  worker transport is missing. `skilluse.py` is the only CS runner.
+
+Status: **In code, never proven on phone.** The menu option, the
+Features entry, and this section were verified statically only
+(`ast.parse`, Flask test_client `GET /features` 200, menu draws
+under a pty and stops at the missing accounts file). No live server
+was run, no match/account code was run, nothing was pushed.
+Phone test still needed: put 4 accounts in
+`homer_player/accounts.json`, pick menu option 6 with 1 match,
+and check a real Clash Squad match starts.
