@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GOJO v8 - multi-file launcher (thin entry point, no extraction).
+"""GOODx v8 - multi-file launcher (thin entry point, no extraction).
 
 Replaces the old single-file wrapper. The embedded files are already
 on disk in this folder, so there is no temp-dir extraction and no
@@ -14,10 +14,10 @@ Usage:
     python main.py --gen
     python main.py --homer
     python main.py --check          # Validate env vars, imports, missing modules (no launch)
-    python main.py --parallel       # Ariyan parallel dashboard (ariyan_parallel_app.py)
+    python main.py --parallel       # parallel dashboard (ariyan_parallel_app.py)
     python main.py --multi          # Alias for --parallel
 
-    --parallel / --multi were restored 2026-12-08: the Ariyan parallel
+    --parallel / --multi were restored 2026-12-08: the parallel
     stack (ariyan_parallel_app.py + ariyan_br_engine.py) was quarantined
     that morning (audit C8) and has since been rebuilt — its gameplay
     modules (game.py, thunderFF_pb2, ARIYANFF_pb2, infoClan_pb2) are
@@ -84,7 +84,7 @@ def main() -> None:
         # FastAPI is not installed (e.g. Termux: pydantic-core needs
         # Rust and cannot be built) - use the Flask version instead.
         # Same routes, same JSON shapes.
-        print("[GOJO] FastAPI not found - using the Flask dashboard (web_flask.py).")
+        print("[GOODx] FastAPI not found - using the Flask dashboard (web_flask.py).")
         target = ROOT / "web_flask.py"
     sys.argv = [str(target)] + rest
     runpy.run_path(str(target), run_name="__main__")

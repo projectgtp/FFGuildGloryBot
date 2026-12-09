@@ -545,7 +545,7 @@ class AccountGenerator:
     run_in_executor (plain sync context) as::
 
         AccountGenerator.generate_batch(
-            count=count, region=region, prefix="ARIYAN",
+            count=count, region=region, prefix="Goodx",
             active_mode=True, callback=_prog)
 
     Returns a list of account dicts (possibly shorter than `count` when
@@ -587,13 +587,13 @@ class AccountGenerator:
         return acc
 
     @classmethod
-    def generate_batch(cls, count=4, region="IND", prefix="ARIYAN",
+    def generate_batch(cls, count=4, region="IND", prefix="Goodx",
                        active_mode=True, callback=None, password_prefix=None):
         """Generate `count` guest accounts in `region`.
 
         `prefix` is both the in-game name prefix and the password prefix,
-        so accounts come out as name "ARIYAN<superscript digits>" (via
-        generate_random_name) and password "ARIYAN_<16 hex>".
+        so accounts come out as name "Goodx<superscript digits>" (via
+        generate_random_name) and password "Goodx_<16 hex>".
         `password_prefix` overrides the password prefix only, when given.
         Each slot is tried up to MAX_ATTEMPTS_PER_ACCOUNT times (mirroring
         gojox_gen.generate_squad's retry-until-it-works shape, but bounded
@@ -606,7 +606,7 @@ class AccountGenerator:
         if count <= 0:
             raise ValueError("count must be a positive integer")
         region = str(region or "IND").upper()
-        prefix = str(prefix or "ARIYAN")
+        prefix = str(prefix or "Goodx")
         pw_prefix = str(password_prefix) if password_prefix else prefix
 
         accounts = []

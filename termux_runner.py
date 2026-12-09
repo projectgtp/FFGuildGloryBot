@@ -327,7 +327,7 @@ def main():
     except Exception:
         pass
     parser = argparse.ArgumentParser(
-        description="GOJO SQUAD OS — direct Termux runner (no webpage)"
+        description="GOODx SQUAD OS — direct Termux runner (no webpage)"
     )
     parser.add_argument("--region", help="Server region, e.g. IND, BD, ID")
     parser.add_argument("--guild", "--guild-id", dest="guild_id", help="Target guild ID (numbers)")
@@ -344,7 +344,7 @@ def main():
     squad_runner.SQUAD_AUTO_STOP_SECONDS = int(args.hours * 3600)
     squad_runner.SKIP_LIKE = bool(args.no_like)
 
-    logger.info("GOJO SQUAD OS - TERMUX DIRECT (NO WEBPAGE) | Real 4-bot squad | Homer skill | 24H auto-stop")
+    logger.info("GOODx SQUAD OS - TERMUX DIRECT (NO WEBPAGE) | Real 4-bot squad | Homer skill | 24H auto-stop")
 
     region = (args.region or _ask("Region [IND]: ", "IND")).strip().upper()
     guild_id = (args.guild_id or _ask("Guild ID (numbers only): ")).strip()

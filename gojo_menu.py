@@ -1,4 +1,4 @@
-"""GOJO v8 menu — pick what to do, no flags to remember.
+"""GOODx v8 menu — pick what to do, no flags to remember.
 
 Run it:
     python3 main.py            # menu (default, no args)
@@ -130,11 +130,11 @@ def _show_menu(title, items):
 def _banner():
     if _RICH:
         console.print(
-            Panel("[bold cyan]GOJO v8[/bold cyan]\n"
+            Panel("[bold cyan]GOODx v8[/bold cyan]\n"
                   "[dim]Guild Glory  •  Likes  •  Tokens[/dim]",
                   border_style="cyan", padding=(0, 2)))
     else:
-        print("\n===== GOJO v8 =====")
+        print("\n===== GOODx v8 =====")
 
 
 def _run(cmd, extra_env=None):
@@ -396,7 +396,7 @@ def main():
     while True:
         _clear()
         _banner()
-        _show_menu("GOJO v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
+        _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
         choice = _pick(["0", "1", "2", "3", "4", "5"])
         if choice == "0":

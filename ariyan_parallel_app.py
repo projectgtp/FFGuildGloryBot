@@ -5,8 +5,8 @@ from gojo_logging import get_logger
 
 logger = get_logger(__name__)
 # ==============================================================================
-#  ARIYAN BR RANK GLORY — Master Web System & Core Automation
-#  Brand: ARIYAN | Mode: Battle Royale (BR Rank Glory) | Architecture: AIOHTTP Web
+#  GOODx BR RANK GLORY — Master Web System & Core Automation
+#  Brand: GOODx | Mode: Battle Royale (BR Rank Glory) | Architecture: AIOHTTP Web
 # ==============================================================================
 
 import asyncio
@@ -224,19 +224,19 @@ def print_colored(text: str, color: str = Colors.WHITE):
 
 
 def print_success(text: str):
-    print_colored(f"[ARIYAN ✓] {text}", Colors.GREEN)
+    print_colored(f"[GOODx ✓] {text}", Colors.GREEN)
 
 
 def print_error(text: str):
-    print_colored(f"[ARIYAN ✗] {text}", Colors.RED)
+    print_colored(f"[GOODx ✗] {text}", Colors.RED)
 
 
 def print_warning(text: str):
-    print_colored(f"[ARIYAN !] {text}", Colors.YELLOW)
+    print_colored(f"[GOODx !] {text}", Colors.YELLOW)
 
 
 def print_info(text: str):
-    print_colored(f"[ARIYAN i] {text}", Colors.CYAN)
+    print_colored(f"[GOODx i] {text}", Colors.CYAN)
 
 
 # ==================== BOT STATE ====================
@@ -1749,7 +1749,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                                 "uid": str(uid),
                                 "password": password or str(acc.get("password")),
                                 "account_id": str(acc.get("account_id") or uid),
-                                "nickname": acc.get("name") or f"ARIYAN_{str(uid)[-4:]}",
+                                "nickname": acc.get("name") or f"Goodx_{str(uid)[-4:]}",
                                 "region": (region_override or acc.get("region") or region).upper(),
                                 "level": int(acc.get("level", 2) or 2),
                                 "exp": int(acc.get("exp", 48) or 48),
@@ -1854,7 +1854,7 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                     return v["data"]
                 return v if v is not None else d
 
-            nickname = _gf(4) or f"ARIYAN_{str(uid)[-4:]}"
+            nickname = _gf(4) or f"Goodx_{str(uid)[-4:]}"
             level = int(_gf(6, 1) or 1)
             exp = int(_gf(7, 0) or 0)
             likes = int(_gf(8, 0) or 0)
@@ -1899,7 +1899,7 @@ async def refresh_account_profile(account_data_or_uid: Any):
 #================ ACCOUNT WORKER & SQUAD COORDINATION ====================
 run_account_worker = br_engine.run_account_worker
 account_loop_guest = br_engine.account_loop_guest
-async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "ARIYAN", owner_username: Optional[str] = None, group_id: Optional[str] = None):
+async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "Goodx", owner_username: Optional[str] = None, group_id: Optional[str] = None):
     bot_state.creating = True
     bot_state.create_progress = []
     bot_state.create_meta = {
@@ -1934,7 +1934,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             _prog("❌ Account generation unavailable: guest_generator could not be loaded (check the GOJO_* env vars are set).")
             bot_state.create_meta["active"] = False
             return []
-        _prog(f"🚀 [ARIYAN GENERATOR] Initializing Active Guest Generation ({count} bots, Region: {region})...")
+        _prog(f"🚀 [GOODx GENERATOR] Initializing Active Guest Generation ({count} bots, Region: {region})...")
         bot_state.create_meta["step"] = 2
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
         loop = asyncio.get_running_loop()
@@ -2006,7 +2006,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 "uid": uid_s,
                 "password": str(a["password"]),
                 "account_id": str(a.get("account_id") or uid_s),
-                "nickname": str(a.get("name") or a.get("nickname") or f"ARIYAN_{uid_s[-4:]}"),
+                "nickname": str(a.get("name") or a.get("nickname") or f"Goodx_{uid_s[-4:]}"),
                 "region": region,
                 "level": int(a.get("level", 2) or 2),
                 "exp": int(a.get("exp", 48) or 48),
@@ -2048,7 +2048,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             acc_id_s = str(a.get("account_id") or uid_s)
             bot_state.register_account(
                 uid=acc_id_s,
-                nickname=str(a.get("name") or a.get("nickname") or f"ARIYAN_{uid_s[-4:]}"),
+                nickname=str(a.get("name") or a.get("nickname") or f"Goodx_{uid_s[-4:]}"),
                 region=region,
                 level=int(a.get("level", 2) or 2),
                 exp=int(a.get("exp", 48) or 48),
@@ -2069,7 +2069,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             await asyncio.sleep(0.2)
 
         bot_state.create_meta["stage_text"] = f"Group ready · {len(accounts)}/{count} bots live!"
-        _prog(f"🎉 All {len(accounts)} ARIYAN BR Rank Glory bots active & matchmaking!")
+        _prog(f"🎉 All {len(accounts)} GOODx BR Rank Glory bots active & matchmaking!")
         return accounts
 
     except Exception as e:
@@ -2086,7 +2086,7 @@ async def serve_index(request):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return aiohttp.web.Response(text=f.read(), content_type="text/html")
-    return aiohttp.web.Response(text="<h1>ARIYAN CONTROL CENTER</h1><p>index.html not found</p>", content_type="text/html")
+    return aiohttp.web.Response(text="<h1>GOODx CONTROL CENTER</h1><p>index.html not found</p>", content_type="text/html")
 
 
 async def serve_dashboard(request):
@@ -2094,7 +2094,7 @@ async def serve_dashboard(request):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return aiohttp.web.Response(text=f.read(), content_type="text/html")
-    return aiohttp.web.Response(text="<h1>ARIYAN GLORY DASHBOARD</h1><p>dashboard.html not found</p>", content_type="text/html")
+    return aiohttp.web.Response(text="<h1>GOODx GLORY DASHBOARD</h1><p>dashboard.html not found</p>", content_type="text/html")
 
 
 async def serve_login(request):
@@ -2102,7 +2102,7 @@ async def serve_login(request):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return aiohttp.web.Response(text=f.read(), content_type="text/html")
-    return aiohttp.web.Response(text="<h1>ARIYAN GLORY LOGIN</h1><p>login.html not found</p>", content_type="text/html")
+    return aiohttp.web.Response(text="<h1>GOODx GLORY LOGIN</h1><p>login.html not found</p>", content_type="text/html")
 
 
 async def serve_admin(request):
@@ -2110,11 +2110,11 @@ async def serve_admin(request):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return aiohttp.web.Response(text=f.read(), content_type="text/html")
-    return aiohttp.web.Response(text="<h1>ARIYAN GLORY ADMIN</h1><p>admin.html not found</p>", content_type="text/html")
+    return aiohttp.web.Response(text="<h1>GOODx GLORY ADMIN</h1><p>admin.html not found</p>", content_type="text/html")
 
 
 async def api_ping(request):
-    return aiohttp.web.json_response({"pong": True, "app": "ARIYAN BR RANK GLORY", "version": "OB55"})
+    return aiohttp.web.json_response({"pong": True, "app": "GOODx BR RANK GLORY", "version": "OB55"})
 
 
 async def api_stats(request):
@@ -2237,8 +2237,8 @@ async def api_create_team(request):
         if bot_state.creating:
             return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
         count = max(1, min(4, count))
-        asyncio.create_task(create_four_accounts(region, clan_id, count, "ARIYAN"))
-        return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} ARIYAN bots for {region}..."})
+        asyncio.create_task(create_four_accounts(region, clan_id, count, "Goodx"))
+        return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} GOODx bots for {region}..."})
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
@@ -2514,7 +2514,7 @@ async def api_start_guild(request):
         "at": time.time()
     })
     save_users(users)
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "ARIYAN", owner_username=s["username"]))
+    asyncio.create_task(create_four_accounts(region, guild_id, count, "Goodx", owner_username=s["username"]))
     return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
 
 
@@ -2568,7 +2568,7 @@ async def api_teams(request):
             bots_live.append({
                 "uid": str(live.get("uid") or gid),
                 "auth_uid": auid,
-                "nickname": live.get("nickname") or a.get("nickname") or f"ARIYAN_{auid[-4:]}",
+                "nickname": live.get("nickname") or a.get("nickname") or f"Goodx_{auid[-4:]}",
                 "status": st,
                 "is_paused": paused,
                 "active_matches": am,
@@ -2713,7 +2713,7 @@ async def api_squad_info(request):
             account_id = str(a.get("account_id", "")).strip()
             acc_info = bot_state.get_account(auth_uid) or bot_state.get_account(account_id)
             token = acc_info.get("token") or (token_cache.get(auth_uid) or {}).get("token") or ""
-            nickname = acc_info.get("nickname") or a.get("nickname") or f"ARIYAN_{auth_uid[-4:]}"
+            nickname = acc_info.get("nickname") or a.get("nickname") or f"Goodx_{auth_uid[-4:]}"
             bots.append({
                 "nickname": nickname,
                 "account_id": account_id or auth_uid,
@@ -2997,7 +2997,7 @@ async def api_admin_create_coupon(request):
         return aiohttp.web.json_response({"ok": False, "error": "Unauthorized"})
     body = await request.json()
     credits = int(body.get("credits", 1))
-    code = "ARIYAN-" + secrets.token_hex(4).upper()
+    code = "GOODX-" + secrets.token_hex(4).upper()
     coupons = load_coupons()
     coupons[code] = {"credits": credits, "created": time.time(), "used_by": None}
     save_coupons(coupons)
@@ -3204,7 +3204,7 @@ async def _load_and_start_existing_bots() -> int:
                         "uid": uid,
                         "password": pwd,
                         "account_id": str(a.get("account_id") or uid),
-                        "nickname": str(a.get("nickname") or f"ARIYAN_{uid[-4:]}"),
+                        "nickname": str(a.get("nickname") or f"Goodx_{uid[-4:]}"),
                         "region": reg,
                         "level": int(a.get("level", 2) or 2),
                         "exp": int(a.get("exp", 48) or 48),
@@ -3294,7 +3294,7 @@ def _mini_banner():
     N = _NEO
     print(f"""{N.CYAN}{N.B}
    ╔═════════════════════════════════════════════════════════════╗
-   ║  {N.GOLD}⚡ A R I Y A N   S Q U A D   E N G I N E   v 2 . 0  ⚡{N.CYAN}     ║
+   ║  {N.GOLD}⚡ G O O D x   S Q U A D   E N G I N E   v 2 . 0  ⚡{N.CYAN}       ║
    ║  {N.VIOLET}▸ Account Generator · Auto Setup · BR Rank Glory{N.CYAN}           ║
    ╠═════════════════════════════════════════════════════════════╣
    ║  {N.EMERALD}Servers: BD / IND{N.CYAN}   │   {N.ICE}Auto: Bio · Banner · Homer{N.CYAN}        ║
@@ -3389,12 +3389,12 @@ _MINI_FIELD_22 = bytes.fromhex(
 
 def _mini_make_name():
     d = "".join(random.choice(string.digits) for _ in range(6))
-    return "Aʀɪʏᴀɴ" + "".join(_MINI_SUP[c] for c in d)
+    return "Goodx" + "".join(_MINI_SUP[c] for c in d)
 
 
 def _mini_gen_password():
     s = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(8))
-    return f"FOUK_BY_ARIYAN_{s}"
+    return f"FOUK_BY_GOODX_{s}"
 
 
 def _mini_sign(payload_str: str) -> str:
@@ -4102,7 +4102,7 @@ async def main():
                  str(a.get("region", "")).strip() or "BD",
                  str(a.get("clan_id", "")).strip() or None,
                  str(a.get("account_id") or a["uid"]),
-                 str(a.get("name") or f"ARIYAN_{str(a['uid'])[-4:]}"),
+                 str(a.get("name") or f"Goodx_{str(a['uid'])[-4:]}"),
                  int(a.get("level", 2) or 2),
                  int(a.get("exp", 48) or 48))
                 for a in wizard_extra
@@ -4118,7 +4118,7 @@ async def main():
                 (a["uid"], a["password"], a.get("region", "BD"),
                  a.get("clan_id") if str(a["uid"]) in failed_join_uids else None,
                  str(a.get("account_id") or a["uid"]),
-                 str(a.get("name") or f"ARIYAN_{str(a['uid'])[-4:]}"),
+                 str(a.get("name") or f"Goodx_{str(a['uid'])[-4:]}"),
                  int(a.get("level", 2) or 2),
                  int(a.get("exp", 48) or 48))
                 for a in created_accounts
@@ -4184,4 +4184,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print_warning("ARIYAN BR System stopped.")
+        print_warning("GOODx BR System stopped.")

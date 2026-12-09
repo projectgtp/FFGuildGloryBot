@@ -1,4 +1,4 @@
-"""Separate like system for GOJO (standalone, not part of the squad run).
+"""Separate like system for GOODx (standalone, not part of the squad run).
 
 Two jobs, one tool:
 
@@ -8,7 +8,7 @@ Two jobs, one tool:
   2. like — load the pool and like a target UID with those accounts,
      then read the target's count before/after and report the real delta.
 
-Usage (run from the gojo-v8 folder):
+Usage (run from the goodx-v8 folder):
 
   python3 like_system.py create --count 10 --pool like_pool.json
   python3 like_system.py like --uid 5722654114 --pool like_pool.json

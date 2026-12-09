@@ -80,8 +80,8 @@ from Crypto.Util.Padding import pad
 # no device_id/device_name POST, no server-supplied bio/prefix.
 # The licence check (_authenticate_vip_key) is separate and env-gated:
 # it runs only when CODEX_ROUTE_URL is set (see below).
-_DEFAULT_BIO = "[b][c][ffffff]CODEXGOJO"
-_DEFAULT_PREFIX = "GOJO_"
+_DEFAULT_BIO = "[b][c][ffffff]GOODxVAMPIRE"
+_DEFAULT_PREFIX = "Goodx_"
 # Licence-verify path appended to CODEX_ROUTE_URL when it is set.
 _LICENSE_VERIFY_PATH = "/api/verify_key"
 
@@ -120,12 +120,9 @@ def banner():
     print(f"""{C.CYAN}{C.BOLD}
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║                                                                              ║
-║  ██████╗  ██████╗      ██╗ ██████╗ ██╗  ██╗ ██████╗ ███████╗███╗   ██╗         ║
-║ ██╔════╝ ██╔═══██╗     ██║██╔═══██╗╚██╗██╔╝██╔════╝ ██╔════╝████╗  ██║         ║
-║ ██║  ███╗██║   ██║     ██║██║   ██║ ╚███╔╝ ██║  ███╗█████╗  ██╔██╗ ██║         ║
-║ ██║   ██║██║   ██║██   ██║██║   ██║ ██╔██╗ ██║   ██║██╔══╝  ██║╚██╗██║         ║
-║ ╚██████╔╝╚██████╔╝╚█████╔╝╚██████╔╝██╔╝ ██╗╚██████╔╝███████╗██║ ╚████║         ║
-║  ╚═════╝  ╚═════╝  ╚════╝  ╚═════╝ ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝         ║
+║                                                                              ║
+║                    ⚡  GOODx  GEN  ⚡                                          ║
+║                                                                              ║
 ║                                                                              ║
 ║                    👑 CREDIT : CODEZ SOLDIER                                 ║
 ║                    ⚡ GEN + ACTIVE + BIO SETTER                              ║
@@ -1147,7 +1144,7 @@ async def generate_one(sem, progress):
             "region": actual_region,
             "requested_region": REGION,
             "online_status": "ONLINE (TCP Bot Active - 5m)",
-            "bio_status": "SUCCESS (CODEXGOJO)",
+            "bio_status": "SUCCESS (GOODxVAMPIRE)",
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "credit": "Codez Soldier",
         }
