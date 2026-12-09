@@ -1,3 +1,13 @@
+# Audit B (2026-12-09): MajorloginResp_pb2 is old-style generated code
+# that fails under protobuf 4.x's default implementation ("Descriptors
+# cannot be created directly") unless this is set before google.protobuf
+# is imported. The lazy import in _decode_major_login_pb2 used to swallow
+# that ImportError and return (None, 0) — MajorLogin decoding silently
+# dead whenever nggl_core was imported without an entry point that set
+# this first (br_engine.py / app.py / gojo_menu.py already set it at
+# their tops; nggl_core did not). Set it here, first, like they do.
+import os as _os
+_os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 from gojo_secrets import HEX_KEY, API_KEY, KEYSTREAM, AES_KEY, AES_IV
 import gojo_endpoints as _endpoints
 # -*- coding: utf-8 -*-
@@ -401,8 +411,16 @@ async def safe_close_writer(writer):
     except Exception: pass
 
 # ═══════════════════════════ HTTP CLIENTS / KEYS ═══════════════════════════
-client = httpx.AsyncClient(timeout=10.0,
-    limits=httpx.Limits(max_connections=300, max_keepalive_connections=150))
+try:
+    client = httpx.AsyncClient(timeout=10.0,
+        limits=httpx.Limits(max_connections=300, max_keepalive_connections=150))
+except Exception:
+    # Hostile proxy env (e.g. bracketed IPv6 in NO_PROXY) breaks httpx's
+    # env parsing at construction time and would crash this import. Fall
+    # back to a direct client; the normal env path above is unchanged.
+    client = httpx.AsyncClient(timeout=10.0,
+        limits=httpx.Limits(max_connections=300, max_keepalive_connections=150),
+        trust_env=False)
 _LOGIN_SEMAPHORE = asyncio.Semaphore(4)
 
 headers = {
@@ -1243,6 +1261,35 @@ def major_login_error_metadata(content, content_type):
     return f'type={mime}, bytes={len(content)}, format={kind}, {extra}'
 
 
+def major_login_error_body_preview(content):
+    """Return a rejected MajorLogin body as plain text, or None.
+
+    The server answers a rejected MajorLogin with a short plain-text
+    error (the phone runs show 29 bytes, text/plain). That string is
+    the diagnosis — it names what Garena rejected — but until now it
+    was never printed, so every failure looked identical. Print it
+    only when it is provably safe: short (<=200 bytes), printable
+    ASCII, and containing no JWT marker and no credential keywords.
+    Anything else returns None and the metadata line stays the only
+    record. Never call this on a success body (it may hold a token).
+    """
+    if not content or len(content) > 200:
+        return None
+    try:
+        text = bytes(content).decode('ascii')
+    except (UnicodeDecodeError, TypeError):
+        return None
+    if not all(32 <= ord(ch) <= 126 or ch in '\r\n\t' for ch in text):
+        return None
+    low = text.lower()
+    if 'eyj' in low:
+        return None
+    for banned in ('token', 'password', 'secret', 'authorization', 'bearer', 'jwt', 'api-key', 'apikey'):
+        if banned in low:
+            return None
+    return text.strip() or None
+
+
 def _decode_major_login_pb2(content: bytes):
     """Parse MajorLoginRes protobuf across known header envelope offsets."""
     try:
@@ -1292,6 +1339,16 @@ async def major_login(payload, login_url, release_version, *, reference_profile=
                 if resp.status != 200:
                     print_error(f"[LOGIN] MajorLogin: HTTP {resp.status}")
                     print_error(f"[LOGIN] MajorLogin response: {major_login_error_metadata(content, resp.headers.get('Content-Type'))}")
+                    # The body is the diagnosis (a short plain-text error).
+                    # Print it when provably safe; never print tokens.
+                    _preview = major_login_error_body_preview(content)
+                    if _preview is not None:
+                        print_error(f"[LOGIN] MajorLogin server says: {_preview}")
+                    try:
+                        _host = url.split('/')[2]
+                    except Exception:
+                        _host = '?'
+                    print_error(f"[LOGIN] MajorLogin request was: host={_host} release={release_version} profile={'reference-IND' if reference_profile else 'legacy-non-IND'}")
                     return None
                 if len(content) < 20:
                     print_error(f"[LOGIN] MajorLogin: empty/short response ({len(content)} bytes)")

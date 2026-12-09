@@ -1828,3 +1828,74 @@ Status: **In code, never proven on phone.** Feature list:
 test: pull, then launch option 1 with 3 dead squads present —
 the launch must go through instead of refusing, and the dead
 rows must show as failed.
+
+## MajorLogin HTTP 400 investigation — every bot login blocked (2026-12-09)
+
+**Symptom (phone, two runs back to back, 2026-12-09 18:47 and 18:56):**
+`[LOGIN] UID ... Majorlogin response: type=text/plain, bytes=29,
+format=non-json, no safe numeric code; Majorlogin: HTTP 400; Stopped
+at Majorlogin` — for all 4 saved GOJO bots AND all 4 brand-new Goodx
+bots. Account generation works, likes work (4/4), guild join dispatch
+works — only MajorLogin is rejected. The retry loop then hammers the
+guest token grant and hits HTTP 429; the 429 is a consequence, not the
+cause. Glory ticker stays 535 (no team ever forms).
+
+**What MajorLogin sends (BD, `nggl_core.major_login`, the failing path):**
+- URL: `<server_url from live version_config>/MajorLogin`, falling back
+  to `https://loginbp.ppmainecoonghj.com/MajorLogin`; header
+  `ReleaseVersion: <live latest_release_version or OB55>`.
+- Payload: hand-built protobuf fields (`create_proto`), AES-CBC
+  encrypted with the env `GOJO_AES_KEY_HEX`/`GOJO_AES_IV_HEX`
+  (`encrypt_aes`); field 7 = client version `2.133.21` — pinned by
+  `FORCED_CLIENT_VERSION`, which overrides the live `remote_version`
+  from the version config. Field 26 = region (`BD`).
+- The IND reference profile (`major_login_profile`, same version
+  strings) is NOT used for BD; BD uses the legacy non-IND field set.
+- A second implementation exists (`br_engine.major_login`, sync
+  `requests`, `build_major_login_pb2`, `HARDCODED_CONFIG` remote
+  version `1.132.13`); the squad path uses the `nggl_core` one.
+
+**What works, and why it does not prove MajorLogin is right:**
+- Likes use cached JWTs from earlier successful logins
+  (`like_system.cmd_like` → `gojo_like.send_like`); guild join and
+  LikeProfile hit the game server (`clientbp...`) with a Bearer JWT.
+  MajorLogin is the only call that goes to the login host with a
+  guest access token and a fresh encrypted payload — so its failure
+  says nothing about the other calls, and their success says nothing
+  about it.
+
+**Fix in this change (no guessed cause):** the 29-byte body was never
+printed — only its metadata. `nggl_core.major_login_error_body_preview()`
+now prints it on a 400 (`[LOGIN] MajorLogin server says: ...`) when it
+is provably safe: ≤200 bytes, printable ASCII, no JWT marker, no
+credential keyword; anything else stays hidden. The failure line now
+also logs the request host, release version, and profile
+(`legacy-non-IND` vs `reference-IND`). Same preview rule added to
+`br_engine.major_login`'s error. Tests: `tests/test_majorlogin_body.py`
+(6 tests).
+
+**Hypotheses, ranked — none proven until the body is read:**
+1. **Client version rejected (most likely).** Field 7 is pinned to
+   `2.133.21` / OB55 and never follows the live version config; the
+   Play Store fallback in code is already `1.134.14`. If the game
+   moved to a newer client, the server rejects the old payload with
+   a short plain-text error. The body will say so (e.g. a version /
+   update message) — or kill this theory outright.
+2. **IP/device throttling.** Guest token grants hit HTTP 429 in the
+   same runs, so the phone's IP is being throttled; a 400 is not the
+   usual throttle response, but the two together point at the same
+   IP being flagged. If the body names abuse/rate-limiting, wait it
+   out instead of changing code.
+3. **Login host / payload drift.** The login host comes from the live
+   version config with a hardcoded fallback; if either moved, the
+   request lands on a host that rejects it. The new host log line
+   distinguishes this from (1).
+4. **DataDome / bot challenge — unlikely.** Those return large HTML
+   challenge pages, not a 29-byte plain-text body.
+
+**Phone test:** pull, run option 1 once (saved bots), and read the
+new `[LOGIN] MajorLogin server says: ...` line plus the `host=...
+release=... profile=...` line. That one line decides between the
+hypotheses above: a version message → unpin/follow the live version;
+a throttle message → stop hammering and wait; anything else → report
+the exact text back.

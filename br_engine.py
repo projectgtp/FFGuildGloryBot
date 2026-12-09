@@ -1715,7 +1715,23 @@ def major_login(tag, open_id, access_token, cfg, platform, region=None):
     r = requests.post(url, data=plain, headers=headers,
                       timeout=30 if reference_profile else 20)
     if r.status_code != 200:
-        raise RuntimeError(f"MajorLogin HTTP {r.status_code}")
+        # Same rule as nggl_core.major_login_error_body_preview: the
+        # server's short plain-text error is the diagnosis. Show it
+        # only when short, printable ASCII, with no JWT/credential
+        # marker; otherwise the status alone is the record.
+        _body = r.content or b''
+        _preview = None
+        if 0 < len(_body) <= 200:
+            try:
+                _t = bytes(_body).decode('ascii')
+            except (UnicodeDecodeError, TypeError):
+                _t = None
+            if _t is not None and all(32 <= ord(ch) <= 126 or ch in '\r\n\t' for ch in _t):
+                _low = _t.lower()
+                if 'eyj' not in _low and not any(
+                        k in _low for k in ('token', 'password', 'secret', 'authorization', 'bearer', 'jwt', 'api-key', 'apikey')):
+                    _preview = _t.strip() or None
+        raise RuntimeError(f"MajorLogin HTTP {r.status_code}" + (f": {_preview}" if _preview else ""))
     cand = _parse_resp(r.content)
     if cand and not getattr(cand, "token", ""):
         ban_msg = getattr(cand.blacklist, "ban_msg", "")

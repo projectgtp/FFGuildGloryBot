@@ -49,9 +49,9 @@
   },
   {
     "file": "README.md",
-    "lines": 1830,
-    "bytes": 105590,
-    "sha256": "ca50e48fd832222053b1732cb1e68b4eb321091d6f5bf2cb7aa8eb00c63087fa"
+    "lines": 1901,
+    "bytes": 109634,
+    "sha256": "d7d11e652b8209c4c42d4e8db6fad198d7612a0b1eeae5046811673c3fa21399"
   },
   {
     "file": "app.py",
@@ -85,9 +85,9 @@
   },
   {
     "file": "br_engine.py",
-    "lines": 5750,
-    "bytes": 263526,
-    "sha256": "468a34cbb3bf3945778b79843f7e21fc75caf5b3e5a46a4dd7d097d8cde642be"
+    "lines": 5766,
+    "bytes": 264424,
+    "sha256": "493a230e0d6a682634c32a0e81bb740517b9a188732a61362a8d94b5312b0912"
   },
   {
     "file": "br_lifecycle.py",
@@ -541,9 +541,9 @@
   },
   {
     "file": "nggl_core.py",
-    "lines": 3607,
-    "bytes": 176248,
-    "sha256": "000782b0cd4ead1f04f142c1d8ef3fb44d53edbffcaccebdebe1e2ad778a94bc"
+    "lines": 3646,
+    "bytes": 178113,
+    "sha256": "6d05519f835faf2ae15c7b66938638af5c6a1a0c07cc427a2b6ab37e0f7e5b49"
   },
   {
     "file": "pcap-ff-2026-12-09.md",
@@ -828,6 +828,12 @@
     "sha256": "39287e6b431b892064f6eb8336f0f4f49dcad28a5e65fba3bdcdac6a8a5fbc1f"
   },
   {
+    "file": "tests/test_majorlogin_body.py",
+    "lines": 50,
+    "bytes": 1698,
+    "sha256": "b6f1f6da81727590476eadaef4693c0774231eb1017e7f2a36f4396d6fbd185c"
+  },
+  {
     "file": "tests/test_nggl_proto_audit_b.py",
     "lines": 40,
     "bytes": 1516,
@@ -979,8 +985,8 @@
   },
   {
     "file": "MANIFEST.json",
-    "lines": 980,
-    "bytes": 26421,
-    "sha256": "27296ac539b7a7010ebb523ce7a7b0db5139026d634960202fd68c4a7e9785d1"
+    "lines": 986,
+    "bytes": 26592,
+    "sha256": "6fe9a2c4fa3f991b1fd0955ad074daaa8a2a702376cbcdd7b3eea29d06360c1e"
   }
 ]
