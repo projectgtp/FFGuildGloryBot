@@ -211,22 +211,38 @@ class BrSquadLifecycle:
             self.all_inactive_since = None
 
     def seen(self, account_id, now):
-        self.members[account_id]["seen"] = True
+        # Reliability sweep 2026-12-09: an id outside the expected
+        # set used to raise KeyError and kill the worker loop. The
+        # receiver only ever passes expected ids; an unexpected one
+        # is ignored, never fatal.
+        member = self.members.get(account_id)
+        if member is None:
+            return
+        member["seen"] = True
         self._refresh(now)
 
     def dead_107(self, account_id, now):
-        self.members[account_id]["dead"] = True
+        member = self.members.get(account_id)
+        if member is None:
+            return
+        member["dead"] = True
         self._refresh(now)
 
     def revived(self, account_id, now):
-        if self.closing or self.members[account_id]["ended"] is not None:
+        if self.closing:
             return False
-        self.members[account_id]["dead"] = False
+        member = self.members.get(account_id)
+        if member is None or member["ended"] is not None:
+            return False
+        member["dead"] = False
         self._refresh(now)
         return True
 
     def ended(self, account_id, reason, now):
-        self.members[account_id]["ended"] = reason
+        member = self.members.get(account_id)
+        if member is None:
+            return
+        member["ended"] = reason
         self._refresh(now)
 
     def should_close(self, now):

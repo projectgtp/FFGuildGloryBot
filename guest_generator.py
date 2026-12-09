@@ -155,6 +155,12 @@ class DevicePool:
     @classmethod
     def get(cls):
         with cls._lock:
+            # Reliability sweep 2026-12-09: an empty pool used to
+            # raise ZeroDivisionError (len == 0 in the modulo).
+            # init_pool(32) runs at import, but a caller that cleared
+            # or never filled the pool must get a device, not a crash.
+            if not cls._devices:
+                cls.init_pool(32)
             dev = cls._devices[cls._index % len(cls._devices)]
             cls._index += 1
             return dev

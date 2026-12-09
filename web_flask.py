@@ -248,7 +248,36 @@ def _validate_launch_request(body):
     mode = (body.get("mode") or "BR").strip().upper()
     if mode not in ("BR", "CS"):
         raise ApiError(400, "Mode must be BR or CS")
-    return region, guild_id, guild_name, mode
+    # Step 16: per-launch fast-cycle flag. Absent means None and
+    # the GOODX_FAST_MODE env decides; a JSON bool or a truthy
+    # string ("1"/"true"/"yes"/"on") is that squad's flag.
+    if "fast_mode" not in body:
+        fast_mode = None
+    else:
+        raw_fast = body.get("fast_mode")
+        if isinstance(raw_fast, bool):
+            fast_mode = raw_fast
+        elif isinstance(raw_fast, str):
+            fast_mode = raw_fast.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(raw_fast, (int, float)):
+            fast_mode = bool(raw_fast)
+        else:
+            fast_mode = False
+    # Step 19: per-launch ZX-pace flag. Same rule as fast_mode:
+    # absent means None and the GOODX_ZX_PACE env decides.
+    if "zx_pace" not in body:
+        zx_pace = None
+    else:
+        raw_zx = body.get("zx_pace")
+        if isinstance(raw_zx, bool):
+            zx_pace = raw_zx
+        elif isinstance(raw_zx, str):
+            zx_pace = raw_zx.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(raw_zx, (int, float)):
+            zx_pace = bool(raw_zx)
+        else:
+            zx_pace = False
+    return region, guild_id, guild_name, mode, fast_mode, zx_pace
 
 
 # --- Auth (same as web_server.py get_current_user / require_admin) ---
@@ -306,6 +335,10 @@ def _task_telemetry(tid):
         "packets": live_info.get("packets"),
         "homer_skill": live_info.get("homer_skill") or "unknown",
         "movement": live_info.get("movement") or "unknown",
+        # Step 16: the squad card's "Fast mode" badge reads this.
+        "fast_mode": bool(live_info.get("fast_mode")),
+        # Step 19: the squad card's "ZX pace" badge reads this.
+        "zx_pace": bool(live_info.get("zx_pace")),
         "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
         "auto_stop_at": live_info.get("deadline_at"),
         "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0,
@@ -447,7 +480,7 @@ def client_status():
 @app.post("/api/client/launch-squad")
 def launch_squad():
     user = get_current_user()
-    region, guild_id, guild_name, mode = _validate_launch_request(_body())
+    region, guild_id, guild_name, mode, fast_mode, zx_pace = _validate_launch_request(_body())
     # Step 15: a CS launch is refused HERE, before any task is created
     # or token deducted, when the real CS runner cannot run (fewer
     # than 4 accounts in homer_player/accounts.json, or no
@@ -462,7 +495,8 @@ def launch_squad():
     # must never break a launch by itself, so errors fall through.
     try:
         import safe_mode
-        _gate_ok, _gate_why = safe_mode.can_start()
+        _gate_ok, _gate_why = safe_mode.can_start(
+            fast_mode=fast_mode, zx_pace=zx_pace)
         if not _gate_ok:
             raise ApiError(400, _gate_why)
     except ApiError:
@@ -494,11 +528,24 @@ def launch_squad():
         raise ApiError(400, str(e))
     except Exception as e:
         raise ApiError(500, f"Failed to create squad task: {str(e)}")
-    schedule(squad_runner.execute_squad_pipeline(task["id"]))
+    schedule(squad_runner.execute_squad_pipeline(task["id"],
+                                                 fast_mode=fast_mode,
+                                                 zx_pace=zx_pace))
+    try:
+        import safe_mode as _sm_resp
+        _effective_fast = bool(fast_mode) if fast_mode is not None \
+            else _sm_resp.fast_mode_enabled()
+        _effective_zx = bool(zx_pace) if zx_pace is not None \
+            else _sm_resp.zx_pace_enabled()
+    except Exception:
+        _effective_fast = bool(fast_mode)
+        _effective_zx = bool(zx_pace)
     return jsonify({
         "status": "ok",
         "message": "Squad verified & launched successfully! 1 token deducted.",
         "task": task,
+        "fast_mode": _effective_fast,
+        "zx_pace": _effective_zx,
     })
 
 

@@ -1993,6 +1993,21 @@ no-profile login, corrected GPU values, like-error migration
 pointer); `tests/test_device_identity.py` updated to the new
 contract (profiles no longer sent).
 
+**Correction (user, 2026-12-09, after the phone proof): one
+account, ONE device, permanent.** The fix above unblocked logins,
+but all four bots then sent the same HONOR model/GPU — four
+logins looking like one phone. The user named that as the problem,
+and he is right: the rule is random ONCE per account, then
+permanent — never re-randomised per login. `app.login()` and the
+like path (`gojo_like._login_bot`) now send the account's stored
+profile from `device_rotation.json` again (the pool GPUs were
+corrected, so the stored profiles are self-consistent). If the
+rotation store fails, both fall back to the HONOR defaults
+(profile `None`) rather than failing the login. OS build /
+renderer strings in the pool are still unverified — the phone
+proves them: if MajorLogin 400s return, revert to profile `None`
+and re-check the pool. See `device_profiles.py`.
+
 **Honest limits — still unproven until a phone run logs in.** The
 payload is now provably the same shape Garena already accepts from
 the like path, but only a live login proves the flag is gone. If
@@ -2278,3 +2293,328 @@ corrected: 34 API routes, same on Flask and FastAPI.
 - `br_engine.py` generation path pins login `client_version` to
   `1.132.13` (not the squad login path) — no evidence it is wrong;
   needs phone proof before changing.
+
+## Step 16 — Fast mode: faster than ZX, measured by real server glory (2026-12-09)
+
+Ordered 22:19 ("Yes fastest, faster — Beyond ZX"): the user's
+ZX bots sit at ~8550 weekly glory each in-game while ours are in
+the hundreds, and ZX cycles matches in seconds with no caps at all.
+Step 16 makes our squad cycle faster — but measured by REAL server
+glory, never a local counter. (ZX's own "glory" number is fake: its
+`add_glory` just +1s a local file per finished match, +1 even when
+a match merely goes quiet for 2 minutes, and it never reads the
+server. Ours stays the honest live read: type-1 event sums, "no
+match yet (last known N)", stale marking, never invented.)
+
+Three teams built it in parallel (coordinator merge). Local only,
+nothing pushed. Feature totals now:
+**78 — 7 Done, 58 In code, 2 Partial, 11 To build**
+(Done = phone-proven only). **565 tests passed, 0 failed.**
+
+**Fast-cycle profile (`safe_mode.py`, `squad_runner.py`,
+`web_flask.py`, `web_server.py`, `static/index.html`,
+`tests/test_step16_fast_cycle.py`, 52 tests).**
+`GOODX_FAST_MODE=1` enables it; default OFF (safe behaviour
+unchanged unless enabled). Fast defaults: 60s between matches
+(was 300s), 24 matches/day (was 8). The 2h run-length cap and the
+3-active-squad cap NEVER change. Overrides
+`GOODX_FAST_PAUSE_S` / `GOODX_FAST_DAILY_CAP`, read through
+`gojo_env.load_dotenv()` so `.env` works. Validation, never
+uncapped: daily cap must be a finite positive int 1–100 (bad value
+→ safe cap 8, one log line); pause must be a positive number (bad
+value → 60s fast / 300s safe, one log line). Per-squad flag beats
+env; both web launch routes accept a per-launch `fast_mode` flag
+(absent flag = env decides, never forced off); the Hub launch form
+has a "Fast mode" checkbox and squad cards show a "Fast mode"
+badge. Honest limits: fast mode raises ban risk vs safe mode —
+said plainly, not softened. BR post-match glory recording awaits
+the live refresh (up to the 45s refresh timeout) before the lobby
+dwell, so it adds latency after each match; CS recording is
+fire-and-forget instead.
+
+**Glory per match, real server delta (`glory_history.py`,
+`squad_runner.py`, `daily_report.py`).** After every match the
+live server total is read before and after and the delta is
+recorded in `glory_history.json` under `"matches"` and in the
+daily report (`Match #1: glory 704 -> 812 (+108).`). A failed read
+records "not measured" (delta `None`), never 0. A match ending
+without a post-match read still records `before` + `None`. BR
+`before` is exact (captured pre-spawn); CS `before` is approximate
+(last known total at the finished line, no per-match start hook).
+The ticker still says "no match yet (last known N)" until a match
+has run. Read per-match deltas in
+`daily_reports/report-YYYY-MM-DD.md` ("Glory per match") or in
+`glory_history.json` under `"matches"`; the Hub does not yet show
+them as a panel (follow-up).
+
+**Faster team formation (`br_engine.py`, `squad_lifecycle.py`,
+`squad_runner.py`, `tests/test_step16_team_a.py`, 54 tests).**
+- Roster-first membership: on team invite frames the slave and
+  master loops parse the server's team roster
+  (`_team_roster_uids_from_payload`, f5→f6→f1 and f4-subcmd-12
+  shapes only, via this file's own `parse_proto`) and mark those
+  UIDs confirmed before local accept logic. The match-start gate
+  is unchanged, so a roster shape the phone never sends degrades
+  safely to the old inference. (The ariyan path already did
+  roster-first via `_parse_team_roster`; the squad path did not.)
+- Member-drop grace: when a full team drops a member, the
+  lifecycle waits 8s (`GOODX_MEMBER_DROP_GRACE_SECONDS`, 0–30)
+  re-checking before rebuilding; a bot rejoining inside the grace
+  restores 4/4 with no fail streak and no rebuild. A round that
+  starts short never graces.
+- Stuck-search restart: a squad stuck searching with no
+  team/match progress line for 45s restarts the search cycle
+  instead of waiting for the 10-min stale sweep. Any progress line
+  resets the clock; a started match disables the timeout. Note:
+  this dominates the worker's own 180s `MATCH_ASSIGNMENT_TIMEOUT`
+  — a silent assignment wait now restarts at 45s.
+
+**Login takes (`nggl_core.py`, `br_engine.py`,
+`tests/test_step16_team_a.py`).**
+- Token-grant ban detection: a token-grant failure that is HTTP
+  403 AND carries a ban code {1013, 1014, 1015, 10013, 10014,
+  10015, 4026531857} or a ban word returns a `BANNED` sentinel
+  instead of generic None, so the runner replaces the bot after 1
+  failed round instead of 10. A 403 with no ban signal stays
+  generic.
+- Dirty-name retry: on a dirty-name rejection, `major_register`
+  (nggl_core + br_engine) retries with the next candidate —
+  Goodx + 4 superscript digits, then `Goodx_<4 random>`, then
+  `Goodx<4 random>` — 3 retries, then gives up. Non-dirty
+  failures still return after the first attempt. Both return the
+  name actually registered. Note: `gojox_gen.py:major_register`
+  (the live squad-generation path) does NOT have this retry yet —
+  follow-up.
+- Per-region Play Store lookup for the version-query parameter
+  ONLY: IND → `com.garena.game.ffi`, everything else →
+  `com.dts.freefireth`. The Play Store version is still only the
+  `version=` query parameter — live `remote_version` still wins
+  with the existing validation. Never use the Play version as the
+  client version.
+- Cleanup: deleted dead `nggl_core.py:get_device_for_account`
+  (wrong RMX3700/Mali-G710 pairing, zero callers verified by
+  grep). The separate copies in `ariyan_br_engine.py` and
+  `homer_player/skilluse.py` are untouched.
+
+**Protocol items — implemented, phone-UNPROVEN
+(`br_engine.py`, `br_end_watch.py`, `tests/test_step16_team_b.py`,
+19 tests).** Each logs one line so the phone log proves whether
+the server uses it; if the server never sends the signal, behaviour
+is identical to today.
+- Match-end 407/3500: inbound 407/3500 treated as match end like
+  cmd 103 — first reply cmd 861 (body `08 01`), sleep 0.8s, then
+  mark complete. Only exit 0 counts as finished; exit 76
+  unconfirmed stays. Log: `[UDP [M]] match-end cmd407 seen;
+  replying cmd861`. Source: GitHub ZX_GLORY_FILE ONLY — the real
+  APK engine (pulled from the phone 2026-12-09) never uses 407/3500
+  as match end; it ends only on cmd 103/107 or 22 s idle. Keep the
+  code, but do not claim the real ZX engine does this.
+- Cmd 899 (LOADING_END): sent at match startup, on inbound cmd
+  130, and on JOIN_MATCH, once per point. The empty body is a
+  guess — no capture proves it. Source: GitHub ZX_GLORY_FILE ONLY
+  — absent from the real APK engine.
+- C2S clock tick cmd 2000: every ~1.85s during a UDP match, body
+  = uleb tick starting at 0, += 60 per tick. Task starts with the
+  match, cancelled when it ends. Whether the server reads a C2S
+  2000 is unknown.
+- HTTP /Ping keepalive: POST /Ping every 20s during a match (uid
+  + now_ms, Bearer login JWT, TLS-verified via
+  `nggl_core.send_ping`). Failures log at most once per match.
+  Whether the server needs it is unknown — sessions survive
+  without it today.
+- Not covered: the CS/homer path has its own separate match loop
+  with no 103 handling — left alone.
+
+**What was NOT taken from ZX (deliberate).** Aim / target fire
+(`fire_at_best_target`, fabricated enemies, self-reported cmd-106
+damage) — forbidden by the project rule, fire stays unaimed,
+weapon-from-pickup-only, facing as-is. Synthetic movement
+(invented circle/zone centre). `verify=False` / gateway-first
+login (credentials to a third party). Random per-login devices
+(the exact bug class behind our 400). Hardcoded secrets. Idle-
+timeout glory credit. No caps / unlimited matches. ZX's cmd 101
+"fire" label is WRONG (101 = player join; 104/105 is fire, proven
+by our own capture) — not taken. ZX's message-ids table is
+byte-identical to ours; its ZXFF/ZXTeam protos add nothing.
+
+**Honest limits — read before enabling fast mode.**
+- Short-match glory is UNPROVEN. ZX cycles in seconds, but whether
+  a seconds-long match earns real server glory is not proven —
+  the 8500s on ZX bots are weekly totals, not proven 5-minute
+  earnings (screenshots likely showed different rows / Guild Wars
+  in progress). Fast mode is a bet that more completions = more
+  glory; the per-match deltas will prove or kill it on the phone.
+- Fast mode raises ban risk vs safe mode (24 matches/day, 60s
+  pause). The user ordered speed anyway; the risk is stated here
+  and on the feature list, not hidden.
+- The 407/3500, 899 items are guesses from GitHub ZX code only —
+  the real APK engine (pulled from the phone 2026-12-09) does not
+  use them; its match ends only on cmd 103/107 or 22 s idle. The
+  2000 tick and /Ping items ARE corroborated by the real engine.
+  The phone log decides each one.
+- `MajorloginReqBuild_pb2.py` still defines two fields numbered
+  25 (`memory_available` msg + `device_model` str) — pre-existing
+  quirk, noted here, resolve on any future regeneration (do NOT
+  regenerate now).
+- Follow-ups not built: dirty-name retry in `gojox_gen.py`
+  major_register; Hub per-match-deltas panel; CS/homer-path
+  protocol items.
+
+## Step 17 — takes from the REAL ZX engine (2026-12-09)
+
+The user pulled the unlocked ZX engine out of the APK with root
+(`~/workspace/zx-real/`, single `main.py`, 5819 lines, strings
+XOR-83 obfuscated) and ordered the upgrade. The deep read found
+the real engine is a DIFFERENT, simpler build from the public
+GitHub copy: no GIN 1079 anywhere, no target fire anywhere, match
+ends only on cmd 103/107 or 22 s idle, 5 ms re-search, no caps, no
+pauses, concurrent match stacking, random per-login devices,
+`verify=False` everywhere, fake local glory counter (`add_glory`
++1 per bot per finish/death/22 s silence, never reads the server).
+Its app number "240" = 60 squad-matches x 4 bots, not guild glory.
+The code does NOT explain the ~8550 weekly glory on ZX bots; only
+a 10-minute in-game watch of one ZX bot's THIS WEEK number can
+prove whether short matches pay server glory.
+
+**Taken (`br_end_watch.py`, `tests/test_step17_real_engine.py`, 4 tests).**
+One diagnostic only: `BrEndWatch` records `idle22s=1` in its
+summary when a session ever went quiet for 22.0 s. Our idle
+timeout stays 150 s — the flag never changes any timeout or end
+decision. It exists so the phone log proves how often a 22 s
+cutoff would have fired in real matches.
+
+**Corroborated, already in Step 16 (no new code).** C2S 2000
+ticks, HTTP /Ping keepalive, roster-first team formation, 45 s
+search timeout, 0.8 s `team_fresh` heartbeat during invites — all
+present in the real engine. Step 16's 407/3500 + 861 reply and
+cmd 899 came from the GitHub copy only and are labelled
+GitHub-only above.
+
+**Deliberately NOT taken.**
+- No caps / no pauses / concurrent stacking / 5 ms re-search:
+  ban risk, and our squad is one unit — a bot cannot re-search
+  alone. Safe mode stays the default; fast mode stays capped.
+- Fake glory counter: glory stays server-read-only, never local.
+- Random per-login devices: the exact bug class behind our 400.
+- `verify=False`, gateway login, hardcoded secrets: forbidden.
+- MajorLogin ban-status set {2,3,8,9,10,14,15}: code-asserted
+  only, zero capture evidence; our text-based ban check
+  (`ban_msg`/`ban_reason`) is proven. INVESTIGATE only.
+- Login fields 90/91/103, StartMatch region field 3: logins and
+  matchmaking already succeed without them.
+- Drop grace 8 s -> 2 s: 2 s is the real ZX value but more
+  aggressive; keep 8 s until phone-proven.
+- Idle timeout 150 s -> 22 s: phone proof needed first; the
+  `idle22s` marker collects that proof.
+- GIN 1079: absent from the real engine — nothing to take.
+- Leader failover (lowest UID): our leader is already
+  effectively lowest-UID in practice (generation assigns UIDs in
+  increasing order, first generated leads); failover on leader
+  drop stays INVESTIGATE.
+
+**Proto notes from the real engine.** `infoClan_pb2.py` is the
+only new schema: agrees with our wire-proven fields, but its
+36/37/39 labels (total/weekly/honor) CONFLICT with our own
+guesses in `glory_read.py` (36=weekly, 39=total) — needs a live
+`GetClanMainPageInfo` + `GetClanMembers` decode against the
+in-game screen, do not swap guesses. Field 25 is
+self-contradictory in BOTH trees (descriptor says message,
+builders send a string device model) — note for the next
+regeneration, do not "fix" by trusting the descriptor.
+`message_ids.py` is byte-identical to ours. All other ZX `_pb2`
+files add nothing.
+
+## JWT token pool (Step 18) — our OWN tokens for likes (2026-12-09)
+
+The user's friend shared an AYAN like API. Its like-sending design
+is real (LikeProfile + before/after count measurement, batch send,
+stop at a target), but it cannot run as-shipped — no accounts, no
+token file, missing `schedule` dependency — and its token source is
+a third-party Vercel service that receives every account's UID +
+password in a URL. GOODx does not use it. What was built instead
+is our own pool, Garena-direct:
+
+- `token_pool.py`: `python main.py --tokens [BD]` logs the saved
+  bots from `account_bd.json` in through the ONE proven login path
+  (`gojo_like._login_bot`: `br_engine.GeNeRaTeAccEss`, then
+  `nggl_core._complete_major_and_getlogin` with a `major_login`
+  fallback) and stores each JWT encrypted in
+  `token_pool_<region>.json` (gojo_storage, AES-256-GCM,
+  GOJO_STORAGE_KEY, mode 0600). A missing storage key fails fast —
+  no plaintext file is ever written.
+- TTL is `nggl_core.TOKEN_CACHE_TTL` (4500 s = 75 minutes). Expired
+  entries are dropped on read and the file is rewritten without
+  them. `refresh_pool()` re-logs only expired/missing accounts.
+- `take_token(region)` hands out one valid, unused JWT for the
+  like step and marks it used — a token likes one target per day,
+  so the pool rotates. When none is valid it returns None; the
+  caller must regenerate, never a fabricated token.
+- A JWT is never printed or logged anywhere in the module. Counts
+  and UIDs only.
+- The like step is NOT rewired to the pool in this step:
+  `gojo_like` still logs each bot in per like run. `take_token()`
+  is the helper the like step will use next.
+
+Honest limits — read before relying on the pool.
+- The pool is EMPTY until generated on the phone: run
+  `python main.py --tokens` after `git pull`, with saved bots in
+  `account_bd.json` and GOJO_STORAGE_KEY set. Generation is a live
+  login per bot — it cannot be proven in the VM.
+- Tokens expire after 75 minutes, so the pool is a short-lived
+  cache, not a permanent stockpile. With 4 bot accounts it holds
+  at most 4 tokens per window; a bigger pool needs more accounts.
+- Likes are still limited by one-like-per-token-per-day. The pool
+  does not make likes land — only the before/after count read
+  proves a like moved the count (see Likes section).
+- The login inside `_login_bot` uses the proven BD path; `--tokens
+  IND` (or another region) selects the pool file only.
+
+## Step 19 — GOODx+ZX pace: ZX's speed, GOODx's honesty (2026-12-09)
+
+User order: "GOODx+ZX". ZX's speed, our honesty — the in-game
+number is the scoreboard, the terminal log tells the truth about
+every match. Opt-in via `GOODX_ZX_PACE=1` (off by default; safe
+mode stays the default) or the Hub "ZX pace" checkbox. Built
+locally, NOT pushed. Full notes: `step19-zx-pace-NOTES.md`.
+
+- Pace profile (`safe_mode.py`): 5s between matches
+  (`GOODX_ZX_PACE_PAUSE_S`, validated 0–60) and 240 matches/day
+  (`GOODX_ZX_PACE_DAILY_CAP`, validated 24–1000); bad values fall
+  back to 5s / 240 with one log line. ZX pace wins over fast mode
+  when both are on. The 2h run cap and the 3-active-squad cap NEVER
+  change.
+- 22s idle is a REAL match end in ZX pace only
+  (`ZX_PACE_IDLE_TIMEOUT_SECONDS = 22.0`): 22s of UDP silence ends
+  the session with the same `udp_inactive` reason as today — no new
+  reason string, no counting change. Normal mode keeps 150s.
+- Death ends that bot's session in ZX pace only: a self cmd 107
+  sets the existing `LOCAL_SQUAD_DEATH_REASON` and breaks the
+  receiver loop. Normal mode is untouched (still waits for revive
+  / match end).
+- Glory honesty: a death end flows to exit 76 → `unconfirmed` →
+  the runner records its REAL server delta (failed read = "not
+  measured", delta `None`). Only exit 0 counts as finished, so
+  death ends never burn the daily limit.
+- Plumbing: `zx_pace` is resolved once at launch, stored on
+  telemetry, logged once at squad start, and passed to the
+  br_worker subprocess as an explicit `GOODX_ZX_PACE="1"/"0"` env.
+  Hub: "ZX pace" checkbox, `zx_pace` in the launch JSON, fuchsia
+  "ZX pace" badge on squad cards. `_validate_launch_request` now
+  returns a 6-tuple (zx_pace last); Step 16 tests updated to the
+  new shape, no behaviour change to fast mode.
+- Tests: `tests/test_step19_zx_pace.py` (52 new). Full suite:
+  **633 passed, 0 failed**. Features: **80 total — 7 Done, 60 In
+  code, 2 Partial, 11 To build** (+1 In code: ZX pace profile).
+
+Honest limits — read before running it.
+- Short-match glory is still UNPROVEN. ZX pace raises ban risk vs
+  safe mode. Death-ended matches count as played for the glory
+  delta but not as finished.
+- NOT taken: concurrent stacking, ~5ms re-search, no caps (240/day
+  is a cap, not unlimited), fake glory, `verify=False`, gateway
+  login, random per-login devices.
+- Phone test (after push + pull): set `GOODX_ZX_PACE=1` or tick
+  the Hub checkbox, run 10 minutes, read the daily report "Glory
+  per match" and the in-game THIS WEEK before/after. Positive
+  per-match deltas = speed pays; +0 with completions = short
+  matches don't pay.

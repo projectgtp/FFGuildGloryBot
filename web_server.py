@@ -120,6 +120,18 @@ class LaunchSquadRequest(BaseModel):
     guild_id: str
     guild_name: Optional[str] = ""
     mode: Optional[str] = "BR"
+    # Step 16: per-launch fast-cycle flag. True runs this squad
+    # under the fast profile (60s between matches, 24/day);
+    # False forces the safe profile; None (omitted) lets the
+    # GOODX_FAST_MODE env decide — a launch must never force a
+    # squad off fast mode just because the box was unticked.
+    fast_mode: Optional[bool] = None
+    # Step 19: per-launch ZX-pace flag. Same rule: True runs this
+    # squad under the ZX-pace profile (5s between matches, 240/day;
+    # death ends a bot's session, 22s idle timeout); False forces
+    # the non-ZX-pace profile; None (omitted) lets the
+    # GOODX_ZX_PACE env decide.
+    zx_pace: Optional[bool] = None
 
 class BuyRequest(BaseModel):
     pack_id: int
@@ -285,7 +297,12 @@ def _validate_launch_request(req: "LaunchSquadRequest"):
     mode = (req.mode or "BR").strip().upper()
     if mode not in ("BR", "CS"):
         raise HTTPException(status_code=400, detail="Mode must be BR or CS")
-    return region, guild_id, guild_name, mode
+    # Step 16: pydantic coerces the JSON flag; None means the
+    # field was omitted and the env decides (see the model).
+    fast_mode = req.fast_mode
+    # Step 19: same rule for the ZX-pace flag.
+    zx_pace = req.zx_pace
+    return region, guild_id, guild_name, mode, fast_mode, zx_pace
 
 
 # Cryptographic Session Auth Dependency (Anti-Cracking / Anti-ID Manipulation)
@@ -391,6 +408,10 @@ def client_status(user: dict = Depends(get_current_user)):
             "packets": live_info.get("packets"),
             "homer_skill": live_info.get("homer_skill") or "unknown",
             "movement": live_info.get("movement") or "unknown",
+            # Step 16: the squad card's "Fast mode" badge reads this.
+            "fast_mode": bool(live_info.get("fast_mode")),
+            # Step 19: the squad card's "ZX pace" badge reads this.
+            "zx_pace": bool(live_info.get("zx_pace")),
             "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
             "auto_stop_at": live_info.get("deadline_at"),
             "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0
@@ -405,7 +426,7 @@ def client_status(user: dict = Depends(get_current_user)):
 
 @app.post("/api/client/launch-squad")
 async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = Depends(get_current_user)):
-    region, guild_id, guild_name, mode = _validate_launch_request(req)
+    region, guild_id, guild_name, mode, fast_mode, zx_pace = _validate_launch_request(req)
     # Step 15: a CS launch is refused HERE, before any task is created
     # or token deducted, when the real CS runner cannot run (fewer
     # than 4 accounts in homer_player/accounts.json, or no
@@ -422,7 +443,8 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
     # errors fall through to the normal path.
     try:
         import safe_mode
-        _gate_ok, _gate_why = safe_mode.can_start()
+        _gate_ok, _gate_why = safe_mode.can_start(
+            fast_mode=fast_mode, zx_pace=zx_pace)
         if not _gate_ok:
             raise HTTPException(status_code=400, detail=_gate_why)
     except HTTPException:
@@ -465,13 +487,29 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to create squad task: {str(e)}")
 
-    # Spawn background task
-    asyncio.create_task(squad_runner.execute_squad_pipeline(task["id"]))
+    # Spawn background task (Step 16: the per-launch fast flag
+    # travels with the pipeline; None lets GOODX_FAST_MODE decide.
+    # The env is never mutated here, so one fast launch cannot
+    # flip another squad's profile. Step 19: same rule for the
+    # per-launch ZX-pace flag and GOODX_ZX_PACE.)
+    asyncio.create_task(squad_runner.execute_squad_pipeline(
+        task["id"], fast_mode=fast_mode, zx_pace=zx_pace))
 
+    try:
+        import safe_mode as _sm_resp
+        _effective_fast = bool(fast_mode) if fast_mode is not None \
+            else _sm_resp.fast_mode_enabled()
+        _effective_zx = bool(zx_pace) if zx_pace is not None \
+            else _sm_resp.zx_pace_enabled()
+    except Exception:
+        _effective_fast = bool(fast_mode)
+        _effective_zx = bool(zx_pace)
     return {
         "status": "ok",
         "message": "Squad verified & launched successfully! 1 token deducted.",
-        "task": task
+        "task": task,
+        "fast_mode": _effective_fast,
+        "zx_pace": _effective_zx,
     }
 
 
@@ -810,6 +848,10 @@ def admin_telemetry(admin: dict = Depends(require_admin)):
             "packets": live_info.get("packets"),
             "homer_skill": live_info.get("homer_skill") or "unknown",
             "movement": live_info.get("movement") or "unknown",
+            # Step 16: the squad card's "Fast mode" badge reads this.
+            "fast_mode": bool(live_info.get("fast_mode")),
+            # Step 19: the squad card's "ZX pace" badge reads this.
+            "zx_pace": bool(live_info.get("zx_pace")),
             "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
             "auto_stop_at": live_info.get("deadline_at"),
             "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0

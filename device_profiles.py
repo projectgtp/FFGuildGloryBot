@@ -1,23 +1,21 @@
 """Reported match-login profiles based on lobe's declared profiles.
 
-NOT SENT in MajorLogin payloads anymore (2026-12-09,
-BR_AUTH_ABNORMAL_GAME_CLIENT): the squad login used to override the
-payload's device fields (8/12/13/14/15/17/18/25) with one of these
-profiles, but 3 of the 5 paired a model with a GPU that phone never
-had — Xiaomi 2201122G with Mali-G710 (real: Adreno 730), Samsung
-SM-A525F with Adreno 642L (real: Adreno 618), vivo V2312 with
-Mali-G57 (real: Adreno 642L) — mixed with the HONOR capture's
-remaining fields, a fingerprint no real client sends. Garena
-answered every squad login with HTTP 400
-BR_AUTH_ABNORMAL_GAME_CLIENT while the like path, which sends the
-same payload WITHOUT the override, logged the same accounts in
-fine. The login now sends the proven captured defaults instead
-(see app.login); this table is retained only as rotation-store
-schema. The GPU values below were corrected to the evidence
+SENT in MajorLogin payloads again (2026-12-09, user rule: one
+account, ONE device, permanent). Each account's profile is picked
+randomly ONCE by match_device() and stored in device_rotation.json;
+every login for that account sends the same profile forever.
+Random PER LOGIN is still forbidden — that was the bug class behind
+BR_AUTH_ABNORMAL_GAME_CLIENT (a fresh random model/GPU every login,
+and 3 of the 5 pool profiles paired a model with a GPU that phone
+never had). The squad login stopped sending profiles entirely in
+the 00cd3784 fix and used the proven HONOR defaults for every bot,
+which unblocked logins but made all four bots look like one phone
+model. The GPU values below were corrected to the evidence
 (in-code device tables in nggl_core/ariyan_br_engine/guest_generator
-+ public specs); OS build strings and renderer strings remain
-unverified and must be checked before any future use of this table
-in a payload.
++ public specs), so the stored profile is sent again. OS build
+strings and renderer strings remain unverified — the phone proves
+them: if MajorLogin 400s return, revert app.login to profile None
+and re-check this table.
 """
 # This is a reported protocol field, not the machine's network address.
 DEFAULT_REPORTED_IP = '27.61.46.111'

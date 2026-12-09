@@ -67,7 +67,7 @@ def _stub_client(monkeypatch, payload=None, boom=False):
     monkeypatch.setattr(nggl_core, "client", fake)
     monkeypatch.setattr(
         nggl_core, "get_playstore_version",
-        lambda: asyncio.sleep(0, result="1.134.14"))
+        lambda region="IND": asyncio.sleep(0, result="1.134.14"))
     return fake
 
 

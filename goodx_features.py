@@ -42,6 +42,23 @@ SECTIONS = [
          "Login check in code, never run as a check"),
         ("Make fresh tokens (44)", IN_CODE,
          "18 made, rest stopped by the user"),
+        ("Token-grant ban detection", IN_CODE,
+         "nggl_core.py (Step 16): a token-grant failure that is HTTP "
+         "403 AND carries a ban code {1013, 1014, 1015, 10013, 10014, "
+         "10015, 4026531857} or a ban word returns a BANNED sentinel "
+         "instead of generic None, so the runner replaces the bot "
+         "after 1 failed round instead of 10. A 403 with no ban "
+         "signal stays generic; ban signals on other statuses do not "
+         "map. Never proven live."),
+        ("Dirty-name retry (3 candidates)", IN_CODE,
+         "nggl_core.py + br_engine.py major_register (Step 16): when "
+         "a name is rejected as dirty, the register retries with the "
+         "next candidate — Goodx + 4 superscript digits, then "
+         "Goodx_<4 random>, then Goodx<4 random> — up to 3 retries, "
+         "then gives up. Non-dirty failures still return after the "
+         "first attempt. Never proven live. Note: gojox_gen.py "
+         "major_register (the live squad-generation path) does NOT "
+         "have this retry yet — follow-up."),
         ("Rename existing account", TO_BUILD,
          "No code — name is set at creation only (gen_nickname / "
          "major_register in gojox_gen.py and br_engine.py "
@@ -67,6 +84,15 @@ SECTIONS = [
          "the live reader, in glory_history.json — one entry per date. "
          "Shown on /api/live. Never proven live; glory.json (the "
          "ariyan counter) is untouched."),
+        ("Glory per match (real server delta)", IN_CODE,
+         "glory_history.py + squad_runner.py (Step 16): after every "
+         "match the live server total is read before and after and "
+         "the delta is recorded in glory_history.json under "
+         "'matches' and in the daily report ('Match #1: glory 704 "
+         "-> 812 (+108)'). A failed read records 'not measured' "
+         "(delta None), never 0. The ticker still says 'no match "
+         "yet (last known N)' until a match has run. Never proven "
+         "live — a phone run must show positive per-match deltas."),
         ("Rank tracking", TO_BUILD,
          "No code — and no rank endpoint in the project: no tier, "
          "level or XP data comes back from the server, so no rank "
@@ -181,6 +207,80 @@ SECTIONS = [
          "closed by server') instead of dying silently — this is "
          "the phone test for the presence hypothesis (the server "
          "closes the lobby at match start). Never proven live."),
+        ("Fast mode (faster cycling)", IN_CODE,
+         "safe_mode.py + squad_runner.py (Step 16): GOODX_FAST_MODE=1 "
+         "enables faster cycling — 60s between matches (was 300s), "
+         "24 matches/day (was 8). The 2h run cap and the 3-active-"
+         "squad cap NEVER change. Overrides GOODX_FAST_PAUSE_S / "
+         "GOODX_FAST_DAILY_CAP, validated so the profile can never "
+         "be uncapped (bad values fall back to safe defaults with a "
+         "log line). Off by default — safe behaviour unchanged "
+         "unless enabled. Hub launch checkbox + 'Fast mode' badge on "
+         "squad cards. Honest limit: fast mode raises ban risk vs "
+         "safe mode, and short-match glory is UNPROVEN until a phone "
+         "run shows positive per-match deltas. Never proven live."),
+        ("ZX pace profile (GOODx+ZX)", IN_CODE,
+         "safe_mode.py + squad_runner.py + br_engine.py (Step 19): "
+         "GOODX_ZX_PACE=1 enables ZX pace — ZX's speed with GOODx's "
+         "honesty. 5s between matches, 240 matches/day, matches end "
+         "on death (cmd 107) and on 22s UDP silence. The 2h run cap "
+         "and the 3-active-squad cap NEVER change. Overrides "
+         "GOODX_ZX_PACE_PAUSE_S / GOODX_ZX_PACE_DAILY_CAP, validated "
+         "(bad values fall back with a log line). Off by default; "
+         "wins over fast mode when both are on. Hub launch checkbox "
+         "+ 'ZX pace' badge on squad cards. A death end records its "
+         "real server glory delta but never counts as finished "
+         "(exit 76, unconfirmed — only exit 0 counts). Honest "
+         "limit: ZX pace raises ban risk vs safe mode, short-match "
+         "glory is UNPROVEN until a phone run shows positive "
+         "per-match deltas, concurrent stacking and ~5ms re-search "
+         "were NOT taken. Never proven live."),
+        ("Roster-first team confirmation", IN_CODE,
+         "br_engine.py (Step 16): on team invite frames the slave "
+         "and master loops parse the server's team roster "
+         "(_team_roster_uids_from_payload, f5->f6->f1 and f4-subcmd-12 "
+         "shapes only, via this file's own parse_proto) and mark "
+         "those UIDs confirmed before local accept logic — closes "
+         "phantom-member bugs. The match-start gate is unchanged, "
+         "so a roster shape the phone never sends degrades safely "
+         "to the old inference. Never proven live."),
+        ("Member-drop grace (8s)", IN_CODE,
+         "squad_lifecycle.py + squad_runner.py (Step 16): when a "
+         "full team drops a member, the lifecycle waits 8s "
+         "(GOODX_MEMBER_DROP_GRACE_SECONDS, 0-30) re-checking "
+         "before rebuilding — a bot rejoining inside the grace "
+         "restores 4/4 with no fail streak and no rebuild. A round "
+         "that starts short never graces. Never proven live."),
+        ("Stuck-search restart (45s)", IN_CODE,
+         "squad_runner.py (Step 16): a squad stuck searching with "
+         "no team/match progress line for 45s restarts the search "
+         "cycle instead of waiting for the 10-min stale sweep. Any "
+         "progress line resets the clock; a started match disables "
+         "the timeout. Never proven live."),
+        ("Match-end cmds 407/3500 + 861 reply", IN_CODE,
+         "br_engine.py play_game_idle (Step 16): inbound cmds 407 "
+         "and 3500 are treated as match end like cmd 103 — first "
+         "reply cmd 861 (body 08 01), sleep 0.8s, then mark "
+         "complete. Only exit 0 counts as finished; exit 76 "
+         "unconfirmed stays. If the server never sends 407/3500, "
+         "behaviour is identical to today. Phone-unproven."),
+        ("LOADING_END cmd 899", IN_CODE,
+         "br_engine.py (Step 16): cmd 899 is sent at match startup, "
+         "on inbound cmd 130, and on JOIN_MATCH, once per point. "
+         "The empty body is a guess — no capture proves it. "
+         "Phone-unproven."),
+        ("C2S clock tick cmd 2000", IN_CODE,
+         "br_engine.py (Step 16): during a UDP match a clock tick "
+         "cmd 2000 is sent every ~1.85s, body = uleb tick starting "
+         "at 0, += 60 per tick. The task starts with the match and "
+         "is cancelled when it ends. Whether the server reads a "
+         "C2S 2000 is unknown. Phone-unproven."),
+        ("HTTP /Ping keepalive", IN_CODE,
+         "br_engine.py (Step 16): during a match, POST /Ping every "
+         "20s (uid + now_ms, Bearer login JWT, TLS-verified, "
+         "reusing nggl_core.send_ping). Failures log at most once "
+         "per match. Whether the server needs it is unknown — "
+         "sessions survive without it today. Phone-unproven."),
         ("Custom invite to a random guild member", TO_BUILD,
          "No send path yet: inviting a UID needs the leader's live "
          "lobby TCP inside the worker (nggl_core.invite_player_"
@@ -225,6 +325,17 @@ SECTIONS = [
          "before/after and delta. Recorded by like_system.py after "
          "every like run; a failed count read is stored as unknown, "
          "never as 0. Menu option 11 shows it. Never proven live."),
+        ("JWT token pool (own, Garena-direct)", IN_CODE,
+         "token_pool.py (Step 18): `python main.py --tokens [BD]` "
+         "logs the saved bots in through the proven gojo_like._login_bot "
+         "path and stores each JWT encrypted (gojo_storage, "
+         "AES-256-GCM, GOJO_STORAGE_KEY) in token_pool_<region>.json, "
+         "TTL 4500 s from nggl_core. take_token() hands each token out "
+         "once and rotates. Never a third-party token service — the "
+         "friend's AYAN API sent account passwords to a Vercel "
+         "service to mint tokens; this pool never does. Never proven "
+         "live: the pool is empty until generated on the phone, and a "
+         "token expires after 75 minutes."),
     ]),
     ("Skills & characters", [
         ("Character choice (Homer, menu option 9)", IN_CODE,
@@ -394,8 +505,11 @@ SECTIONS = [
          "user out on bad data. Bans, login failures and limits "
          "are never touched. Honest limits: no ban endpoint exists, the "
          "member parse is unverified, the pause and the match "
-         "limit have no mid-run hook in the BR worker yet. Never "
-         "proven live."),
+         "limit have no mid-run hook in the BR worker yet. Step 16 "
+         "fast mode: GOODX_FAST_MODE=1 raises the effective cap to "
+         "24/day and the pause to 60s (env-overridable, validated, "
+         "never uncapped); the 2h run cap and the 3-squad cap never "
+         "change. Never proven live."),
     ]),
 ]
 

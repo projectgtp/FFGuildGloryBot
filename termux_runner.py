@@ -209,6 +209,28 @@ def _load_saved_accounts(region, count=4):
     return out
 
 
+async def _safe_glory_refresh(guild_id):
+    """One background glory refresh that can never raise into the
+    ticker loop. glory_live.refresh() already promises never to
+    raise, but a fire-and-forget task with no error path would log
+    "Task exception was never retrieved" and leak the task if that
+    promise ever broke (reliability sweep 2026-12-09)."""
+    try:
+        await glory_live.refresh(str(guild_id))
+    except Exception:
+        logger.debug("background glory refresh failed", exc_info=True)
+
+
+_refresh_tasks = set()
+
+
+def _schedule_glory_refresh(guild_id):
+    """Track the refresh task so it is reaped, not left dangling."""
+    task = asyncio.create_task(_safe_glory_refresh(guild_id))
+    _refresh_tasks.add(task)
+    task.add_done_callback(_refresh_tasks.discard)
+
+
 async def _stop_worker(task_id):
     info = squad_runner.TELEMETRY.get("running_tasks", {}).get(task_id) or {}
     proc = info.get("proc")
@@ -257,7 +279,14 @@ async def _monitor(task_id, runner):
     last_refresh = 0.0
     last_round = 0
     while True:
-        task = db.get_squad_task(task_id) or {}
+        try:
+            task = db.get_squad_task(task_id) or {}
+        except Exception:
+            # A transient DB error (locked/corrupt row) must not kill
+            # the whole run: keep the last known task and keep
+            # ticking; the pipeline itself still owns the real state
+            # (reliability sweep 2026-12-09).
+            task = {}
         info = squad_runner.TELEMETRY.get("running_tasks", {}).get(task_id) or {}
         log = task.get("log_message") or ""
         if log and log != last_log:
@@ -280,15 +309,18 @@ async def _monitor(task_id, runner):
                 if round_no:
                     last_refresh = now
                     guild_id = task.get("guild_id") or _guild_default()
-                    asyncio.create_task(glory_live.refresh(str(guild_id)))
+                    _schedule_glory_refresh(guild_id)
             elif now - last_refresh >= 60:
                 last_refresh = now
                 guild_id = task.get("guild_id") or _guild_default()
-                asyncio.create_task(glory_live.refresh(str(guild_id)))
-            fmt_total = getattr(glory_live, "format_total", None)
-            glory_txt = fmt_total() if callable(fmt_total) else (
-                f"{glory_live.get_total()}"
-                if glory_live.get_total() is not None else "--")
+                _schedule_glory_refresh(guild_id)
+            try:
+                fmt_total = getattr(glory_live, "format_total", None)
+                glory_txt = fmt_total() if callable(fmt_total) else (
+                    f"{glory_live.get_total()}"
+                    if glory_live.get_total() is not None else "--")
+            except Exception:
+                glory_txt = "--"
         else:
             glory_txt = "--"
         glory_txt = f"\033[92m{glory_txt}\033[0m" if glory_txt != "--" else "--"
@@ -325,9 +357,15 @@ async def _run(task_id):
             except Exception:
                 pass
 
-    task = db.get_squad_task(task_id) or {}
+    try:
+        task = db.get_squad_task(task_id) or {}
+    except Exception:
+        task = {}
     # Glory is now read live from the server for the ticker (glory_live).
-    total = glory_live.get_total() if glory_live is not None else None
+    try:
+        total = glory_live.get_total() if glory_live is not None else None
+    except Exception:
+        total = None
     logger.info("Final status: %s | Glory: %s | Last log: %s",
                 task.get("status", "unknown"),
                 total if total is not None else "unknown",

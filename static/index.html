@@ -255,6 +255,28 @@
               <option value="CS">Clash Squad (mode 15)</option>
             </select>
           </div>
+          <!-- Step 16: fast-cycle toggle. Per-launch flag: 60s between
+               matches and up to 24 matches/day instead of the safe
+               300s / 8. Run length stays capped at 2h, 3 squads max. -->
+          <label class="flex items-start space-x-2.5 bg-amber-50/70 border border-amber-200 rounded-xl p-3 cursor-pointer">
+            <input type="checkbox" id="squad-fast-mode" class="mt-0.5 w-4 h-4 accent-amber-600">
+            <span>
+              <span class="block text-xs font-bold text-slate-800">Fast mode — faster cycling</span>
+              <span class="block text-[11px] text-slate-500 mt-0.5">60s between matches, up to 24 matches/day (safe: 300s / 8). Run length stays capped at 2h.</span>
+            </span>
+          </label>
+          <!-- Step 19: ZX-pace toggle. Per-launch flag: 5s between
+               matches and up to 240 matches/day; a bot's session
+               ends on death and on 22s of UDP silence. Same 2h run
+               cap, same 3-squad cap. Glory stays a real server read.
+               Raises ban risk vs safe mode. -->
+          <label class="flex items-start space-x-2.5 bg-fuchsia-50/70 border border-fuchsia-200 rounded-xl p-3 cursor-pointer">
+            <input type="checkbox" id="squad-zx-pace" class="mt-0.5 w-4 h-4 accent-fuchsia-600">
+            <span>
+              <span class="block text-xs font-bold text-slate-800">ZX pace — GOODx + ZX speed</span>
+              <span class="block text-[11px] text-slate-500 mt-0.5">5s between matches, up to 240 matches/day, death / 22s-idle ends. Run length stays capped at 2h. Higher ban risk.</span>
+            </span>
+          </label>
             <button type="submit" id="btn-launch-squad" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-100 text-sm transition flex items-center justify-center space-x-2">
               <i data-lucide="play" class="w-4 h-4"></i>
               <span>Verify & Launch Squad</span>
@@ -846,7 +868,7 @@
       fetch('/api/client/launch-squad', {
         method: 'POST',
         headers: getTokenHeader(),
-        body: JSON.stringify({ region, guild_id, guild_name, mode: (document.getElementById('squad-mode')||{value:'BR'}).value })
+        body: JSON.stringify({ region, guild_id, guild_name, mode: (document.getElementById('squad-mode')||{value:'BR'}).value, fast_mode: !!(document.getElementById('squad-fast-mode') && document.getElementById('squad-fast-mode').checked), zx_pace: !!(document.getElementById('squad-zx-pace') && document.getElementById('squad-zx-pace').checked) })
       })
       .then(r => r.json())
       .then(data => {
@@ -1083,6 +1105,8 @@
 
               <!-- Status Badge: the real status, not "24H RUNNING" for a squad still generating -->
               <div class="flex items-center space-x-2">
+                ${telem.fast_mode ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-amber-100 text-amber-800 border border-amber-200">Fast mode</span>' : ''}
+                ${telem.zx_pace ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200">ZX pace</span>' : ''}
                 <span class="px-3 py-1 rounded-full text-xs font-black uppercase flex items-center ${
                   t.status === 'completed' ? 'bg-slate-100 text-slate-700' :
                   isLive ? 'bg-emerald-100 text-emerald-800 border border-emerald-200 badge-pulse' :
@@ -1455,6 +1479,8 @@
             <td class="py-2.5 px-3 font-bold text-slate-800">${t.username || 'User #' + t.user_id}</td>
             <td class="py-2.5 px-3 font-semibold text-slate-900">
               👑 ${t.guild_name || 'Guild #' + t.guild_id} <span class="text-slate-400 text-xs">(${t.guild_id})</span>
+              ${telem.fast_mode ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase border border-amber-200">Fast mode</span>' : ''}
+              ${telem.zx_pace ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-fuchsia-100 text-fuchsia-800 text-[10px] font-black uppercase border border-fuchsia-200">ZX pace</span>' : ''}
             </td>
             <td class="py-2.5 px-3 font-bold text-indigo-600">Round #${telem.round || 1}</td>
             <td class="py-2.5 px-3 font-extrabold text-emerald-600">${t.glory_gained == null ? '—' : '+'+t.glory_gained}</td>

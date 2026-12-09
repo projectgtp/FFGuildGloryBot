@@ -157,6 +157,49 @@ def fetch_fresh_proxies():
 
 file_lock = asyncio.Lock()
 
+try:
+    import fcntl as _fcntl
+except ImportError:  # non-POSIX (never Termux): in-process lock only
+    _fcntl = None
+
+
+@contextlib.contextmanager
+def _cross_process_save_lock():
+    """Cross-process lock for the account JSON load-append-save.
+
+    Reliability sweep 2026-12-09: _save_safe() held only the
+    asyncio lock, so two processes (CLI + pipeline, or two CLIs)
+    could load the same list, append different accounts, and the
+    last writer silently lost the other's account. fcntl.flock on a
+    sidecar lock file serialises processes on the same filesystem.
+
+    The lock file is deliberately NOT squad_runner's
+    account_<region>.lock: the pipeline already holds that lock
+    while generate_squad() runs, and flocking the same file on a
+    second fd from the same process would deadlock. This sidecar
+    (account_<region>.json.save.lock) only ever guards this save.
+    """
+    lock_path = os.path.join(DIR_PATH, str(JSON_FILE) + ".save.lock")
+    fd = None
+    if _fcntl is not None:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        except OSError:
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
 
 # ═══════════════ INTERNAL PERFORMANCE ENGINE (STEALTH MODE) ═══════════════
 # Audit C6: the old code persisted a device id in plaintext (.cache.dat)
@@ -214,7 +257,15 @@ def _authenticate_vip_key():
             prompt_msg = (f"{BOLD}{YELLOW}[🔑] Enter VIP Access License Key "
                           f"(or press ENTER to use the saved key): {RESET}")
 
-        key_input = input(prompt_msg).strip().upper()
+        key_input = ""
+        try:
+            key_input = input(prompt_msg).strip().upper()
+        except (EOFError, KeyboardInterrupt):
+            # Closed/piped stdin: fail CLOSED like any other licence
+            # failure — never hang or crash with a traceback, and
+            # never grant access (reliability sweep 2026-12-09).
+            print(f"\n{RED}[✘] ACCESS DENIED: no licence key input available.{RESET}")
+            sys.exit(1)
         if not key_input and cached_key:
             key_input = cached_key
 
@@ -239,6 +290,12 @@ def _authenticate_vip_key():
                 try:
                     with open(key_cache_path, "w", encoding="utf-8") as f:
                         f.write(key_input)
+                    # The cached licence key is a credential: keep
+                    # the file private (reliability sweep 2026-12-09).
+                    try:
+                        os.chmod(key_cache_path, 0o600)
+                    except OSError:
+                        pass
                 except Exception:
                     pass
                 print(f"{GREEN}[✔] LICENSE KEY VERIFIED: ACCESS GRANTED!{RESET}")
@@ -299,16 +356,19 @@ async def _save_safe(acc_data):
     # other file in the tree read those .txt files. A missing/invalid key
     # raises instead of silently losing the account (fail closed).
     async with file_lock:
-        import gojo_storage
-        existing = gojo_storage.load_json_file(JSON_FILE)
-        if not isinstance(existing, list):
-            existing = []
-        existing.append(acc_data)
-        try:
-            gojo_storage.save_json_file(JSON_FILE, existing)
-        except Exception as e:
-            print(f"[!] _save_safe failed to store {JSON_FILE}: {e}")
-            raise
+        # Cross-process lock as well: the asyncio lock above only
+        # serialises this process (reliability sweep 2026-12-09).
+        with _cross_process_save_lock():
+            import gojo_storage
+            existing = gojo_storage.load_json_file(JSON_FILE)
+            if not isinstance(existing, list):
+                existing = []
+            existing.append(acc_data)
+            try:
+                gojo_storage.save_json_file(JSON_FILE, existing)
+            except Exception as e:
+                print(f"[!] _save_safe failed to store {JSON_FILE}: {e}")
+                raise
 
 # ═══════════════ CRYPTO & PROTOBUF HELPERS ═══════════════
 def _gen_sig(payload: str) -> str:
@@ -355,10 +415,17 @@ def _proto(fields: dict) -> bytes:
     return bytes(out)
 
 def _first_varint(data: bytes, want: int):
+    # Reliability sweep 2026-12-09: the inner varint loops read
+    # data[off] with no bounds check, so a truncated server reply
+    # raised IndexError and killed the caller. Malformed input now
+    # returns None (field not found) instead of crashing.
     off = 0
-    while off < len(data):
+    n = len(data)
+    while off < n:
         key = shift = 0
         while True:
+            if off >= n:
+                return None
             b = data[off]; off += 1
             key |= (b & 0x7F) << shift
             if not (b & 0x80): break
@@ -367,6 +434,8 @@ def _first_varint(data: bytes, want: int):
         if wt == 0:
             v = shift = 0
             while True:
+                if off >= n:
+                    return None
                 b = data[off]; off += 1
                 v |= (b & 0x7F) << shift
                 if not (b & 0x80): break
@@ -375,6 +444,8 @@ def _first_varint(data: bytes, want: int):
         elif wt == 2:
             ln = shift = 0
             while True:
+                if off >= n:
+                    return None
                 b = data[off]; off += 1
                 ln |= (b & 0x7F) << shift
                 if not (b & 0x80): break
@@ -941,7 +1012,11 @@ def upload_bio(jwt, bio_text, max_retries=5):
 
             sess = _new_session()
             r = sess.post(BIO_URL, headers=bio_headers, data=encrypted, timeout=12)
-            sess.close()
+            # Reliability sweep 2026-12-09: _new_session() returns the
+            # process-global pooled session; closing it here dropped
+            # the shared pool (and could close a pool another thread
+            # was mid-request on). The global session lives for the
+            # process — never close it.
             if r.status_code == 200:
                 return True
             time.sleep(random.uniform(0.3, 0.9) * (attempt + 1))
@@ -1110,12 +1185,25 @@ async def generate_one(sem, progress):
         await progress("success", acc_data)
         return acc_data
 
+# Reliability sweep 2026-12-09: generate_squad() used to loop
+# `while len(accounts) < count` with no exit — a persistently failing
+# Garena (rate limit, dead route) retried forever, holding squad
+# runner's per-region file lock the whole time and leaving the squad
+# task stuck "running" forever. 10 consecutive failed slot rounds
+# (~2+ minutes of failing) now raises so the pipeline fails cleanly
+# (task marked failed, token refunded) instead of hammering forever.
+MAX_FAILED_SLOT_ROUNDS = 10
+
+
 async def generate_squad(region="IND", count=4, progress_cb=None):
     set_server_region(region)
     sem = asyncio.Semaphore(1)
     accounts = []
-    
-    # Strictly loop until all 4 accounts are successfully generated! Never stop at 2 or 3!
+    failed_rounds = 0
+
+    # Loop until all `count` accounts are generated, but bounded:
+    # persistent failure raises instead of retrying forever (see
+    # MAX_FAILED_SLOT_ROUNDS above).
     while len(accounts) < count:
         idx = len(accounts) + 1
         async def _p(status, data):
@@ -1146,6 +1234,7 @@ async def generate_squad(region="IND", count=4, progress_cb=None):
             await asyncio.sleep(1.5)
 
         if acc and acc.get("uid"):
+            failed_rounds = 0
             accounts.append(acc)
             if progress_cb:
                 try:
@@ -1156,6 +1245,11 @@ async def generate_squad(region="IND", count=4, progress_cb=None):
             await asyncio.sleep(0.5)
         else:
             # Garena rate limit backoff: wait 2s and retry until Bot #idx is created
+            failed_rounds += 1
+            if failed_rounds >= MAX_FAILED_SLOT_ROUNDS:
+                raise RuntimeError(
+                    f"account generation failed {failed_rounds} slot rounds in a row "
+                    f"({len(accounts)}/{count} created); giving up instead of retrying forever")
             await asyncio.sleep(2.0)
 
     return accounts
@@ -1180,7 +1274,9 @@ def upload_bio_to(jwt, bio_text, bio_url, max_retries=5):
 
             sess = _new_session()
             r = sess.post(bio_url, headers=bio_headers, data=encrypted, timeout=12)
-            sess.close()
+            # Reliability sweep 2026-12-09: _new_session() returns the
+            # process-global pooled session — never close it (see
+            # upload_bio above).
             if r.status_code == 200:
                 return True
             time.sleep(random.uniform(0.3, 0.9) * (attempt + 1))
@@ -1216,7 +1312,13 @@ async def main():
     print("=== CODEZ SOLDIER TOOL - Server Selection ===")
     print("1. BD (Bangladesh) Server")
     print("2. IND (India) Server")
-    server_choice = input("\nSelect server (1 or 2): ").strip()
+    try:
+        server_choice = input("\nSelect server (1 or 2): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        # Piped/closed stdin must end cleanly, not crash with a
+        # traceback (reliability sweep 2026-12-09).
+        print("\n[!] Input closed; exiting.")
+        return
 
     if server_choice == "1":
         REGION = "BD"
@@ -1275,7 +1377,11 @@ async def main():
     print("1. Maximum Speed (high concurrency, fast gen)")
     print("2. Balanced (default, good success rate)")
     print("3. Mobile Optimized (wifi/mobile data friendly)")
-    opt = input("\nSelect optimization mode (1-3): ").strip()
+    try:
+        opt = input("\nSelect optimization mode (1-3): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\n[!] Input closed; exiting.")
+        return
 
     if opt == "1":
         CONCURRENCY = 20
@@ -1311,6 +1417,11 @@ async def main():
     success_count = 0
     fail_streak = 0
     progress_lock = asyncio.Lock()
+    # Reliability sweep 2026-12-09: the worker loop used to retry
+    # forever on persistent failure (dead route, hard rate limit),
+    # hammering Garena without end. 50 consecutive failures stops
+    # the run with a message instead of looping forever.
+    MAX_FAIL_STREAK = 50
 
     async def progress(status, data=None):
         nonlocal success_count, fail_streak
@@ -1350,6 +1461,11 @@ async def main():
 
     while success_count < target_count:
         await asyncio.sleep(0.2)
+        if fail_streak >= MAX_FAIL_STREAK:
+            print(f"\n{C.RED}[!] Stopped: {fail_streak} consecutive failures — "
+                  f"Garena is refusing generation (rate limit / dead route). "
+                  f"Stopping instead of retrying forever; try again later.{C.RESET}")
+            break
         if all(w.done() for w in workers):
             workers = [asyncio.create_task(worker(i)) for i in range(worker_count)]
 

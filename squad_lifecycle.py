@@ -70,11 +70,19 @@ guild_members is imported lazily, only when a guild-member
 candidate list is actually needed.
 """
 
+import asyncio
+import inspect
 import os
+import time
 
 SQUAD_SIZE = 4
 DEFAULT_LOBBY_HOLD_SECONDS = 5
 DEFAULT_POST_MATCH_LOBBY_SECONDS = 5
+# Step 16 Team A (2026-12-09): seconds to wait out a member drop
+# before deciding rebuild / relogin. A member that rejoins inside
+# the grace never triggers a rebuild.
+DEFAULT_MEMBER_DROP_GRACE_SECONDS = 8
+DEFAULT_MEMBER_DROP_GRACE_POLL_SECONDS = 2.0
 _MAX_HOLD_SECONDS = 30
 
 
@@ -104,6 +112,66 @@ def post_match_lobby_seconds():
     0..30. Replaces the old fixed 1.2s instant re-join."""
     return _seconds_from_env(
         "GOODX_POST_MATCH_LOBBY_SECONDS", DEFAULT_POST_MATCH_LOBBY_SECONDS)
+
+
+def member_drop_grace_seconds():
+    """Seconds to wait out a member drop before deciding rebuild /
+    relogin. GOODX_MEMBER_DROP_GRACE_SECONDS, default 8, 0..30.
+    A team that drops to 3/4 or fewer mid-lifecycle is re-checked
+    for this long; only a team still short when the grace expires
+    is rebuilt / relogged."""
+    return _seconds_from_env(
+        "GOODX_MEMBER_DROP_GRACE_SECONDS",
+        DEFAULT_MEMBER_DROP_GRACE_SECONDS)
+
+
+async def await_settled_team(present_fn, expected_uids,
+                             grace_seconds=None,
+                             poll_seconds=DEFAULT_MEMBER_DROP_GRACE_POLL_SECONDS):
+    """Wait out a member drop and return the settled team_status().
+
+    Call when the team just dropped short of full: `present_fn`
+    (sync, or async returning the same) is called immediately and
+    then every `poll_seconds` for up to `grace_seconds` (default
+    member_drop_grace_seconds(), 8s). Returns the FIRST status whose
+    action is "start" (a member rejoined inside the grace — no
+    rebuild / relogin is ever decided for it), or the last short
+    status when the grace expires, so the caller decides exactly
+    once on the settled team. A 0s grace checks once and returns.
+    Never raises for a short team; a `present_fn` failure
+    propagates to the caller.
+    """
+    if grace_seconds is None:
+        grace_seconds = member_drop_grace_seconds()
+    try:
+        grace = max(0.0, float(grace_seconds))
+    except (TypeError, ValueError):
+        grace = float(DEFAULT_MEMBER_DROP_GRACE_SECONDS)
+    try:
+        poll = max(0.1, float(poll_seconds))
+    except (TypeError, ValueError):
+        poll = float(DEFAULT_MEMBER_DROP_GRACE_POLL_SECONDS)
+    deadline = time.monotonic() + grace
+    while True:
+        present = present_fn()
+        if inspect.isawaitable(present):
+            present = await present
+        status = team_status(present, expected_uids)
+        if status["action"] == "start":
+            return status
+        if time.monotonic() >= deadline:
+            return status
+        await asyncio.sleep(min(poll, max(0.0, deadline - time.monotonic())))
+
+
+def drop_grace_log(status, grace_seconds):
+    """Log line for a member drop that is being waited out."""
+    count = status["count"]
+    expected = status["expected"]
+    missing = ", ".join(status["missing"]) or "none"
+    return (f"Member drop — Team {count}/{expected}, missing "
+            f"UID {missing} — waiting {grace_seconds:g}s grace "
+            f"before rebuild / relogin")
 
 
 def team_status(present_uids, expected_uids):

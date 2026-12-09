@@ -22,6 +22,14 @@ BR_REQUEUE_MAX_DELAY_SECONDS = 2.0
 UDP_IDLE_TIMEOUT_SECONDS = 150.0
 MAX_SESSION_SECONDS = 3000.0
 
+# Step 19 (GOODx+ZX pace): in ZX pace the idle timeout is 22.0 s —
+# the real ZX engine ends a match after 22 s of UDP silence
+# (~/workspace/zx-real/main.py). Only a ZX-pace session uses this
+# value; every other session keeps the 150 s bound above. An idle
+# end is 'udp_inactive' either way — no new reason string, no
+# counting change (only exit 0 counts as finished).
+ZX_PACE_IDLE_TIMEOUT_SECONDS = 22.0
+
 # Redacted waiting summary goes to udp_logs.txt only, not the terminal.
 # 0 disables periodic reports; the final summary is still written.
 # Header-only candidate counts are diagnostic, not decoded death/end events.

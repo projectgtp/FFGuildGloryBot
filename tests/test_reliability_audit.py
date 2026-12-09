@@ -254,7 +254,10 @@ def test_web_launch_routes_check_safe_mode():
     for name in ("web_server.py", "web_flask.py"):
         src = (ROOT / name).read_text()
         launch = src.split("launch-squad", 1)[1]
-        assert "safe_mode.can_start()" in launch, name
+        # Step 16: the gate now takes the per-launch fast flag —
+        # safe_mode.can_start(fast_mode=...) — so pin the call
+        # with its open paren, not the no-arg form.
+        assert "safe_mode.can_start(" in launch, name
 
 
 def test_flask_launch_refused_when_daily_limit_reached(

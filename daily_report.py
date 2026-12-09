@@ -103,6 +103,31 @@ def _matches_part():
             "failed_per_bot": stats.get("failed", {})}
 
 
+def _glory_matches_part(day):
+    """Per-match glory deltas for a day (Step 16): from
+    glory_history's matches list. None when no match was recorded
+    that day. A delta of None renders as 'not measured', never 0.
+    The report day is local; matches are dated in UTC, so when
+    the report is for local today also accept the UTC date."""
+    try:
+        import glory_history
+        entries = glory_history.matches_for_date(day)
+        if not entries and day == _date.today().isoformat():
+            utc_today = datetime.now(timezone.utc).date().isoformat()
+            if utc_today != day:
+                entries = glory_history.matches_for_date(utc_today)
+        if not entries:
+            return None
+        measured = [m["delta"] for m in entries
+                    if isinstance(m.get("delta"), int)]
+        return {"matches": entries,
+                "measured": len(measured),
+                "unmeasured": len(entries) - len(measured),
+                "total_delta": sum(measured) if measured else None}
+    except Exception:
+        return None
+
+
 def build_daily_report(day=None):
     """The report dict for a date (default today). Only recorded
     numbers; anything missing is None and rendered as
@@ -116,6 +141,7 @@ def build_daily_report(day=None):
     report = {"date": day,
               "guild": history.get("guild", DEFAULT_GUILD),
               "glory": _glory_part(history),
+              "glory_matches": _glory_matches_part(day),
               "matches": _matches_part(),
               "likes": None,  # no recorded like count exists
               "generated_at": datetime.now(timezone.utc).isoformat()}
@@ -145,6 +171,33 @@ def render_markdown(report):
             bots = ", ".join(f"{k}={v}"
                              for k, v in g["per_bot"].items())
             lines.append(f"Per bot: {bots}")
+    # Step 16: glory per match — the live before/after delta for
+    # every match that recorded one. A None delta is 'not
+    # measured', never 0.
+    gm = report.get("glory_matches")
+    if gm is None:
+        lines.append("Glory per match: not recorded yet "
+                     "(no match glory recorded today).")
+    else:
+        for m in gm["matches"]:
+            idx = m.get("match_index")
+            before, after, delta = (m.get("before"), m.get("after"),
+                                    m.get("delta"))
+            if delta is None:
+                lines.append(
+                    f"Match #{idx}: glory not measured "
+                    f"(before {before if before is not None else 'not measured'}, "
+                    f"after {after if after is not None else 'not measured'}).")
+            else:
+                lines.append(f"Match #{idx}: glory {before} -> "
+                             f"{after} ({delta:+d}).")
+        if gm.get("total_delta") is None:
+            lines.append("Glory per match total: not measured "
+                         "(no match today had both reads).")
+        else:
+            lines.append(f"Glory per match total: "
+                         f"{gm['total_delta']:+d} over "
+                         f"{gm['measured']} measured match(es).")
     lines.append("")
     m = report["matches"]
     if m is None:

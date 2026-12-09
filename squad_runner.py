@@ -65,6 +65,48 @@ def classify_worker_exit(rc):
     return "failed"
 
 
+# Search timeout (Step 16 Team A, 2026-12-09): a worker that is
+# stuck searching — no team formed, no match found — for this long
+# with no team/match progress is restarted (same path as a rebuild)
+# instead of waiting for the 10-min stale sweep. The clock resets
+# on any team/match progress line and stops entirely once a match
+# has started, so a slow-but-moving search and a running match are
+# never cut off.
+SEARCH_TIMEOUT_SECONDS = 45
+SEARCH_PROGRESS_MARKERS = (
+    "Tcp Connected",
+    "Lobby hold",
+    "Team create packet sent",
+    "Teamcode",
+    "Team response observed",
+    "Team 4/4",
+)
+SEARCH_MATCH_MARKERS = (
+    "Match Started",
+    "assignment:",
+)
+
+
+def is_search_progress_line(line):
+    """True when a worker stdout line proves the search is moving
+    (a TCP connected, the team is forming, a member joined)."""
+    text = str(line or "")
+    return any(m in text for m in SEARCH_PROGRESS_MARKERS)
+
+
+def is_match_started_line(line):
+    """True when a worker stdout line proves a match exists, so the
+    search phase is over and the search timeout no longer applies."""
+    text = str(line or "")
+    return any(m in text for m in SEARCH_MATCH_MARKERS)
+
+
+def search_timeout_log(elapsed_seconds):
+    """Plain log line for a search-timeout restart."""
+    return (f"[Search timeout] No team/match for {elapsed_seconds:g}s — "
+            f"restarting the search cycle (same as a rebuild).")
+
+
 # Fast-queue auth backoff (2026-12-09): the 24/7 loop used to retry
 # a failed parallel session auth every 1.2s forever, hammering the
 # login endpoint while it was rate-limiting us (MajorLogin HTTP 400 /
@@ -147,11 +189,14 @@ def is_cs_match_finished(line):
     return "MATCH #" in line and " finished " in line
 
 
-def post_match_dwell_seconds():
+def post_match_dwell_seconds(fast_mode=None, zx_pace=None):
     """Seconds to hold between matches (reliability audit
     2026-12-09): the longer of the squad-lifecycle lobby dwell and
     safe mode's pause between matches. Safe mode off (or unset)
-    leaves the lifecycle dwell alone."""
+    leaves the lifecycle dwell alone. Step 16: fast_mode=True (or
+    GOODX_FAST_MODE env when None) uses the fast pause (60s). Step
+    19: zx_pace=True (or GOODX_ZX_PACE env when None) uses the
+    ZX-pace pause (5s); ZX pace wins over fast mode."""
     try:
         import squad_lifecycle as _lc
         dwell = _lc.post_match_lobby_seconds()
@@ -159,10 +204,51 @@ def post_match_dwell_seconds():
         dwell = 5
     try:
         import safe_mode as _sm
-        dwell = max(dwell, _sm.effective_pause_seconds())
+        dwell = max(dwell, _sm.effective_pause_seconds(
+            fast_mode=fast_mode, zx_pace=zx_pace))
     except Exception:
         pass
     return dwell
+
+
+async def _record_match_glory(task_id, match_index, before, guild_id):
+    """Record one match's live glory delta (Step 16): await a fresh
+    post-match live read (the same refresh_and_snapshot the ticker
+    uses), then store {match_index, before, after, delta} in
+    glory_history.json. before is the last known live total at
+    match start; after is None ('not measured', never 0) when the
+    refresh did not land a fresh read — a failed refresh, or a
+    refresh that never ran because its lock was held, records
+    before + 'not measured'. Returns the entry dict, or None when
+    nothing could be recorded. Never raises into the match loop."""
+    after = None
+    try:
+        import glory_live
+        cache = getattr(glory_live, "_CACHE", None)
+        attempt_before = cache.get("last_attempt_ts") \
+            if isinstance(cache, dict) else None
+        await glory_live.refresh_and_snapshot(str(guild_id))
+        try:
+            status = glory_live.get_status()
+        except Exception:
+            status = {}
+        attempt_after = cache.get("last_attempt_ts") \
+            if isinstance(cache, dict) else None
+        fresh_attempt = (attempt_before is None
+                         or attempt_after is None
+                         or attempt_after > attempt_before)
+        if (status.get("last_error") is None
+                and status.get("total") is not None
+                and fresh_attempt):
+            after = status["total"]
+    except Exception:
+        after = None
+    try:
+        import glory_history
+        return glory_history.record_match_glory(
+            match_index, before, after, str(guild_id))
+    except Exception:
+        return None
 
 
 def effective_stop_seconds():
@@ -378,7 +464,8 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
 
 
 async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
-                           squad_deadline, stop_seconds=None):
+                           squad_deadline, stop_seconds=None,
+                           fast_mode=None, zx_pace=None):
     """Clash Squad (mode 15) via the real Squad CS Bot — Step 15.
 
     Runs homer_player/skilluse.py ("Squad CS Bot — FINAL v3") as a
@@ -428,10 +515,12 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
     # Reliability audit 2026-12-09: safe mode's pause between
     # matches is passed to the CS runner (--pause-between-matches);
     # before this fix CS re-queued after its own 10-20s no matter
-    # what the pause setting said.
+    # what the pause setting said. Step 16: a fast squad passes
+    # the fast pause (60s).
     try:
         import safe_mode as _sm_pause
-        _cs_pause = _sm_pause.effective_pause_seconds()
+        _cs_pause = _sm_pause.effective_pause_seconds(
+            fast_mode=fast_mode, zx_pace=zx_pace)
     except Exception:
         _cs_pause = 0
     cmd = [sys.executable, "-u"] + cs_launch.cs_command(
@@ -496,13 +585,28 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                     _sm.record_match_finished(1)
                 except Exception:
                     pass
-                _trigger_post_match_glory_refresh(guild_id)
+                # Step 16: glory per match. before is the last
+                # known live total at this match's end (pre-refresh);
+                # the recording runs in the background so the CS
+                # stdout loop is never blocked by the live read,
+                # and a failed read records before + 'not measured'.
+                try:
+                    import glory_live as _gl_cs
+                    _cs_before = _gl_cs.get_total()
+                except Exception:
+                    _cs_before = None
+                try:
+                    asyncio.create_task(_record_match_glory(
+                        task_id, matches_finished, _cs_before, guild_id))
+                except Exception:
+                    _trigger_post_match_glory_refresh(guild_id)
                 # Reliability audit 2026-12-09: daily match limit,
                 # enforced mid-run — the run stops here instead of
                 # playing past it until the deadline.
                 try:
                     import safe_mode as _sm2
-                    if _sm2.daily_limit_reached():
+                    if _sm2.daily_limit_reached(
+                            fast_mode=fast_mode, zx_pace=zx_pace):
                         limit_reached = True
                         await _terminate_running_worker(task_id)
                         break
@@ -613,8 +717,24 @@ async def _heartbeat_loop(task_id: int):
         pass
 
 
-async def execute_squad_pipeline(task_id: int):
-    """Full real asynchronous squad workflow."""
+async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
+    """Full real asynchronous squad workflow.
+
+    fast_mode (Step 16): True runs this squad under the fast-cycle
+    profile (60s between matches, 24 matches/day); False forces
+    the safe profile; None reads GOODX_FAST_MODE from the env.
+    The flag is resolved once at launch and stored on the squad's
+    telemetry entry, so the Hub can show its 'Fast mode' badge
+    and the runner keeps one profile for the whole run even if
+    the env changes mid-run. The 2h run-length cap and the
+    3-active-squad cap are unchanged by fast mode.
+
+    zx_pace (Step 19): True runs this squad under the ZX-pace
+    profile (5s between matches, 240 matches/day; a bot's session
+    ends on death and on 22s of UDP silence); False forces the
+    non-ZX-pace profile; None reads GOODX_ZX_PACE from the env.
+    ZX pace wins over fast mode. The 2h run-length cap and the
+    3-active-squad cap are unchanged by ZX pace too."""
     task = db.get_squad_task(task_id)
     if not task:
         return
@@ -671,6 +791,26 @@ async def execute_squad_pipeline(task_id: int):
     stop_label = _format_duration(stop_seconds)
     squad_deadline = squad_started_at + stop_seconds
 
+    # Step 16: resolve this squad's fast-cycle profile once, at
+    # launch — an explicit per-launch flag wins, else the env.
+    # The 2h run cap above is NOT raised by fast mode.
+    try:
+        import safe_mode as _sm_fast
+        _fast_mode = _sm_fast.fast_mode_enabled() \
+            if fast_mode is None else bool(fast_mode)
+    except Exception:
+        _fast_mode = bool(fast_mode) if fast_mode is not None else False
+
+    # Step 19: resolve this squad's ZX-pace profile once, at
+    # launch — same rule (explicit flag wins, else the env).
+    # ZX pace wins over fast mode for pause and cap.
+    try:
+        import safe_mode as _sm_zx
+        _zx_pace = _sm_zx.zx_pace_enabled() \
+            if zx_pace is None else bool(zx_pace)
+    except Exception:
+        _zx_pace = bool(zx_pace) if zx_pace is not None else False
+
     TELEMETRY["running_tasks"][task_id] = {
         "task_id": task_id,
         "region": region,
@@ -680,12 +820,37 @@ async def execute_squad_pipeline(task_id: int):
         "started_at": squad_started_at,
         "deadline_at": squad_deadline,
         "round": 1,
-        # Audit M8/C7: ping_ms, packets and glory_gained are NOT measured
-        # anywhere, so they are not set here (previously ping_ms: 38 was
-        # a constant). The dashboard reports them as unknown/null.
+        # Step 16: the fast-cycle profile resolved once at launch
+        # (per-launch flag wins, else GOODX_FAST_MODE env). The
+        # Hub reads this for the squad card's "Fast mode" badge.
+        "fast_mode": bool(_fast_mode),
+        # Step 19: the ZX-pace profile resolved once at launch
+        # (per-launch flag wins, else GOODX_ZX_PACE env). The Hub
+        # reads this for the squad card's "ZX pace" badge.
+        "zx_pace": bool(_zx_pace),
         "accounts": [],
         "last_log": "Initializing squad..."
     }
+
+    # Step 19: say the pace plainly, once, at squad start — pace,
+    # pause, cap. Only when ZX pace is on.
+    if _zx_pace:
+        try:
+            import safe_mode as _sm_pace
+            _pace_pause = _sm_pace.effective_pause_seconds(
+                fast_mode=_fast_mode, zx_pace=True)
+            _pace_cap = _sm_pace.effective_daily_cap(
+                fast_mode=_fast_mode, zx_pace=True)
+            db.update_squad_task(
+                task_id, status="running",
+                log_message=(
+                    f"[Pace] ZX pace ON — {_pace_pause}s between matches, "
+                    f"up to {_pace_cap} matches/day. Run cap 2h and "
+                    "3-squad cap unchanged. Glory stays a real server "
+                    "read; a death/22s-idle end counts as played for "
+                    "the glory delta, not as finished."))
+        except Exception:
+            pass
 
     # Stale-squad liveness (2026-12-09): record this process as the
     # squad's worker and start the 60s heartbeat loop. If this
@@ -710,7 +875,8 @@ async def execute_squad_pipeline(task_id: int):
             # refunds the token. No BR match is ever started instead.
             await _run_cs_pipeline(
                 task_id, region, guild_id, guild_name, squad_deadline,
-                stop_seconds=stop_seconds)
+                stop_seconds=stop_seconds, fast_mode=_fast_mode,
+                zx_pace=_zx_pace)
             return
 
         # ══════════════════════════════════════════════════════════
@@ -848,6 +1014,11 @@ async def execute_squad_pipeline(task_id: int):
         # creating accounts forever.
         auth_fail_streak = {}
         auth_fail_reason = {}
+        # Step 16 Team A: True once a round has had a full 4/4 team.
+        # The member-drop grace only applies to a MID-LIFECYCLE drop
+        # (the team WAS full, then a round comes back short) — a
+        # round that starts short never had a team to drop from.
+        had_full_team = False
         # Fast-queue backoff (2026-12-09): consecutive rounds that
         # ended short of a 4-bot team because logins failed. Reset
         # to 0 on any full 4/4 login (fresh auth or 3/4 relogin).
@@ -917,7 +1088,8 @@ async def execute_squad_pipeline(task_id: int):
             # that was already going.)
             try:
                 import safe_mode as _sm_lim
-                if _sm_lim.daily_limit_reached():
+                if _sm_lim.daily_limit_reached(
+                        fast_mode=_fast_mode, zx_pace=_zx_pace):
                     db.update_squad_task(
                         task_id,
                         status="completed",
@@ -932,6 +1104,11 @@ async def execute_squad_pipeline(task_id: int):
             # worker actually ran a match (used for the post-match
             # lobby dwell at the bottom of the loop).
             match_ran = False
+            # Step 16: last known live glory total at this match's
+            # start — the 'before' of the per-match delta. Set
+            # just before the worker spawns, after the lobby glory
+            # check above refreshed it.
+            match_before_glory = None
             if task_id in TELEMETRY["running_tasks"]:
                 TELEMETRY["running_tasks"][task_id]["round"] = match_round
                 TELEMETRY["running_tasks"][task_id]["accounts"] = accounts
@@ -954,6 +1131,9 @@ async def execute_squad_pipeline(task_id: int):
                     # Instant zero-delay session reuse
                     authenticated = cached_authenticated
 
+                if len(authenticated) >= 4:
+                    had_full_team = True
+
                 if len(authenticated) < 4:
                     cached_authenticated = None
                     # Which bots failed this round? auth_results lines up
@@ -970,6 +1150,71 @@ async def execute_squad_pipeline(task_id: int):
                                 ok_uids.add(str(_res.get("uid") or _acc.get("uid") or ""))
                     except Exception:
                         failed_accs = []
+                    # Step 16 Team A — MEMBER-DROP GRACE (8s). The team
+                    # was full before this round and now comes back
+                    # short: wait out the grace, re-checking the
+                    # missing bots, BEFORE any streak / rebuild /
+                    # relogin decision. A bot that rejoins inside the
+                    # grace never gets a fail streak, never triggers a
+                    # rebuild, and the round starts 4/4. The grace
+                    # runs only on a drop from a full team — a round
+                    # that starts short (had_full_team False) skips
+                    # it and goes straight to the logic below.
+                    _grace_restored = False
+                    _grace_ran = False
+                    if had_full_team and failed_accs:
+                        _grace_ran = True
+                        import squad_lifecycle as _lc_grace
+                        _grace_secs = _lc_grace.member_drop_grace_seconds()
+                        _grace_first = True
+
+                        async def _grace_check():
+                            nonlocal _grace_first
+                            if _grace_first:
+                                # t=0: the fresh-auth result just seen
+                                # — no login is re-attempted yet.
+                                _grace_first = False
+                                return [str(a.get("uid") or "")
+                                        for a in authenticated]
+                            for _acc in list(failed_accs):
+                                _retry = await _auth_one(_acc)
+                                if _retry is not None:
+                                    authenticated.append(_retry)
+                                    failed_accs.remove(_acc)
+                            return [str(a.get("uid") or "")
+                                    for a in authenticated]
+
+                        _grace_status = await _lc_grace.await_settled_team(
+                            _grace_check,
+                            [str(a.get("uid") or "") for a in accounts],
+                            grace_seconds=_grace_secs)
+                        if len(authenticated) >= 4:
+                            _grace_restored = True
+                            had_full_team = True
+                            cached_authenticated = authenticated
+                            cached_auth_time = time.time()
+                            auth_backoff_rounds = 0
+                            db.update_squad_task(
+                                task_id, status="running",
+                                log_message=(
+                                    f"[Lobby check] Team 4/4 — missing bot "
+                                    f"rejoined inside the {_grace_secs:g}s "
+                                    f"drop grace, starting next match."))
+                        elif _grace_secs > 0:
+                            db.update_squad_task(
+                                task_id, status="running",
+                                log_message=_lc_grace.drop_grace_log(
+                                    _grace_status, _grace_secs))
+                            # Still short after the grace: this is the
+                            # same ongoing shortfall, not a fresh drop —
+                            # the next round must not grace again.
+                            had_full_team = False
+                    if _grace_restored:
+                        # A bot the grace recovered is up again: it
+                        # counts as OK for the streak bookkeeping
+                        # below (streak reset, never incremented).
+                        ok_uids = {str(a.get("uid") or "")
+                                   for a in authenticated}
                     for _acc in accounts:
                         _uid = str(_acc.get("uid") or "")
                         if _uid in ok_uids:
@@ -985,8 +1230,17 @@ async def execute_squad_pipeline(task_id: int):
                     # starts this round; if it stays down, the failure
                     # is recorded in safe_mode and the wait / replace
                     # logic below runs as before.
-                    _restored = False
-                    if not dead and len(authenticated) == 3 and failed_accs:
+                    # Step 16 Team A: a grace-restored 4/4 team counts
+                    # as restored too (the 3/4 relogin above is skipped
+                    # — the grace already did its job), so the round
+                    # falls through to the match start below.
+                    _restored = _grace_restored
+                    # The 3/4 relogin is skipped when the grace already
+                    # ran: it re-tried the missing bot(s) up to four
+                    # times inside the grace, so one more immediate
+                    # attempt would only hammer the login endpoint.
+                    if (not dead and len(authenticated) == 3
+                            and failed_accs and not _grace_ran):
                         _missing_acc = failed_accs[0]
                         _missing_uid = str(_missing_acc.get("uid") or "?")
                         db.update_squad_task(
@@ -1152,9 +1406,25 @@ async def execute_squad_pipeline(task_id: int):
                     "squad_no": task_id
                 }
 
+                # Step 16: capture the 'before' total for this
+                # match's glory delta (last known live total at
+                # match start, after the lobby glory check).
+                match_before_glory = last_glory_total
+
+                # Step 19: the br_worker subprocess gets this
+                # squad's resolved ZX-pace flag via env, so the
+                # engine inside the child matches the parent's
+                # profile exactly (an explicit per-launch flag wins
+                # over whatever GOODX_ZX_PACE says in .env). The
+                # value is always set, "1" or "0", never inherited
+                # blindly — an unchecked Hub box must turn the
+                # child's ZX pace off even when the env says on.
+                _worker_env = dict(os.environ)
+                _worker_env["GOODX_ZX_PACE"] = "1" if _zx_pace else "0"
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-u", str(worker_file),
                     cwd=str(ROOT),
+                    env=_worker_env,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT
@@ -1167,6 +1437,22 @@ async def execute_squad_pipeline(task_id: int):
                 proc.stdin.close()
 
                 auto_stopped = False
+
+                # Step 16 Team A — SEARCH TIMEOUT (45s). The worker is
+                # stuck searching (no team formed, no match found) when
+                # no team/match progress line has been seen for
+                # SEARCH_TIMEOUT_SECONDS: terminate it and restart the
+                # search cycle next round (same path as a rebuild),
+                # instead of waiting for the 10-min stale sweep. Any
+                # progress line resets the clock; once a match has
+                # started the timeout no longer applies, so a running
+                # match is never cut off. The worker's own 180s
+                # assignment wait (br_engine MATCH_ASSIGNMENT_TIMEOUT)
+                # still exists below this — the runner restarts first.
+                search_started_at = time.monotonic()
+                last_search_progress_at = search_started_at
+                match_started = False
+                search_timed_out = False
 
                 # Read live real-time output from the match worker (capped at 8192 bytes per line)
                 while True:
@@ -1181,12 +1467,28 @@ async def execute_squad_pipeline(task_id: int):
                             proc.stdout.readline(), timeout=min(remaining, 5.0)
                         )
                     except asyncio.TimeoutError:
+                        if (not match_started
+                                and time.monotonic() - last_search_progress_at
+                                > SEARCH_TIMEOUT_SECONDS):
+                            search_timed_out = True
+                            await _terminate_running_worker(task_id)
+                            break
                         continue
                     if not line_bytes:
                         break
                     line = line_bytes[:8192].decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
+                    if is_search_progress_line(line):
+                        last_search_progress_at = time.monotonic()
+                    if is_match_started_line(line):
+                        match_started = True
+                    if (not match_started
+                            and time.monotonic() - last_search_progress_at
+                            > SEARCH_TIMEOUT_SECONDS):
+                        search_timed_out = True
+                        await _terminate_running_worker(task_id)
+                        break
 
                     db.update_squad_task(
                         task_id,
@@ -1211,7 +1513,17 @@ async def execute_squad_pipeline(task_id: int):
                     break
 
                 rc = await proc.wait()
-                match_ran = True
+                # Step 16 Team A: a search-timeout restart never ran a
+                # match, so it takes the 1.2s re-queue below (not the
+                # post-match lobby dwell) and records no glory entry.
+                match_ran = not search_timed_out
+                if search_timed_out:
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=search_timeout_log(
+                            time.monotonic() - search_started_at),
+                    )
                 # Reliability audit 2026-12-09: a worker exit is NOT
                 # a finished match by itself. Only exit 0 (confirmed
                 # server end) counts in safe_mode and logs "Match
@@ -1263,7 +1575,18 @@ async def execute_squad_pipeline(task_id: int):
                 if rc != 0:
                     cached_authenticated = None
 
-                _trigger_post_match_glory_refresh(guild_id)
+                # Step 16: glory per match — await the fresh live
+                # read and record {match_index, before, after,
+                # delta}; a failed read records before + 'not
+                # measured'. Only matches that actually ran are
+                # recorded (finished + unconfirmed); a failed
+                # worker never played a match, so it gets the plain
+                # ticker refresh instead and no delta entry.
+                if match_ran and outcome in ("finished", "unconfirmed"):
+                    await _record_match_glory(
+                        task_id, match_round, match_before_glory, guild_id)
+                else:
+                    _trigger_post_match_glory_refresh(guild_id)
 
             except Exception as e:
                 cached_authenticated = None
@@ -1287,7 +1610,8 @@ async def execute_squad_pipeline(task_id: int):
             # BR path. Behaviour change, declared: squads now wait
             # up to 5 minutes between matches instead of 5 seconds.
             if match_ran:
-                _dwell = post_match_dwell_seconds()
+                _dwell = post_match_dwell_seconds(
+                    fast_mode=_fast_mode, zx_pace=_zx_pace)
                 if _dwell > 0:
                     db.update_squad_task(
                         task_id, status="running",

@@ -30,7 +30,7 @@ from datetime import datetime
 
 from rank_config import require_mode
 
-from br_end_watch import BrEndWatch
+from br_end_watch import BrEndWatch, ZX_PACE_IDLE_SECONDS
 from br_match_deadline import (
     BR_MATCH_END_FALLBACK_SECONDS, BrMatchAssignments,
     BrMatchDeadlineExpired, BrMatchEndDeadline,
@@ -222,6 +222,23 @@ CMD_CHANGE_INVENTORY = 108
 CMD_PICKUP = 111
 FIRE_CLIP_SIZE = 30
 WEAPON_ITEM_MAX = 200
+
+# Step 16 Team B (ZX audit, 2026-12-09): four match-loop behaviours ZX
+# does that this worker does not. Each is UNPROVEN on the phone — the
+# code sends/answers them so the phone log proves whether the server
+# uses them; nothing here is claimed as server-accepted until a live
+# match shows it. No aim, no ESP, no target selection, no invented
+# enemies/positions/damage, no idle-timeout glory credit.
+CMD_MATCH_RESULT_SHOW = 407      # RUDP_SHOW_MATCH_RESULT (S2C match end)
+CMD_MATCH_RESULT_FE = 3500       # RUDP_FE_MATCHRESULT (S2C match end)
+CMD_DROP_MATCH_RESULT = 861      # RUDP_C2S_DROP_MATCH_RESULT (C2S reply)
+CMD_LOADING_END = 899            # RUDP_C2S_LOADING_END (C2S)
+CMD_CLOCK_TICK = 2000            # C2S clock tick (ZX); S2C 2000 is RUDP_SERVER_TIME
+ZX_MATCH_END_861_BODY = b"\x08\x01"
+ZX_LOADING_END_BODY = b""        # ZX audit gives no 899 body; empty is a guess (phone-unproven)
+C2S_CLOCK_TICK_SECONDS = 1.85
+C2S_CLOCK_TICK_STEP = 60
+HTTP_PING_INTERVAL_SECONDS = 20.0
 
 # Audit M22: the first definitions of _pput_varint/_pput_zig/_pzag
 # (which used to live here) were deleted — the second definitions
@@ -1462,19 +1479,28 @@ def guest_token(tag, uid, device_id, password):
     raise RuntimeError(f"guest/token:grant failed: {last_err}")
 
 def major_register(tag, open_id, access_token, name, password, cfg):
+    """MajorRegister with a 3-candidate dirty-name retry (Step 16 Team A).
+
+    Returns the name the server actually registered (str) on success,
+    False on failure. The returned name can differ from `name` when
+    the first name was rejected as dirty — the caller must store the
+    returned name, not the requested one.
+
+    A "dirty" rejection is what our code actually receives: the
+    decrypted response body (raw bytes, or any parsed string field —
+    including proto field 4 when it carries the message) containing
+    the word "dirty". No field-4 numeric code meaning exists anywhere
+    in this codebase, so none is invented: only the literal word is
+    treated as the signal, and only when registration otherwise
+    failed (field 1 != 1). On a dirty rejection the request is
+    retried with the next candidate name — first the superscript-style
+    name, then Goodx_<4 random>, then Goodx<4 random> (nggl_core.
+    dirty_name_candidates, Goodx_ prefix, never ZX_) — at most 3
+    retries, one per candidate, then it gives up. Any other failure
+    returns False after the single first attempt, exactly as before.
+    """
     url = cfg["server_url"].rstrip("/") + "/MajorRegister"
     lang = cfg.get("lang", "en")
-    body = f_str(1, name)
-    body += f_str(2, access_token)
-    body += f_str(3, open_id)
-    body += f_vint(5, 102000007)
-    body += f_vint(6, 4)
-    body += f_vint(7, 1)
-    body += f_vint(13, 1)
-    body += f_bytes(14, encode_open_id(open_id))
-    body += f_str(15, lang)
-    body += f_vint(16, 2)
-    body += f_str(22, password)
     headers = {
         "User-Agent": USER_AGENT_UNITY,
         "Accept": "*/*",
@@ -1486,13 +1512,44 @@ def major_register(tag, open_id, access_token, name, password, cfg):
         "Content-Type": "application/x-www-form-urlencoded",
         "X-Unity-Version": "2018.4.12f1",
     }
-    r = requests.post(url, data=enc_aes(body), headers=headers, timeout=20)
     try:
-        fields = parse_proto(dec_aes(r.content))
+        from nggl_core import (
+            dirty_name_candidates as _dirty_candidates,
+            is_dirty_name_rejection as _is_dirty,
+        )
+        candidates = _dirty_candidates()
     except Exception:
-        fields = parse_proto(r.content)
-    result = first_value(fields, 1, "varint")
-    return result == 1
+        candidates = []
+        _is_dirty = None
+    names = [name] + list(candidates)
+    for try_name in names:
+        body = f_str(1, try_name)
+        body += f_str(2, access_token)
+        body += f_str(3, open_id)
+        body += f_vint(5, 102000007)
+        body += f_vint(6, 4)
+        body += f_vint(7, 1)
+        body += f_vint(13, 1)
+        body += f_bytes(14, encode_open_id(open_id))
+        body += f_str(15, lang)
+        body += f_vint(16, 2)
+        body += f_str(22, password)
+        try:
+            r = requests.post(url, data=enc_aes(body), headers=headers, timeout=20)
+        except Exception:
+            return False
+        try:
+            fields = parse_proto(dec_aes(r.content))
+        except Exception:
+            fields = parse_proto(r.content)
+        result = first_value(fields, 1, "varint")
+        if result == 1:
+            return try_name
+        if _is_dirty is not None and _is_dirty(r.content, fields):
+            print(f"  MajorRegister: name {try_name!r} rejected as dirty — retrying with next candidate")
+            continue
+        return False
+    return False
 
 def build_major_login_pb2(open_id, access_token, platform, client_version, region="IND",
                           country="IND", lang="en"):
@@ -1840,10 +1897,14 @@ def create_one_account(index, total, cfg, custom_name=None):
         print(f" {nickname}", end="", flush=True)
 
         print(f"  majreg...", end="", flush=True)
-        ok = major_register(tag, open_id, access_token, nickname, password, cfg)
-        if not ok:
+        registered_name = major_register(tag, open_id, access_token, nickname, password, cfg)
+        if not registered_name:
             print(f" skip", end="", flush=True)
         else:
+            # major_register returns the name the server actually
+            # registered — a dirty-name retry may have changed it,
+            # so the account record stores the returned name.
+            nickname = registered_name
             print(f" ok", end="", flush=True)
 
         print(f"  login...", end="", flush=True)
@@ -2859,6 +2920,105 @@ def _extract_team_code(decoded, master_id):
         if c and c != str(master_id):
             return c
     return None
+
+# Step 16 Team A (2026-12-09) — ROSTER-FIRST membership (squad path).
+#
+# The ariyan/parallel path already does this
+# (ariyan_br_engine._handle_team_invite parses the server roster
+# with _parse_team_roster and marks UIDs confirmed BEFORE the local
+# accept runs). The squad path (this file's slave_loop /
+# master_loop) did NOT: a slave marked itself joined on ANY 0x05
+# frame >= 200 bytes ("membership inferred"), so a big unrelated
+# frame could make a phantom member and the team could start short.
+#
+# Honest limit: no code anywhere in this project parses member UIDs
+# out of a br_engine frame, and no captured br_engine team-roster
+# frame layout exists in the repo — so no packet layout is invented
+# here. The extractor below reads ONLY the member shape our own
+# code already parses (ariyan_br_engine._parse_team_roster: field 5
+# -> field 6 member entries -> field 1 UID, plus the field-4-subcmd
+# 12 shape: field 5 -> field 1 UIDs), via this file's own
+# parse_proto — which, unlike the Parser-based decoded dict,
+# preserves repeated fields, so every member in the frame is seen.
+# A frame that does not carry that shape yields an empty set and the
+# caller keeps the existing inference, unchanged — the match-start
+# gate (slave_joined) is NOT changed. What changes: any UID the
+# server roster names is recorded in holder["roster_confirmed"]
+# BEFORE the local accept logic runs, and a slave whose own UID is
+# IN the roster is confirmed from the server roster instead of
+# inferred. Phone test: watch for "Team roster confirms" lines; if
+# none ever appear, the live frames do not carry the f5/f6/f1 shape
+# and the old inference is still doing the work.
+def _team_roster_uids_from_payload(payload):
+    """UIDs the server names in a raw 0x05 team-state frame.
+
+    Returns a set of UID strings (6-15 digit ints, the same
+    >100000 threshold ariyan_br_engine._parse_team_roster uses).
+    Empty for any other shape — never a guess, never a team code
+    (team codes are strings here, never collected as ints).
+    """
+    uids = set()
+    if not isinstance(payload, (bytes, bytearray)) or not payload:
+        return uids
+
+    def _uid_varints(field_entries):
+        for kind, value in (field_entries or []):
+            if kind == "varint" and isinstance(value, int) \
+                    and not isinstance(value, bool) \
+                    and 100000 <= value <= 999999999999999:
+                yield str(value)
+
+    try:
+        top = parse_proto(bytes(payload))
+    except Exception:
+        return uids
+    cmd = None
+    for kind, value in top.get(4, []):
+        if kind == "varint":
+            cmd = value
+            break
+    for kind, value in top.get(5, []):
+        if kind != "bytes":
+            continue
+        try:
+            sub = parse_proto(bytes.fromhex(value))
+        except Exception:
+            continue
+        if cmd == 12:
+            uids.update(_uid_varints(sub.get(1, [])))
+        for mkind, mvalue in sub.get(6, []):
+            if mkind != "bytes":
+                continue
+            try:
+                member = parse_proto(bytes.fromhex(mvalue))
+            except Exception:
+                continue
+            uids.update(_uid_varints(member.get(1, [])))
+    return uids
+
+
+def _record_team_roster(holder, payload):
+    """Record the server roster from one raw frame, first.
+
+    Every UID _team_roster_uids_from_payload finds is added to
+    holder["roster_confirmed"] (server-observed members) and logged
+    once when first seen. Returns the set of newly confirmed UIDs
+    (empty when the frame carries no roster). Never raises: a bad
+    frame yields nothing and the caller's existing logic runs on.
+    """
+    try:
+        roster = _team_roster_uids_from_payload(payload)
+    except Exception:
+        return set()
+    if not roster:
+        return set()
+    confirmed = holder.setdefault("roster_confirmed", set())
+    new = set(roster) - set(confirmed)
+    confirmed |= roster
+    for uid in sorted(new):
+        print(f"  Team roster confirms UID {uid}")
+    return new
+
 
 def _match_info_from_frame(ptype, cmd, decoded, payload=None):
     is_matchmaking = (ptype == 0x03 and cmd == 5)
@@ -3996,10 +4156,23 @@ async def slave_loop(acct, holder, match_infos, stop_evt):
                             v = v.get("data")
                         if isinstance(v, int):
                             cmd = v
-                    if ptype == 0x05 and plen >= 200 and not joined:
-                        joined = True
-                        holder["slave_joined"].add(ingame_id)
-                        print(f"  Team response observed => {acct.get('name', tag)} (membership inferred)")
+                    if ptype == 0x05:
+                        # Step 16 Team A — roster-first: parse the
+                        # server's team roster from this packet and
+                        # mark those UIDs confirmed BEFORE the local
+                        # accept logic below runs.
+                        _record_team_roster(holder, payload)
+                    if not joined:
+                        if (ptype == 0x05
+                                and str(ingame_id) in
+                                (holder.get("roster_confirmed") or set())):
+                            joined = True
+                            holder["slave_joined"].add(ingame_id)
+                            print(f"  Team response observed => {acct.get('name', tag)} (membership confirmed from server roster)")
+                        elif ptype == 0x05 and plen >= 200:
+                            joined = True
+                            holder["slave_joined"].add(ingame_id)
+                            print(f"  Team response observed => {acct.get('name', tag)} (membership inferred)")
                     minfo = _match_info_from_frame(ptype, cmd, decoded, payload)
                     if minfo is not None and tag not in match_infos:
                         match_infos[tag] = minfo
@@ -4116,7 +4289,11 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
             print('  TCP or team response lost; not starting a match. This attempt ends here; the runner re-queues the squad next round.')
             holder['team_failed'].set()
             return
-        print(f'  Team 4/4 — all slaves joined; starting Match...')
+        # Step 16 Team A: say how many members the server roster
+        # itself confirmed (roster-first). The start gate is still
+        # slave_joined — the roster only ever adds confirmation.
+        _roster_n = len(holder.get('roster_confirmed') or set())
+        print(f'  Team 4/4 — all slaves joined (server roster confirms {_roster_n}/4); starting Match...')
         s = br_start_squad_pkt(ingame_id, region, key, iv)
         try:
             writer.write(s)
@@ -4155,6 +4332,10 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
                     if isinstance(v, int):
                         cmd = v
                 if ptype == 5 and isinstance(decoded, dict):
+                    # Step 16 Team A — roster-first: the leader's TCP
+                    # sees the same team-state frames; record the
+                    # server roster before any local logic runs.
+                    _record_team_roster(holder, payload)
                     data = decoded.get('5', {})
                     if cmd == 1 and (not created) and (plen >= 100):
                         gid = None
@@ -4348,15 +4529,150 @@ async def nggl_keepalive_ping(sock, addr, key_bytes, mask, stop_event):
             pass
 
 
+async def _send_loading_end(loop, sock, remote, nr, key_bytes, tag, point, sent_points):
+    """Send cmd 899 (LOADING_END) once per send point.
+
+    ZX sends 899 at match startup, on inbound cmd 130 and on
+    JOIN_MATCH. Same build_packet path as the cmd 2 ACK (msg key
+    0x68, flags 1, encrypted); the empty body is a guess from the
+    ZX audit, which gives no 899 body — phone-unproven. `sent_points`
+    is the caller's per-point once-only set. Returns True when sent.
+    """
+    if point in sent_points:
+        return False
+    try:
+        pkt = await build_packet(0x68, nr, 0, CMD_LOADING_END, None, 1,
+                                 ZX_LOADING_END_BODY, key_bytes)
+        await loop.sock_sendto(sock, pkt, remote)
+    except OSError:
+        return False
+    sent_points.add(point)
+    _log(f"[UDP {tag}] cmd899 LOADING_END sent ({point}); server use phone-unproven",
+         console=False)
+    return True
+
+
+async def c2s_clock_tick_loop(sock, addr, key_bytes, mask, stop_event, tag,
+                              *, interval=C2S_CLOCK_TICK_SECONDS, send=None):
+    """ZX C2S clock tick: cmd 2000 every ~1.85s, body = uleb(tick),
+    tick starts at 0 and += 60 per tick. Tied to the match lifetime
+    via stop_event; no per-tick logs. Phone-unproven: whether the
+    server reads a C2S 2000 at all is unknown (S2C 2000 is server
+    time); the start line proves the ticker ran. `send` is injectable
+    for tests; production sends on the match socket.
+    """
+    nr = (await layouts_from_mask(mask))[1]
+    loop = asyncio.get_running_loop()
+    if send is None:
+        async def send(pkt):
+            await loop.sock_sendto(sock, pkt, addr)
+    _log(f"[UDP {tag}] c2s clock tick cmd2000 started cadence={interval:g}s "
+         f"step={C2S_CLOCK_TICK_STEP}; phone-unproven", console=False)
+    tick = 0
+    try:
+        while not stop_event.is_set():
+            body = await uleb_encode(tick)
+            pkt = await build_packet(0x68, nr, 0, CMD_CLOCK_TICK, None, 1,
+                                     body, key_bytes)
+            try:
+                await send(pkt)
+            except OSError:
+                pass
+            tick += C2S_CLOCK_TICK_STEP
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+    except asyncio.CancelledError:
+        raise
+
+
+def _ping_url_for(base_url):
+    """Login-host /Ping URL, mirroring nggl_core.run_account_worker:
+    the MajorLogin-returned client host plus /Ping, defaulting to the
+    loginbp /Ping endpoint when no host is known."""
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return _endpoints.PING_URL
+    return base if base.endswith("/Ping") else base + "/Ping"
+
+
+async def http_ping_loop(account_id, token, release_version, ping_url,
+                         stop_event, tag,
+                         *, interval=HTTP_PING_INTERVAL_SECONDS, send_ping=None):
+    """Match-time HTTP /Ping keepalive: POST uid + now_ms with the
+    account's Bearer token every 20s. Reuses nggl_core.send_ping —
+    the same body, headers and TLS-verified httpx client the old
+    nggl worker uses (TLS verification stays on). One start line; failures
+    are logged at most once per match. Phone-unproven: whether the
+    BR match path needs this keepalive is unknown. `send_ping` is
+    injectable for tests; production uses nggl_core.send_ping.
+    """
+    if send_ping is None:
+        # Lazy import: nggl_core never imports br_engine.
+        from nggl_core import send_ping as send_ping
+    _log(f"[UDP {tag}] http /Ping keepalive started interval={interval:g}s "
+         f"url={ping_url}; phone-unproven", console=False)
+    failure_logged = False
+    try:
+        while not stop_event.is_set():
+            try:
+                ok = await send_ping(str(account_id), token,
+                                     release_version, ping_url)
+            except Exception:
+                ok = False
+            if not ok and not failure_logged:
+                _log(f"[UDP {tag}] http /Ping failed (first failure this "
+                     f"match; further failures silent)", console=False)
+                failure_logged = True
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+    except asyncio.CancelledError:
+        raise
+
+
+def zx_pace_death_end_reason(zx_pace_on, cmd, is_self):
+    """End reason when a death frame arrives, else None.
+
+    Step 19 (GOODx+ZX pace): in ZX pace a self cmd107 (death) ends
+    THAT bot's session — the real ZX engine ends a match on death.
+    Normal mode returns None: the bot waits for revive or the match
+    end, exactly as today. The reason is the existing
+    LOCAL_SQUAD_DEATH_REASON, so squad_completion_result still
+    calls it unconfirmed (exit 76) and only exit 0 counts as
+    finished; the Step 16 glory delta is still recorded for it
+    (the runner records on finished AND unconfirmed outcomes)."""
+    if zx_pace_on and cmd == 107 and is_self:
+        return LOCAL_SQUAD_DEATH_REASON
+    return None
+
+
 async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, match_code,
                         account_id, player_region, client_version, tag="[?]",
                         account_jwt="", sleep_ms=0, squad_done=None, name="",
                         squad_ids=None, movement_interval=None, movement_speed_scale=None,
                         movement_position_start_delay_seconds=None,
                         movement_send_at_start=False, squad_lifecycle=None,
-                        layout_source="unknown", match_deadline=None):
+                        layout_source="unknown", match_deadline=None,
+                        login_jwt="", login_base_url="", zx_pace=None):
     account_id = int(account_id)
     life = BrSessionLife(account_id)
+    # Step 19: ZX pace for this session. An explicit flag wins;
+    # None reads GOODX_ZX_PACE from the env — the br_worker
+    # subprocess gets it from its parent, so the child matches the
+    # squad's resolved profile exactly. The import is lazy: safe_mode
+    # never imports this module, but a top-level import would couple
+    # the engine to the Hub's profile code.
+    if zx_pace is None:
+        try:
+            import safe_mode as _sm_zx
+            zx_pace_on = bool(_sm_zx.zx_pace_enabled())
+        except Exception:
+            zx_pace_on = False
+    else:
+        zx_pace_on = bool(zx_pace)
     if squad_lifecycle is None:
         # A direct single-session caller controls only this account. The squad
         # controller supplies one shared tracker for every authenticated member.
@@ -4384,7 +4700,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
     death_event_logged = False
     disconnect_mono = None
     watch = None
-    ping_task = homer_task = sock = None
+    ping_task = homer_task = tick_task = http_ping_task = sock = None
+    loading_end_points = set()
     move_thread = None
     stop_event = asyncio.Event()
     ack_state = 'not_started'
@@ -4653,7 +4970,14 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         startup_sent = False
         join_match_received = False
         handshake_started = time.monotonic()
-        watch = BrEndWatch(handshake_started, layout_source=layout_source)
+        # Step 19: ZX pace uses the 22.0 s idle timeout (the real ZX
+        # engine ends a match after 22 s of UDP silence); every
+        # other session keeps the 150 s bound. An idle end is
+        # 'udp_inactive' either way — no new reason string, no
+        # counting change.
+        watch = BrEndWatch(
+            handshake_started, layout_source=layout_source,
+            idle_seconds=(ZX_PACE_IDLE_SECONDS if zx_pace_on else None))
         handshake_retry_at = handshake_started + UDP_HANDSHAKE_RETRY_SECONDS
         handshake_ack_packet = None
         local_closed = False
@@ -4898,6 +5222,7 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
 
         async def send_startup():
             nonlocal ack_state, startup_sent, move_thread, startup_mono
+            nonlocal tick_task, http_ping_task
             if startup_sent:
                 return
             if len(prepare_packets) != 1:
@@ -4911,6 +5236,25 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
             startup_sent = True
             startup_mono = time.monotonic()
             ack_state = "thunder_sharma_sent"
+            # Step 16 Team B (ZX audit): cmd 899 LOADING_END at match
+            # startup, plus the C2S clock tick and HTTP /Ping keepalive
+            # for the match lifetime. All three are phone-unproven;
+            # the start lines below are what the phone log must show.
+            await _send_loading_end(loop, sock, remote, nr, udp_key_b, tag,
+                                    "startup", loading_end_points)
+            if tick_task is None:
+                tick_task = asyncio.create_task(
+                    c2s_clock_tick_loop(sock, remote, udp_key_b, match_code,
+                                        stop_event, tag))
+            if http_ping_task is None:
+                if login_jwt and login_base_url:
+                    http_ping_task = asyncio.create_task(
+                        http_ping_loop(account_id, login_jwt, _OB_VERSION,
+                                       _ping_url_for(login_base_url),
+                                       stop_event, tag))
+                else:
+                    _log(f"[UDP {tag}] http /Ping keepalive skipped: no "
+                         f"login jwt/host for this session", console=False)
             move_thread = threading.Thread(
                 target=run_move_thread, name=f"movement-account-{int(account_id)}", daemon=True)
             move_thread.start()
@@ -4929,6 +5273,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
             # Invalid/wrong-source traffic cannot keep an idle session alive.
             timeout_reason = watch.timeout_reason(mono_now, startup_sent=startup_sent)
             if timeout_reason is not None:
+                if zx_pace_on and timeout_reason == "udp_inactive":
+                    _log(f"[UDP {tag}] ZX pace: 22s UDP silence — ending session (idle timeout)", console=False)
                 end_reason = timeout_reason
                 break
             if not startup_sent and mono_now - handshake_started > handshake_timeout:
@@ -4991,6 +5337,35 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     if match_deadline is not None:
                         match_deadline.accepted_end_103(tag)
                 break
+            if cmd in (CMD_MATCH_RESULT_SHOW, CMD_MATCH_RESULT_FE):
+                # Step 16 Team B (ZX audit): ZX treats inbound 407/3500 as
+                # match end. PHONE-UNPROVEN here: whether this server ever
+                # sends 407/3500 in a BR match is unknown; if it never
+                # does, this branch never runs and behaviour is identical
+                # to today. Same guards as cmd 103 (assigned endpoint,
+                # valid CRC, startup accepted). Reply cmd 861 with body
+                # b"\x08\x01" first, wait 0.8s, then mark complete exactly
+                # like a 103 end (confirmed finish, exit 0 via
+                # squad_completion_result).
+                if saddr != remote or not frame.get("crcOk") or not startup_sent:
+                    continue
+                _log(f"[UDP {tag}] match-end cmd{cmd} seen; replying cmd861",
+                     console=False)
+                try:
+                    pkt861 = await build_packet(0x68, nr, 0, CMD_DROP_MATCH_RESULT,
+                                                None, 1, ZX_MATCH_END_861_BODY,
+                                                udp_key_b)
+                    await loop.sock_sendto(sock, pkt861, remote)
+                except OSError:
+                    pass
+                _log(f"[UDP {tag}] cmd861 sent for cmd{cmd}; ending in 0.8s",
+                     console=False)
+                await asyncio.sleep(0.8)
+                end_reason = ("match_end_407" if cmd == CMD_MATCH_RESULT_SHOW
+                              else "match_end_3500")
+                if match_deadline is not None:
+                    match_deadline.accepted_end_103(tag)
+                break
             if cmd in (107, 139, 256, 393):
                 # Preserve the previous source-derived subject-prefix handler.
                 # A public class fingerprint suggests other revive fields, but
@@ -5016,6 +5391,15 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     squad_lifecycle.dead_107(account_id, observed_at)
                     if changed:
                         _log(f"[UDP {tag}] self cmd107 matched; movement paused", console=False)
+                    # Step 19: ZX pace ends THIS bot's session on
+                    # death. Normal mode keeps waiting (revive /
+                    # match end) exactly as before. The end reason
+                    # is the existing local-squad-death reason, so
+                    # it stays exit 76 unconfirmed, never finished.
+                    if zx_pace_death_end_reason(zx_pace_on, cmd, True) is not None:
+                        _log(f"[UDP {tag}] ZX pace: self cmd107 (death) ends this bot's session", console=False)
+                        end_reason = LOCAL_SQUAD_DEATH_REASON
+                        break
                 elif cmd in (139, 256):
                     # A knock/pending-revive alone is NOT permanent elimination
                     # and must not contribute to the early-requeue quorum.
@@ -5153,6 +5537,10 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     seen_match_state = True
                     squad_lifecycle.seen(account_id, time.monotonic())
                     report_in_match_once()
+                    # Step 16 Team B (ZX audit): cmd 899 LOADING_END on
+                    # inbound cmd 130. Phone-unproven.
+                    await _send_loading_end(loop, sock, remote, nr, udp_key_b,
+                                            tag, "cmd130", loading_end_points)
             elif cmd == CMD_PICKUP:
                 # Step 10: the server telling a client about a pickup.
                 # Body is 3 varints (player_id, unique_id, item_id) —
@@ -5201,6 +5589,10 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                 if response:
                     await loop.sock_sendto(sock, response, saddr)
                     join_match_received = True
+                    # Step 16 Team B (ZX audit): cmd 899 LOADING_END on
+                    # JOIN_MATCH. Phone-unproven.
+                    await _send_loading_end(loop, sock, remote, nr, udp_key_b,
+                                            tag, "join_match", loading_end_points)
             if ack_state == "ready_to_send_thunder" and not startup_sent:
                 await send_startup()
     except asyncio.CancelledError:
@@ -5230,7 +5622,7 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                 "self_107_matched": life.inactive_107,
                 "local_squad_death_policy": end_reason == LOCAL_SQUAD_DEATH_REASON,
             }
-        tasks = [t for t in (ping_task, homer_task) if t]
+        tasks = [t for t in (ping_task, homer_task, tick_task, http_ping_task) if t]
         for task in tasks:
             task.cancel()
         if tasks:
@@ -5402,9 +5794,15 @@ def squad_completion_result(expected_tags, reasons, evidence):
     expected = set(expected_tags)
     if not expected or set(reasons) != expected:
         return "unconfirmed"
-    if all(reasons[t] == "match_end_103" for t in expected):
+    # Step 16 Team B (ZX audit): a server match end signalled by
+    # cmd 407 or 3500 (answered with cmd 861) counts exactly like a
+    # cmd 103 end — confirmed finish, exit 0. Mixed 103/407/3500
+    # ends are the same confirmed outcome.
+    if all(reasons[t] in ("match_end_103", "match_end_407", "match_end_3500")
+           for t in expected):
         return "confirmed_103"
-    allowed = {"match_end_103", "nggl_death_or_end_107", "udp_disconnect", "udp_inactive",
+    allowed = {"match_end_103", "match_end_407", "match_end_3500",
+               "nggl_death_or_end_107", "udp_disconnect", "udp_inactive",
                LOCAL_SQUAD_DEATH_REASON}
     if any(reasons[t] not in allowed for t in expected):
         return "unconfirmed"
@@ -5435,15 +5833,20 @@ async def _drain_squad_attempt(attempt, match_deadline):
     await _await_cleanup_safely(drain())
 
 
-async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False):
-    """Run one attempt with a monotonic match-found deadline around all phases."""
+async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, zx_pace=None):
+    """Run one attempt with a monotonic match-found deadline around all phases.
+
+    Step 19: zx_pace=True runs this attempt under the ZX-pace
+    profile (death ends a bot's session, 22 s idle timeout); False
+    forces normal behaviour; None reads GOODX_ZX_PACE from the env."""
     match_deadline = BrMatchEndDeadline(BR_MATCH_END_FALLBACK_SECONDS)
 
     async def attempt_once():
         try:
             return await _run_one_squad(
                 batch, region_hint=region_hint, match_mode=match_mode,
-                preauthenticated=preauthenticated, match_deadline=match_deadline)
+                preauthenticated=preauthenticated, match_deadline=match_deadline,
+                zx_pace=zx_pace)
         finally:
             # Close the clock at completion in this task, not later when the
             # caller happens to wake. Do not suppress an already-overdue timer.
@@ -5476,7 +5879,7 @@ async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenti
 
 
 async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
-                         preauthenticated=False, match_deadline):
+                         preauthenticated=False, match_deadline, zx_pace=None):
     # Only the stdin-bridged worker supplies True: its login adapter just copies
     # records that the frontend already authenticated. Direct engine callers
     # retain the old 1.5-second spacing between actual login attempts.
@@ -5533,7 +5936,7 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
     print(f"  Team Leader => {master.get('name', '?')}")
     expected_tags = [a['tag'] for a in logged_in]
     match_deadline.expect(expected_tags)
-    holder = {'group_id': None, 'team_code': None, 'team_code_ready': asyncio.Event(), 'team_failed': asyncio.Event(), 'slave_joined': set(), 'master_id': None, 'tcp_barrier': TcpSquadBarrier(squad_ids)}
+    holder = {'group_id': None, 'team_code': None, 'team_code_ready': asyncio.Event(), 'team_failed': asyncio.Event(), 'slave_joined': set(), 'roster_confirmed': set(), 'master_id': None, 'tcp_barrier': TcpSquadBarrier(squad_ids)}
     match_infos = BrMatchAssignments(
         match_deadline, on_started=lambda message: _log('[BR TIMER] ' + message, console=False))
     slave_stop = asyncio.Event()
@@ -5615,7 +6018,7 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
             thunder, post_packet = await nggl_build_match_startup_packets(join_token, udp_key, match_code, int(a['ingame_id']), real_match_id, server_ip=server_ip_port, region=a['region'], client_version=_PLAY_VERSION, client_version_code='2019118527', access_token=a['access_token'], mode_id=real_game_mode, map_id=real_map_id, ranked_loading=a.get('br_rank_loading'), match_mode_id=real_match_mode)
             if a.get('br_rank_loading') is not None:
                 print(f"  {a['tag']} compact BR-rank startup: cmd447 1060-byte split + cmd448; local build only")
-            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline)))
+            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline, login_jwt=a.get('jwt', ''), login_base_url=a.get('server_url', ''), zx_pace=zx_pace)))
         for args, kwargs in br_startups:
             udp_tasks.append(asyncio.create_task(play_game_idle(*args, **kwargs)))
         print('  Match Post')
@@ -5640,7 +6043,11 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
         elif not result:
             print('  Match start/end unconfirmed; retry required.')
         else:
-            _log('[BR] cmd103 received for every local session', console=False)
+            if all(r == "match_end_103" for r in reasons.values()):
+                _log('[BR] cmd103 received for every local session', console=False)
+            else:
+                _log('[BR] server-confirmed match end (407/3500) for every '
+                     'local session', console=False)
         return result
     except asyncio.CancelledError:
         raise

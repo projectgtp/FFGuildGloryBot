@@ -6,6 +6,13 @@ here. Cmd103/4 acceptance and exact-self107 semantics remain in the receiver.
 from br_lifecycle import _seconds
 import br_lifecycle_config as config
 
+# Step 19 (GOODx+ZX pace): ZX-pace idle timeout (seconds). Mirrors
+# br_lifecycle_config.ZX_PACE_IDLE_TIMEOUT_SECONDS; kept here so the
+# engine can use it without importing the config module. Only a
+# ZX-pace session uses this value; every other session keeps the
+# 150 s UDP_IDLE_TIMEOUT_SECONDS bound.
+ZX_PACE_IDLE_SECONDS = config.ZX_PACE_IDLE_TIMEOUT_SECONDS
+
 
 class BrEndWatch:
     def __init__(self, started_mono, *, idle_seconds=None, maximum_seconds=None,
@@ -27,6 +34,13 @@ class BrEndWatch:
         self.end103 = self.disconnect4 = self.death107 = 0
         self.end_bad_crc = self.end_prestart = 0
         self.unmatched107 = self.self107 = 0
+        # Step 17 (real ZX engine, pulled from the phone 2026-12-09):
+        # ZX ends a match after 22.0 s of UDP silence. We do NOT copy
+        # that behaviour — our idle timeout stays 150 s — but we record
+        # whether a session ever went quiet for 22 s, so the phone log
+        # proves how often a 22 s cutoff would have fired. Diagnostic
+        # only: this flag never changes any timeout or end decision.
+        self.idle_22s_reached = False
         # These are header-only candidates with undecryptable bodies, NOT
         # death/end/revive signals. No packet, identity or key is retained.
         self.opaque = {command: 0 for command in (4, 101, 103, 107, 139, 256, 393)}
@@ -60,6 +74,9 @@ class BrEndWatch:
         self.last_self = float(now)
 
     def timeout_reason(self, now, *, startup_sent):
+        if (startup_sent and not self.idle_22s_reached
+                and now - self.last_valid >= 22.0):
+            self.idle_22s_reached = True
         if now - self.started >= self.maximum:
             return 'maximum_duration_unconfirmed'
         if startup_sent and now - self.last_valid >= self.idle:
@@ -89,6 +106,7 @@ class BrEndWatch:
                   'ready_to_send_thunder', 'thunder_sharma_sent'}
         phase = phase if phase in phases else 'other'
         reasons = {'error', 'cancelled', 'udp_inactive', 'udp_disconnect', 'match_end_103',
+                   'match_end_407', 'match_end_3500',
                    'maximum_duration_unconfirmed', 'handshake_timeout', 'local_squad_death_107'}
         suffix = '' if reason is None else ' reason=' + (reason if reason in reasons else 'other')
         members = tuple(squad_lifecycle.members.values())
@@ -96,10 +114,18 @@ class BrEndWatch:
         dead = sum(bool(m.get('dead')) for m in members)
         closed = sum(m.get('ended') is not None for m in members)
         self_age = 'none' if self.last_self is None else f'{max(0.0, now-self.last_self):.1f}s'
-        count = lambda key: max(0, int(udp_counts.get(key, 0)))
+        # Reliability sweep 2026-12-09: a non-numeric counter value
+        # (corrupt caller state) used to raise inside this diagnostic
+        # summary and kill the worker loop it was logging from.
+        def count(key):
+            try:
+                return max(0, int(udp_counts.get(key, 0)))
+            except (TypeError, ValueError):
+                return 0
         return (f'[BR-WATCH] {tag} phase={phase}{suffix} layout_source={self.layout_source} '
                 f'elapsed={max(0.0, now-self.started):.1f}s '
                 f'rx_idle={max(0.0, now-self.last_valid):.1f}s self_age={self_age} '
+                f'idle22s={int(self.idle_22s_reached)} '
                 f'started={int(bool(startup_sent))} state_seen={int(bool(seen_match_state))} '
                 f'self_id={int(life.join_identity is not None or life.echo_identity is not None)} '
                 f'self_dead={int(life.inactive_107)} knocked={int(life.knocked)} '

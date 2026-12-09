@@ -13,10 +13,14 @@ and 8 of the 11 are the pool device-profile override (fields
 those phones never had — Xiaomi 2201122G with Mali-G710 (real:
 Adreno 730), Samsung SM-A525F with Adreno 642L (real: Adreno 618),
 vivo V2312 with Mali-G57 (real: Adreno 642L) — mixed with the
-HONOR capture's remaining fields. Fix: app.login() no longer
-sends a pool profile; the squad payload is now the like payload's
-shape except device_id, reported IP, and language. The pool table
-itself was corrected to the evidence (see test_pool_gpu_values).
+HONOR capture's remaining fields. Fix (00cd3784): app.login()
+stopped sending a profile entirely and used the proven HONOR
+defaults for every bot — logins worked, but all four bots looked
+like one phone model. Correction (user, 2026-12-09): one account,
+ONE device, permanent — random ONCE, then fixed. The pool table
+was corrected to the evidence (see test_pool_gpu_values), so
+app.login() sends the account's stored profile again. Random PER
+LOGIN stays forbidden.
 """
 import asyncio
 import sys
@@ -53,44 +57,46 @@ async def _build_payloads():
     rec = {"uid": "8546397206", "pass": "pw", "region": "BD"}
     from device_profiles import reported_ip_for_key
     squad_ip = reported_ip_for_key(app._rotation_key(rec))
+    # The squad payload carries the account's stored profile (here
+    # a fixed pool entry, so this test needs no rotation file);
+    # the like payload carries the proven HONOR defaults.
+    squad_profile = PROFILES["lobe-redmi-note10"]
     squad_p1, _ = await nggl_core.get_payload(
         access_token, open_id, "4", "1.132.21", "bn",
         device_id="Google|11111111-2222-3333-4444-555555555555",
-        device_profile=None,  # the fix: no pool profile is sent
+        device_profile=squad_profile,
         reported_ip=squad_ip, region="BD")
     like_p1, _ = await nggl_core.get_payload(
         access_token, open_id, "4", "1.132.21", "hi",
         device_id=None, device_profile=None, reported_ip=None, region="BD")
-    return _decrypt_major_payload(squad_p1), _decrypt_major_payload(like_p1)
+    return _decrypt_major_payload(squad_p1), _decrypt_major_payload(like_p1), squad_profile
 
 
-def test_squad_payload_matches_like_payload_on_device_fields():
-    squad, like = asyncio.run(_build_payloads())
-    # The device fingerprint fields must be identical: the squad
-    # login now sends the same proven captured defaults as the
-    # like login. A pool-profile override here is the bug.
-    for field in DEVICE_FIELD_NUMBERS:
-        assert squad[field] == like[field], (
-            f"field {field}: squad {squad[field]!r} != like {like[field]!r} "
-            "(pool profile override is back)")
-    assert squad[25] == "HONOR LGN-LX2"
-    assert squad[17] == "Adreno (TM) 610"
+def test_squad_payload_carries_stored_profile():
+    squad, like, profile = asyncio.run(_build_payloads())
+    # The squad payload's device fields are the stored profile's
+    # values, not the HONOR defaults: model, GPU, resolution.
+    assert squad[25] == profile["model"] == "Redmi Note 10"
+    assert squad[17] == profile["gpu"] == "Adreno (TM) 612"
+    assert (squad[12], squad[13]) == (2400, 1080)
+    # The no-profile payload still carries the proven HONOR defaults.
+    assert like[25] == "HONOR LGN-LX2"
+    assert like[17] == "Adreno (TM) 610"
 
 
-def test_squad_and_like_payloads_differ_only_in_identity_fields():
-    squad, like = asyncio.run(_build_payloads())
+def test_squad_and_like_payloads_differ_only_in_device_and_identity_fields():
+    squad, like, _profile = asyncio.run(_build_payloads())
     differing = {k for k in set(squad) | set(like)
                  if squad.get(k) != like.get(k)}
-    # 19 = device_id (stable vs fresh, same Google|<uuid> format),
-    # 20 = reported IP (both plausible BD-family values, different
-    # derivation), 21 = lang (documented region language "bn" vs
-    # the like path's "hi"). Field 3 is the timestamp: it differs
-    # too when the two payloads are built across a second boundary
-    # (here they were built inside one second, so it matches).
-    # Nothing else may differ — any other field is a payload drift
-    # between the two login paths.
-    assert differing <= {3, 19, 20, 21}, f"unexpected payload drift: {differing}"
+    # Device fields (8/12/13/14/15/17/18/25: stored profile vs
+    # HONOR defaults), identity fields (19 device_id, 20 reported
+    # IP, 21 lang), and field 3 (timestamp across a second
+    # boundary). Nothing else may differ — any other field is a
+    # payload drift between the two login paths.
+    assert differing <= {3, 8, 12, 13, 14, 15, 17, 18, 19, 20, 21, 25}, (
+        f"unexpected payload drift: {differing}")
     assert {19, 20, 21} <= differing, f"identity fields unexpectedly equal: {differing}"
+    assert {17, 25} <= differing, "stored profile did not change the payload"
 
 
 def test_pool_gpu_values_match_evidence():
@@ -111,7 +117,7 @@ def rotation_file(tmp_path, monkeypatch):
     return tmp_path / "device_rotation.json"
 
 
-def test_app_login_sends_no_device_profile(rotation_file, monkeypatch):
+def test_app_login_sends_stored_device_profile(rotation_file, monkeypatch):
     captured = []
 
     async def fake(uid, password, region, **kwargs):
@@ -124,13 +130,17 @@ def test_app_login_sends_no_device_profile(rotation_file, monkeypatch):
     asyncio.run(app.login(rec))
     assert len(captured) == 2
     for kwargs in captured:
-        # No pool profile reaches the MajorLogin payload anymore.
-        assert kwargs.get("device_profile") is None
-        # Stable per-account identity is untouched by the fix.
+        # The account's stored profile reaches the MajorLogin
+        # payload: random once, then permanent — never None, never
+        # re-picked per login.
+        assert kwargs.get("device_profile") is not None
+        assert kwargs["device_profile"] == app.match_profile(rec)
+        # Stable per-account identity is untouched by the change.
         assert kwargs.get("device_id", "").startswith("Google|")
         assert kwargs.get("reported_ip")
     assert captured[0]["device_id"] == captured[1]["device_id"]
     assert captured[0]["reported_ip"] == captured[1]["reported_ip"]
+    assert captured[0]["device_profile"] == captured[1]["device_profile"]
 
 
 def test_like_aes_error_points_to_migration(monkeypatch):

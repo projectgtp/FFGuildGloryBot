@@ -56,7 +56,6 @@ WEB_HOST = "0.0.0.0"
 WEB_PORT = int(os.environ.get("PORT", 20343))
 ACCOUNTS_FILE = "accounts.json"
 TOKEN_CACHE_FILE = "token_cache.json"
-DEVICES_FILE = "devices.json"
 TOKEN_CACHE_TTL = 4500
 
 BOT_NAME_PREFIX = "NgBot_"
@@ -341,40 +340,55 @@ def generate_bot_name() -> str:
     al = string.ascii_uppercase + string.ascii_lowercase + string.digits
     return BOT_NAME_PREFIX + ''.join(random.choices(al, k=BOT_NAME_SUFFIX_LEN))
 
-# ═══════════════════════════ DEVICE ═══════════════════════════
-def get_device_for_account(account_identifier):
-    devices = {}
-    if os.path.exists(DEVICES_FILE):
-        try:
-            with open(DEVICES_FILE, "r", encoding="utf-8") as f:
-                devices = json.load(f)
-        except Exception: pass
-    key = str(account_identifier)
-    if key in devices: return devices[key]
-    dev_list = [
-        ("Samsung", "SM-G998B", "Adreno (TM) 660", "Android OS 12 / API-31"),
-        ("Xiaomi", "2201122G", "Adreno (TM) 730", "Android OS 13 / API-33"),
-        ("Realme", "RMX3700", "Mali-G710", "Android OS 14 / API-34"),
-        ("OnePlus", "CPH2451", "Adreno (TM) 740", "Android OS 13 / API-33"),
-        ("OPPO", "CPH2611", "Adreno (TM) 720", "Android OS 14 / API-34"),
-    ]
-    brand, model, gpu, os_ver = random.choice(dev_list)
-    dev = {
-        "unique_device_id": f"Google|{uuid.uuid4()}",
-        "brand": brand, "model": model, "gpu_renderer": gpu, "system_software": os_ver,
-        "screen_width": random.choice([1080, 1440, 720]),
-        "screen_height": random.choice([2400, 3200, 1600]),
-        "screen_dpi": str(random.randint(300, 420)),
-        "memory": random.randint(2800, 6500),
-        "processor_details": f"ARM64 FP ASIMD AES | {random.randint(2200, 3200)} | {random.randint(6, 12)}",
-        "client_ip": f"{random.randint(103, 223)}.{random.randint(10, 250)}.{random.randint(10, 250)}.{random.randint(10, 250)}",
-    }
-    devices[key] = dev
-    try:
-        with open(DEVICES_FILE, "w", encoding="utf-8") as f:
-            json.dump(devices, f, indent=2)
-    except Exception: pass
-    return dev
+# Step 16 Team A (2026-12-09) — dirty-name retry candidates.
+# Superscript-style name first (the guest_generator.generate_random_name
+# convention: "Goodx" + superscript digits), then Goodx_<4 random>,
+# then Goodx<4 random>. Goodx_ prefix only, never ZX_.
+_SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def dirty_name_candidates():
+    """The 3 fallback names tried, in order, when MajorRegister
+    rejects a name as dirty. Each is freshly random, so the three
+    never collide with each other."""
+    rand4 = lambda: ''.join(random.choices(
+        string.ascii_uppercase + string.digits, k=4))
+    superscript = "Goodx" + str(random.randint(1000, 9999)).translate(
+        _SUPERSCRIPT_DIGITS)
+    return [superscript, f"Goodx_{rand4()}", f"Goodx{rand4()}"]
+
+
+def is_dirty_name_rejection(raw=b"", parsed=None):
+    """True when a MajorRegister response signals a dirty name.
+
+    What our code actually receives: the decrypted response body,
+    whose string fields may carry the word "dirty" (Garena's
+    rejection message). No field-4 numeric code meaning exists
+    anywhere in this codebase, so none is invented: the check is the
+    literal word "dirty" (case-insensitive) in the raw body bytes
+    or in any parsed string value — which covers a proto field 4
+    that carries the message, and nothing else.
+    """
+    if isinstance(raw, (bytes, bytearray)):
+        text = bytes(raw).decode("latin-1", errors="ignore").lower()
+    else:
+        text = str(raw or "").lower()
+    if "dirty" in text:
+        return True
+    seen = []
+
+    def _walk(value):
+        if isinstance(value, str):
+            seen.append(value.lower())
+        elif isinstance(value, dict):
+            for item in value.values():
+                _walk(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                _walk(item)
+
+    _walk(parsed)
+    return any("dirty" in s for s in seen)
 
 # ═══════════════════════════ DNS / SOCKETS ═══════════════════════════
 async def resolve_host_cloudflare(hostname):
@@ -662,17 +676,39 @@ def _update_cache_profile(data, level, exp):
 async def aes_encrypt(payload, key, iv):
     return AES.new(key, AES.MODE_CBC, iv).encrypt(pad(payload, AES.block_size))
 
-async def get_playstore_version():
+# Step 16 Team A (2026-12-09) — Play Store package per region,
+# for the version-query parameter ONLY. IND is Free Fire India
+# (com.garena.game.ffi — confirmed from this codebase's own
+# version-config code: ariyan_br_engine.REGION_PROFILES IND
+# play_pkg, and the IND MajorLogin library_path in br_engine /
+# get_payload); every other region keeps the existing TH package
+# (com.dts.freefireth). The Play Store app version is ONLY the
+# `version=` query parameter of the version-config request — it is
+# NEVER used as the client version: the live remote_version still
+# wins, with the existing validation (see version_config).
+_PLAYSTORE_PACKAGE_IND = "com.garena.game.ffi"
+_PLAYSTORE_PACKAGE_DEFAULT = "com.dts.freefireth"
+
+
+def playstore_package_for_region(region="IND"):
+    """Play Store package to query the app version for."""
+    return (_PLAYSTORE_PACKAGE_IND
+            if str(region or "").upper() == "IND"
+            else _PLAYSTORE_PACKAGE_DEFAULT)
+
+
+async def get_playstore_version(region="IND"):
     try:
+        pkg = playstore_package_for_region(region)
         loop = asyncio.get_event_loop()
         res = await loop.run_in_executor(
-            None, lambda: play_scraper('com.dts.freefireth', lang='hi', country='id'))
+            None, lambda: play_scraper(pkg, lang='hi', country='id'))
         return res.get("version")
     except Exception:
         return "1.134.14"
 
-def get_app_version():
-    try: return play_scraper('com.dts.freefireth').get('version')
+def get_app_version(region="IND"):
+    try: return play_scraper(playstore_package_for_region(region)).get('version')
     except Exception: return "1.134.14"
 
 # Version-config memo (2026-12-09): version_config() is called before
@@ -735,7 +771,7 @@ async def version_config(region="IND"):
     memo = _VERSION_CONFIG_CACHE.get(region_key)
     if memo and (time.time() - memo["at"]) < _VERSION_CONFIG_TTL:
         return memo["value"]
-    app_version = await get_playstore_version()
+    app_version = await get_playstore_version(region_key)
     lang = REGION_LANG.get(region_key, "en")
     url = (_endpoints.VERSION_URL
            + f"?version={app_version}&lang={lang}&device=android&channel=android"
@@ -774,6 +810,71 @@ async def version_config(region="IND"):
         return ("OB55", fallback_ver, _endpoints.LOGINBP_BASE_SLASH,
                 "https://ffmconnect.live.gop.garenanow.com", app_version or fallback_ver)
 
+# Step 16 Team A (2026-12-09) — token-grant ban mapping.
+# The ariyan/parallel path already maps this (ariyan_br_engine.
+# get_access_token returns "BANNED" on a ban-shaped token grant);
+# this module's two token-grant paths did not — a banned account
+# came back as a generic None, so the squad runner burned 10
+# failed-login rounds before replacing it. A token-grant failure
+# is a ban ONLY when the HTTP status is 403 AND the body carries a
+# ban error code or a ban word; every other failure keeps the
+# existing behaviour (None / retry).
+TOKEN_GRANT_BANNED = "BANNED"
+TOKEN_GRANT_BAN_CODES = frozenset(
+    {1013, 1014, 1015, 10013, 10014, 10015, 4026531857})
+TOKEN_GRANT_BAN_WORDS = (
+    "banned", "suspended", "frozen", "ranking_banned", "account banned")
+
+
+class TokenGrantBannedError(RuntimeError):
+    """Token grant proved the account is banned (HTTP 403 + ban
+    code / ban word).
+
+    Raised by process_account_uid_pass (never a generic None) so the
+    ban signal reaches the squad runner, which replaces the bot
+    immediately. process_account_uid_pass re-raises exactly this
+    type past its generic except-Exception handler.
+    """
+
+
+def token_grant_error_code(body):
+    """Ban error code from a token-grant JSON body, or None.
+
+    Reads the code from the usual keys (code / error_code / errno);
+    a non-numeric code is not a code.
+    """
+    if isinstance(body, dict):
+        for key in ("code", "error_code", "errno"):
+            value = body.get(key)
+            if value is None:
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def is_token_grant_banned(status, body_text="", code=None):
+    """True only for a ban-shaped token-grant failure: HTTP 403
+    AND (a ban error code OR a ban word in the body). Pure function
+    (tested): a 403 with neither is a generic failure, and a ban
+    code/word on any other status is not a token-grant ban."""
+    try:
+        if int(status) != 403:
+            return False
+    except (TypeError, ValueError):
+        return False
+    if code is not None:
+        try:
+            if int(code) in TOKEN_GRANT_BAN_CODES:
+                return True
+        except (TypeError, ValueError):
+            pass
+    text = str(body_text or "").lower()
+    return any(word in text for word in TOKEN_GRANT_BAN_WORDS)
+
+
 async def get_access_token(uid, password):
     url = _endpoints.GARENA_OAUTH_BASE + "/oauth/guest/token/grant"
     hdrs = {
@@ -800,6 +901,25 @@ async def get_access_token(uid, password):
                 print_error("[LOGIN] Guest token grant: response missing required fields")
                 return None
             print_error(f"[LOGIN] Guest token grant: HTTP {r.status_code} (attempt {attempt+1}/5)")
+            if r.status_code == 403:
+                # Step 16 Team A: a ban-shaped 403 is a BANNED
+                # sentinel, not a generic None — the caller
+                # (process_account_uid_pass) raises a ban-shaped
+                # error from it, so the runner replaces the bot
+                # immediately instead of after 10 failed rounds.
+                try:
+                    _body = r.text
+                except Exception:
+                    _body = ""
+                _code = None
+                try:
+                    _code = token_grant_error_code(r.json())
+                except Exception:
+                    pass
+                if is_token_grant_banned(r.status_code, _body, _code):
+                    print_error(f"[LOGIN] Guest token grant: account {uid} BANNED (HTTP 403, code={_code})")
+                    return TOKEN_GRANT_BANNED
+                return None
             if 400 <= r.status_code < 500 and r.status_code != 429:
                 return None
             if r.status_code == 429:
@@ -861,6 +981,23 @@ async def grant_token(uid, password, gop_url, app_version, max_attempts=5):
                                       timeout=aiohttp.ClientTimeout(total=15)) as resp:
                         text = await resp.text()
                         if resp.status != 200:
+                            # Step 16 Team A: a ban-shaped 403 returns
+                            # the BANNED sentinel immediately — a ban
+                            # never clears on retry, so no further
+                            # URL / attempt is tried for this account.
+                            if resp.status == 403:
+                                _code = None
+                                try:
+                                    _code = token_grant_error_code(
+                                        json.loads(text))
+                                except Exception:
+                                    pass
+                                if is_token_grant_banned(
+                                        resp.status, text, _code):
+                                    print_error(
+                                        f"[GRANT] UID {uid} BANNED "
+                                        f"(HTTP 403, code={_code})")
+                                    return TOKEN_GRANT_BANNED
                             last_reason = f"HTTP {resp.status}: {text[:100]}"; continue
                         try: data = json.loads(text)
                         except Exception:
@@ -1184,11 +1321,25 @@ def build_start_match_hex(*args, **kwargs) -> str:
 # ═══════════════════════════ MAJORREGISTER / LOGIN / GETLOGIN ═══════════════════════════
 async def major_register(release_v, access_token, open_id, name, game_version,
                          login_url, lang_code="en"):
+    """MajorRegister with a 3-candidate dirty-name retry (Step 16 Team A).
+
+    Returns the parsed response fields (with the account id at field
+    "3") on success, None on failure. The dict also carries
+    "name_used": the name the server actually registered, which can
+    differ from `name` when the first name was rejected as dirty.
+
+    A "dirty" rejection is what our code actually receives: the
+    response body containing the word "dirty" (raw bytes, or any
+    parsed string field — including proto field 4 when it carries
+    the message). No field-4 numeric code meaning exists anywhere
+    in this codebase, so none is invented. On a dirty rejection the
+    request is retried with the next candidate name — first the
+    superscript-style name, then Goodx_<4 random>, then Goodx<4
+    random> (dirty_name_candidates, Goodx_ prefix, never ZX_) — at
+    most 3 retries, one per candidate, then it gives up. Any other
+    failure returns None after the single first attempt, as before.
+    """
     field14 = bytes(ord(c) ^ KEYSTREAM[i % 32] for i, c in enumerate(open_id))
-    fields = {1: name, 2: access_token, 3: open_id, 5: 102000007, 6: 4, 7: 1, 13: 1,
-              14: field14, 15: lang_code, 16: 2, 20: game_version, 21: 1, 22: GGRE_RAW}
-    proto = _encode_proto_std(fields)
-    payload = AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(proto, 16))
     url = f"{login_url.rstrip('/')}/MajorRegister"
     hdrs = {
         "Accept": "*/*", "Authorization": "Bearer ",
@@ -1202,17 +1353,37 @@ async def major_register(release_v, access_token, open_id, name, game_version,
         ctx = ssl.create_default_context()
         pass  # TLS verification on: default SSL context
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
-            async with s.post(url, headers=hdrs, data=payload, ssl=ctx) as resp:
-                content = await resp.read()
-                if resp.status != 200 or not content: return None
-                for off in [0, 64, 48, 32, 16]:
-                    if off >= len(content): continue
-                    try:
-                        r = decode_protobuf_2(content[off:])
-                        if r and 3 in r:
-                            return {str(k): {"data": v} for k, v in r.items()}
-                    except Exception: pass
-                return None
+            for try_name in [name] + dirty_name_candidates():
+                fields = {1: try_name, 2: access_token, 3: open_id, 5: 102000007, 6: 4, 7: 1, 13: 1,
+                          14: field14, 15: lang_code, 16: 2, 20: game_version, 21: 1, 22: GGRE_RAW}
+                proto = _encode_proto_std(fields)
+                payload = AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pad(proto, 16))
+                async with s.post(url, headers=hdrs, data=payload, ssl=ctx) as resp:
+                    content = await resp.read()
+                    if resp.status != 200 or not content:
+                        if content and is_dirty_name_rejection(content):
+                            print_warning(f"[REGISTER] Name {try_name!r} rejected as dirty — retrying with next candidate")
+                            await asyncio.sleep(0.5)
+                            continue
+                        return None
+                    parsed = None
+                    for off in [0, 64, 48, 32, 16]:
+                        if off >= len(content): continue
+                        try:
+                            r = decode_protobuf_2(content[off:])
+                            if r and 3 in r:
+                                out = {str(k): {"data": v} for k, v in r.items()}
+                                out["name_used"] = try_name
+                                return out
+                            if r:
+                                parsed = r
+                        except Exception: pass
+                    if is_dirty_name_rejection(content, parsed):
+                        print_warning(f"[REGISTER] Name {try_name!r} rejected as dirty — retrying with next candidate")
+                        await asyncio.sleep(0.5)
+                        continue
+                    return None
+            return None
     except Exception: return None
 
 def _default_reported_ip(open_id):
@@ -3245,6 +3416,16 @@ async def process_account_uid_pass(uid, password, region_override=None, device_i
             lang = REGION_LANG.get(region, "en")
 
             tg = await get_access_token(uid, password)
+            if tg == TOKEN_GRANT_BANNED:
+                # Step 16 Team A: the token grant proved a ban.
+                # Raise a ban-shaped error (never a generic None):
+                # app.login lets it through, the squad runner records
+                # it as the auth-fail reason, and its ban check
+                # replaces the bot immediately instead of after 10
+                # failed rounds.
+                raise TokenGrantBannedError(
+                    f"Guest token grant: account {uid} banned "
+                    f"(HTTP 403 token grant)")
             if not tg:
                 print_error("[LOGIN] Stopped at guest token grant")
                 return None
@@ -3290,6 +3471,11 @@ async def process_account_uid_pass(uid, password, region_override=None, device_i
             'major_login_profile': major_login_profile.PROFILE_ID if region == 'IND' else 'legacy',
         }
         _register_credentials(ad); cache_set(uid, ad); return ad
+    except TokenGrantBannedError:
+        # Step 16 Team A: a proved ban is not an "unexpected error"
+        # to swallow into None — it must reach the caller (and the
+        # squad runner's ban check) as an error.
+        raise
     except Exception as e:
         print_error(f"[LOGIN] Unexpected error: {type(e).__name__}")
         return None
@@ -3524,6 +3710,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 await asyncio.sleep(2.0)
 
                 tok = await grant_token(uid, password, gop_1, app_version)
+                if tok == TOKEN_GRANT_BANNED:
+                    # Step 16 Team A: the token grant proved a ban —
+                    # skip this bot, do not treat the sentinel as a
+                    # token dict (tok["open_id"] would raise).
+                    _prog(f"❌ bot {i+1}: BANNED (token grant HTTP 403)"); continue
                 if not tok:
                     _prog(f"❌ bot {i+1}: grant failed"); continue
                 open_id = tok["open_id"]; access_token = tok["access_token"]
@@ -3545,7 +3736,9 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                     if isinstance(v, dict) and "data" in v: return v["data"]
                     return v if v is not None else d
                 mr_acc_id = _mrg(3)
-                _prog(f"   → Register OK name={nickname_final} acc={mr_acc_id}")
+                # Step 16 Team A: a dirty-name retry may have registered
+                # a candidate name — log the name actually used.
+                _prog(f"   → Register OK name={mr.get('name_used', nickname_final)} acc={mr_acc_id}")
                 await asyncio.sleep(3.0)
 
                 res_json = None

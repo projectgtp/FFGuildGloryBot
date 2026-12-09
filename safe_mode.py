@@ -74,13 +74,128 @@ record:
     nonzero exit do NOT count.
 """
 
+import contextlib
 import json
+import logging
+import os
+import secrets
+import threading
 from datetime import date as _date
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent
 LIMITS_FILE = ROOT / "safe_mode.json"
 USAGE_FILE = ROOT / "safe_mode_usage.json"
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # non-POSIX (never Termux): in-process lock only
+    _fcntl = None
+
+# Reliability sweep 2026-12-09: the usage/limits files are written by
+# both the web Hub and the Termux runner, so load-modify-save under no
+# lock lost updates (two processes read the same count, both add one,
+# last writer wins). _file_lock() serialises processes with
+# fcntl.flock on a sidecar lock file; _THREAD_LOCK serialises threads
+# in this process. Without fcntl this degrades to the in-process lock.
+_THREAD_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def _file_lock(lock_path):
+    """Cross-process exclusive lock for one safe-mode file.
+
+    Re-entrant per thread: _save_usage()/_save_limits() take the
+    same lock their record_* callers already hold, and a second
+    fcntl.flock on a new fd for the same file would block forever
+    (flock locks live on the open file description, not the
+    process), so a thread that already holds the lock just bumps a
+    depth counter instead of flocking again.
+    """
+    import os
+    lock_path = str(lock_path)
+    held = getattr(_thread_state, "locks", None)
+    if held is None:
+        held = _thread_state.locks = {}
+    if lock_path in held:
+        held[lock_path][1] += 1
+        try:
+            yield
+        finally:
+            held[lock_path][1] -= 1
+            if held[lock_path][1] <= 0:
+                _release_lock_fd(lock_path, held)
+        return
+    fd = None
+    if _fcntl is not None:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            fd = None
+    _THREAD_LOCK.acquire()
+    held[lock_path] = [fd, 1]
+    try:
+        yield
+    finally:
+        held[lock_path][1] -= 1
+        if held[lock_path][1] <= 0:
+            _release_lock_fd(lock_path, held)
+
+
+def _release_lock_fd(lock_path, held):
+    """Drop one held file lock: unlock + close fd, release RLock."""
+    import os
+    entry = held.pop(lock_path, None)
+    fd = entry[0] if entry else None
+    if fd is not None and _fcntl is not None:
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    _THREAD_LOCK.release()
+
+
+_thread_state = threading.local()
+
+
+def _atomic_write_json(path, obj):
+    """Unique tmp name + fsync + atomic replace, mode 0600.
+
+    The old fixed ".json.tmp" name let two writers clobber each
+    other's tmp file, and the write was never fsynced, so a crash
+    could leave a half-written usage file behind.
+    """
+    import os
+    tmp = path.with_name(
+        f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(obj, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 DEFAULT_LIMITS = {
     "enabled": True,
@@ -91,6 +206,286 @@ DEFAULT_LIMITS = {
 }
 
 BAN_PREFIX = "MajorLogin rejected:"
+
+# --- Fast-cycle profile (Step 16, 2026-12-09) ---------------------------
+# The user ordered faster cycling than ZX. GOODX_FAST_MODE=1 enables
+# it; default off — every safe behaviour is unchanged when unset/0.
+# Fast defaults: 60s between matches (was 300s), 24 matches/day
+# (was 8). The run-length cap STAYS 2h (capped_hours, untouched)
+# and the 3-active-squad cap STAYS (db / web routes, untouched).
+# Overrides: GOODX_FAST_PAUSE_S, GOODX_FAST_DAILY_CAP.
+# Validation — never uncapped: the daily cap must be a finite
+# positive integer 1..100; an invalid value falls back to the safe
+# daily cap with one log line. The pause must be a positive number;
+# an invalid value falls back to 60s in fast mode / 300s in safe
+# mode with one log line. Env is read through gojo_env so .env
+# loading works (gojo_env.load_dotenv, once per process; real
+# environment values always win over .env).
+FAST_MODE_ENV = "GOODX_FAST_MODE"
+FAST_PAUSE_ENV = "GOODX_FAST_PAUSE_S"
+FAST_CAP_ENV = "GOODX_FAST_DAILY_CAP"
+FAST_DEFAULT_PAUSE_S = 60
+FAST_DEFAULT_DAILY_CAP = 24
+FAST_MAX_DAILY_CAP = 100
+_FAST_TRUTHY = ("1", "true", "yes", "on")
+_DOTENV_LOADED = False
+
+
+def _ensure_dotenv():
+    global _DOTENV_LOADED
+    if _DOTENV_LOADED:
+        return
+    _DOTENV_LOADED = True
+    try:
+        from gojo_env import load_dotenv
+        load_dotenv()
+    except Exception:
+        pass
+
+
+def _parse_fast_cap(raw):
+    """A fast daily cap from env, or None when it is not a finite
+    positive integer 1..FAST_MAX_DAILY_CAP. Strings like 'inf',
+    'nan', '24.5' and '0' are all invalid — never uncapped."""
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    # int("24.5") raises, but int(" 24 ") is fine; reject anything
+    # that does not round-trip as a plain integer string.
+    if str(raw).strip() not in (str(value), f"+{value}"):
+        return None
+    if not 1 <= value <= FAST_MAX_DAILY_CAP:
+        return None
+    return value
+
+
+def _parse_fast_pause(raw):
+    """A fast pause (seconds) from env, or None when it is not a
+    finite positive number."""
+    if raw is None:
+        return None
+    try:
+        import math
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return int(value)
+
+
+def _fast_values():
+    """The fast pause (seconds) and daily cap parsed from the env
+    overrides, with validation + fallbacks. Independent of whether
+    fast mode is enabled, so a per-squad fast flag can use these
+    values even when GOODX_FAST_MODE is unset. Invalid values fall
+    back (pause -> 60s, cap -> safe cap) with one log line each;
+    a missing override is just the fast default, no log line."""
+    limits = load_limits()
+    safe_cap = int(limits.get("max_matches_per_day",
+                              DEFAULT_LIMITS["max_matches_per_day"]))
+    pause_raw = os.environ.get(FAST_PAUSE_ENV)
+    if pause_raw is None or str(pause_raw).strip() == "":
+        pause = FAST_DEFAULT_PAUSE_S
+    else:
+        pause = _parse_fast_pause(pause_raw)
+        if pause is None:
+            logger.warning(
+                "GOODX_FAST_PAUSE_S=%r is not a positive number — "
+                "falling back to %ss between matches (fast default)",
+                pause_raw, FAST_DEFAULT_PAUSE_S)
+            pause = FAST_DEFAULT_PAUSE_S
+    cap_raw = os.environ.get(FAST_CAP_ENV)
+    if cap_raw is None or str(cap_raw).strip() == "":
+        cap = FAST_DEFAULT_DAILY_CAP
+    else:
+        cap = _parse_fast_cap(cap_raw)
+        if cap is None:
+            logger.warning(
+                "GOODX_FAST_DAILY_CAP=%r is not a finite positive "
+                "integer 1-%s — falling back to the safe daily cap "
+                "(%s matches/day)", cap_raw, FAST_MAX_DAILY_CAP, safe_cap)
+            cap = safe_cap
+    return int(pause), int(cap)
+
+
+def fast_profile():
+    """The resolved fast-cycle profile.
+
+    Returns {"enabled", "pause_seconds", "daily_cap"} — the pause
+    and cap in force for a fast squad when enabled, else the safe
+    limits (pause from safe_mode.json, default 300s; cap from
+    safe_mode.json, default 8), so callers can use this one dict
+    either way. Invalid env values fall back (cap -> safe cap,
+    pause -> 60s) with exactly one log line each; a missing
+    override is just the fast default, no log line."""
+    _ensure_dotenv()
+    limits = load_limits()
+    safe_pause = int(limits.get("pause_between_matches_sec",
+                                DEFAULT_LIMITS["pause_between_matches_sec"]))
+    safe_cap = int(limits.get("max_matches_per_day",
+                              DEFAULT_LIMITS["max_matches_per_day"]))
+    enabled = os.environ.get(FAST_MODE_ENV, "").strip().lower() \
+        in _FAST_TRUTHY
+    if not enabled:
+        return {"enabled": False, "pause_seconds": safe_pause,
+                "daily_cap": safe_cap}
+    pause, cap = _fast_values()
+    return {"enabled": True, "pause_seconds": int(pause),
+            "daily_cap": int(cap)}
+
+
+def fast_mode_enabled():
+    """True only when GOODX_FAST_MODE enables the fast profile."""
+    return bool(fast_profile()["enabled"])
+
+
+def _resolve_fast(fast_mode):
+    """A per-squad fast flag wins over env; None means 'read env'."""
+    if fast_mode is not None:
+        return bool(fast_mode)
+    return fast_mode_enabled()
+
+
+# --- ZX-pace profile (Step 19, 2026-12-09) ---------------------------
+# GOODx+ZX: ZX's SPEED with GOODx's HONESTY. GOODX_ZX_PACE=1 enables
+# it; default off — every safe behaviour is unchanged when unset/0.
+# ZX-pace defaults: 5s between matches, 240 matches/day. The
+# run-length cap STAYS 2h (capped_hours, untouched) and the
+# 3-active-squad cap STAYS (db / web routes, untouched). ZX pace
+# wins over fast mode when both are on — it is the faster profile.
+# Overrides: GOODX_ZX_PACE_PAUSE_S (0..60, 0 = no wait),
+# GOODX_ZX_PACE_DAILY_CAP (24..1000). Validation — never uncapped:
+# an invalid pause falls back to 5s, an invalid cap to 240, each
+# with one log line. Env is read through gojo_env like fast mode.
+ZX_PACE_ENV = "GOODX_ZX_PACE"
+ZX_PACE_PAUSE_ENV = "GOODX_ZX_PACE_PAUSE_S"
+ZX_PACE_CAP_ENV = "GOODX_ZX_PACE_DAILY_CAP"
+ZX_PACE_DEFAULT_PAUSE_S = 5
+ZX_PACE_DEFAULT_DAILY_CAP = 240
+ZX_PACE_MIN_DAILY_CAP = 24
+ZX_PACE_MAX_DAILY_CAP = 1000
+ZX_PACE_MAX_PAUSE_S = 60
+
+
+def _parse_zx_pace_pause(raw):
+    """A ZX-pace pause (seconds) from env, or None when it is not a
+    finite number 0..ZX_PACE_MAX_PAUSE_S. 0 is valid (no wait); the
+    real ZX engine re-searches in ~5 ms, we keep a 5 s default."""
+    if raw is None:
+        return None
+    try:
+        import math
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0 or value > ZX_PACE_MAX_PAUSE_S:
+        return None
+    return int(value)
+
+
+def _parse_zx_pace_cap(raw):
+    """A ZX-pace daily cap from env, or None when it is not a finite
+    positive integer ZX_PACE_MIN_DAILY_CAP..ZX_PACE_MAX_DAILY_CAP."""
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if str(raw).strip() not in (str(value), f"+{value}"):
+        return None
+    if not ZX_PACE_MIN_DAILY_CAP <= value <= ZX_PACE_MAX_DAILY_CAP:
+        return None
+    return value
+
+
+def _zx_pace_values():
+    """The ZX-pace pause (seconds) and daily cap parsed from the env
+    overrides, with validation + fallbacks. Independent of whether
+    ZX pace is enabled, so a per-squad ZX-pace flag can use these
+    values even when GOODX_ZX_PACE is unset. Invalid values fall
+    back (pause -> 5s, cap -> 240) with one log line each; a
+    missing override is just the ZX-pace default, no log line."""
+    pause_raw = os.environ.get(ZX_PACE_PAUSE_ENV)
+    if pause_raw is None or str(pause_raw).strip() == "":
+        pause = ZX_PACE_DEFAULT_PAUSE_S
+    else:
+        pause = _parse_zx_pace_pause(pause_raw)
+        if pause is None:
+            logger.warning(
+                "GOODX_ZX_PACE_PAUSE_S=%r is not a number 0-%s — "
+                "falling back to %ss between matches (ZX-pace default)",
+                pause_raw, ZX_PACE_MAX_PAUSE_S, ZX_PACE_DEFAULT_PAUSE_S)
+            pause = ZX_PACE_DEFAULT_PAUSE_S
+    cap_raw = os.environ.get(ZX_PACE_CAP_ENV)
+    if cap_raw is None or str(cap_raw).strip() == "":
+        cap = ZX_PACE_DEFAULT_DAILY_CAP
+    else:
+        cap = _parse_zx_pace_cap(cap_raw)
+        if cap is None:
+            logger.warning(
+                "GOODX_ZX_PACE_DAILY_CAP=%r is not a finite positive "
+                "integer %s-%s — falling back to %s matches/day "
+                "(ZX-pace default)", cap_raw, ZX_PACE_MIN_DAILY_CAP,
+                ZX_PACE_MAX_DAILY_CAP, ZX_PACE_DEFAULT_DAILY_CAP)
+            cap = ZX_PACE_DEFAULT_DAILY_CAP
+    return int(pause), int(cap)
+
+
+def zx_pace_profile():
+    """The resolved ZX-pace profile.
+
+    Returns {"enabled", "pause_seconds", "daily_cap"} — the pause
+    and cap in force for a ZX-pace squad when enabled, else the safe
+    limits (pause from safe_mode.json, default 300s; cap from
+    safe_mode.json, default 8), so callers can use this one dict
+    either way. Invalid env values fall back (pause -> 5s, cap ->
+    240) with exactly one log line each; a missing override is just
+    the ZX-pace default, no log line."""
+    _ensure_dotenv()
+    limits = load_limits()
+    safe_pause = int(limits.get("pause_between_matches_sec",
+                                DEFAULT_LIMITS["pause_between_matches_sec"]))
+    safe_cap = int(limits.get("max_matches_per_day",
+                              DEFAULT_LIMITS["max_matches_per_day"]))
+    enabled = os.environ.get(ZX_PACE_ENV, "").strip().lower() \
+        in _FAST_TRUTHY
+    if not enabled:
+        return {"enabled": False, "pause_seconds": safe_pause,
+                "daily_cap": safe_cap}
+    pause, cap = _zx_pace_values()
+    return {"enabled": True, "pause_seconds": int(pause),
+            "daily_cap": int(cap)}
+
+
+def zx_pace_enabled():
+    """True only when GOODX_ZX_PACE enables the ZX-pace profile."""
+    return bool(zx_pace_profile()["enabled"])
+
+
+def _resolve_zx_pace(zx_pace):
+    """A per-squad ZX-pace flag wins over env; None means 'read env'."""
+    if zx_pace is not None:
+        return bool(zx_pace)
+    return zx_pace_enabled()
+
+
+def effective_daily_cap(fast_mode=None, zx_pace=None):
+    """Daily match cap in force: the ZX-pace cap (default 240) when
+    ZX pace is on, else the fast cap (default 24) when fast mode is
+    on, else the safe cap (default 8). A per-squad flag uses its cap
+    even when the env is off. ZX pace wins over fast mode — it is
+    the faster profile."""
+    _ensure_dotenv()
+    if _resolve_zx_pace(zx_pace):
+        return int(_zx_pace_values()[1])
+    if _resolve_fast(fast_mode):
+        return int(_fast_values()[1])
+    return int(load_limits()["max_matches_per_day"])
 
 
 def load_limits():
@@ -109,37 +504,39 @@ def load_limits():
 
 
 def _save_limits(limits):
-    tmp = LIMITS_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(limits, indent=2) + "\n")
-    tmp.replace(LIMITS_FILE)
+    with _file_lock(ROOT / "safe_mode.json.lock"):
+        _atomic_write_json(LIMITS_FILE, limits)
     return limits
 
 
 def set_limits(**kwargs):
     """Save new limits. Raises ValueError on a bad value —
     nothing is saved then."""
-    limits = load_limits()
-    for key, value in kwargs.items():
-        if key not in DEFAULT_LIMITS:
-            raise ValueError(f"unknown limit: {key}")
-        if key == "enabled":
-            limits[key] = bool(value)
-        elif key == "max_hours_per_run":
-            value = float(value)
-            if not 0.5 <= value <= 24:
-                raise ValueError("max_hours_per_run must be 0.5-24")
-            limits[key] = value
-        elif key in ("max_matches_per_day", "pause_between_matches_sec"):
-            value = int(value)
-            if value < 0:
-                raise ValueError(f"{key} must be 0 or more")
-            limits[key] = value
-        elif key == "max_login_failures":
-            value = int(value)
-            if value < 1:
-                raise ValueError("max_login_failures must be 1 or more")
-            limits[key] = value
-    return _save_limits(limits)
+    # Read-validate-write under the limits lock so two callers
+    # cannot interleave (2026-12-09).
+    with _file_lock(ROOT / "safe_mode.json.lock"):
+        limits = load_limits()
+        for key, value in kwargs.items():
+            if key not in DEFAULT_LIMITS:
+                raise ValueError(f"unknown limit: {key}")
+            if key == "enabled":
+                limits[key] = bool(value)
+            elif key == "max_hours_per_run":
+                value = float(value)
+                if not 0.5 <= value <= 24:
+                    raise ValueError("max_hours_per_run must be 0.5-24")
+                limits[key] = value
+            elif key in ("max_matches_per_day", "pause_between_matches_sec"):
+                value = int(value)
+                if value < 0:
+                    raise ValueError(f"{key} must be 0 or more")
+                limits[key] = value
+            elif key == "max_login_failures":
+                value = int(value)
+                if value < 1:
+                    raise ValueError("max_login_failures must be 1 or more")
+                limits[key] = value
+        return _save_limits(limits)
 
 
 def _empty_usage(today=None):
@@ -163,7 +560,25 @@ def _load_usage():
                 usage["login_failures"] = {}
             if not isinstance(usage["banned"], dict):
                 usage["banned"] = {}
-            usage["matches_finished"] = int(usage["matches_finished"] or 0)
+            # Reliability sweep 2026-12-09: a hand-edited or corrupt
+            # counter (e.g. "matches_finished": "abc") used to raise
+            # ValueError out of record_login_failure() /
+            # record_match_finished() and crash the caller. Coerce
+            # every stored value here so later int() calls cannot fail.
+            try:
+                usage["matches_finished"] = max(
+                    0, int(usage["matches_finished"] or 0))
+            except (TypeError, ValueError):
+                usage["matches_finished"] = 0
+            clean_failures = {}
+            for uid, count in usage["login_failures"].items():
+                try:
+                    clean_failures[str(uid)] = max(0, int(count or 0))
+                except (TypeError, ValueError):
+                    continue
+            usage["login_failures"] = clean_failures
+            usage["banned"] = {str(uid): str(msg)
+                               for uid, msg in usage["banned"].items()}
             return usage
     except Exception:
         pass
@@ -171,9 +586,8 @@ def _load_usage():
 
 
 def _save_usage(usage):
-    tmp = USAGE_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(usage, indent=2) + "\n")
-    tmp.replace(USAGE_FILE)
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        _atomic_write_json(USAGE_FILE, usage)
     return usage
 
 
@@ -193,15 +607,18 @@ def record_login_failure(uid, error_text=""):
     """One failed login for a bot. Returns the record. If the
     error carries a MajorLogin ban_msg, the bot is recorded
     banned — that is the one real ban signal in the project."""
-    usage = _load_usage()
-    uid = str(uid)
-    ban_msg = parse_ban_message(error_text)
-    if ban_msg:
-        usage["banned"][uid] = ban_msg
-    else:
-        failures = usage["login_failures"]
-        failures[uid] = int(failures.get(uid, 0) or 0) + 1
-    _save_usage(usage)
+    # The whole read-modify-write runs under the usage file lock so
+    # a web + Termux race cannot lose a failure count (2026-12-09).
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        usage = _load_usage()
+        uid = str(uid)
+        ban_msg = parse_ban_message(error_text)
+        if ban_msg:
+            usage["banned"][uid] = ban_msg
+        else:
+            failures = usage["login_failures"]
+            failures[uid] = int(failures.get(uid, 0) or 0) + 1
+        _save_usage(usage)
     return {"uid": uid,
             "failures": int(usage["login_failures"].get(uid, 0)),
             "banned": uid in usage["banned"],
@@ -213,9 +630,10 @@ def record_login_success(uid):
     A recorded ban is NOT cleared by this — a ban message is a
     server verdict, only a fresh day or a manual clear removes
     it (clear_ban)."""
-    usage = _load_usage()
-    usage["login_failures"].pop(str(uid), None)
-    _save_usage(usage)
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        usage = _load_usage()
+        usage["login_failures"].pop(str(uid), None)
+        _save_usage(usage)
     return usage
 
 
@@ -223,21 +641,23 @@ def clear_ban(uid):
     """Remove a recorded ban for a bot — manual only, for when
     the user checked in the game and the bot is fine. Returns
     True when something was cleared."""
-    usage = _load_usage()
-    removed = bool(usage["banned"].pop(str(uid), None))
-    usage["login_failures"].pop(str(uid), None)
-    if removed:
-        _save_usage(usage)
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        usage = _load_usage()
+        removed = bool(usage["banned"].pop(str(uid), None))
+        usage["login_failures"].pop(str(uid), None)
+        if removed:
+            _save_usage(usage)
     return removed
 
 
 def record_match_finished(count=1):
     """Record finished matches for today (the daily-limit
     counter). Returns today's total."""
-    usage = _load_usage()
-    usage["matches_finished"] = int(usage["matches_finished"] or 0) \
-        + max(0, int(count))
-    _save_usage(usage)
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        usage = _load_usage()
+        usage["matches_finished"] = int(usage["matches_finished"] or 0) \
+            + max(0, int(count))
+        _save_usage(usage)
     return usage["matches_finished"]
 
 
@@ -260,21 +680,24 @@ def reset_today_matches():
     bans, limits and every other day are left exactly as they are.
     Returns {"date", "cleared", "matches_today"} — cleared is how
     many inflated matches were removed."""
-    usage = _load_usage()
-    cleared = int(usage["matches_finished"] or 0)
-    usage["matches_finished"] = 0
-    _save_usage(usage)
+    with _file_lock(ROOT / "safe_mode_usage.json.lock"):
+        usage = _load_usage()
+        cleared = int(usage["matches_finished"] or 0)
+        usage["matches_finished"] = 0
+        _save_usage(usage)
     return {"date": usage["date"],
             "cleared": cleared,
             "matches_today": 0}
 
 
-def can_start():
+def can_start(fast_mode=None, zx_pace=None):
     """Launch gate. Returns (ok, reason). Safe mode off means
     'ok, safe mode off' — the 24h auto-stop still applies, that
     limit is not safe mode's. A recorded ban, a bot at the
     login-failure limit, or the daily match limit all refuse
-    with the exact reason."""
+    with the exact reason. fast_mode=True applies the fast daily
+    cap (default 24) to the gate; zx_pace=True applies the ZX-pace
+    cap (default 240); None reads the env."""
     limits = load_limits()
     if not limits.get("enabled"):
         return True, "safe mode off — launch gate not applied"
@@ -292,7 +715,7 @@ def can_start():
                            f"{count} times today (limit {max_fail}). "
                            f"A login failure does not prove a ban — "
                            f"check the account before running again.")
-    max_matches = int(limits["max_matches_per_day"])
+    max_matches = effective_daily_cap(fast_mode=fast_mode, zx_pace=zx_pace)
     if int(usage["matches_finished"] or 0) >= max_matches:
         return False, (f"STOP: {usage['matches_finished']} matches "
                        f"already recorded today (limit {max_matches}).")
@@ -313,11 +736,25 @@ def capped_hours(requested_hours):
     return float(requested_hours), False
 
 
-def effective_pause_seconds():
+def effective_pause_seconds(fast_mode=None, zx_pace=None):
     """Seconds to wait between matches (reliability audit
     2026-12-09): the configured pause when safe mode is enabled,
     else 0. The BR runner waits max(lobby dwell, this) after every
-    match; the CS runner takes it as --pause-between-matches."""
+    match; the CS runner takes it as --pause-between-matches.
+
+    Step 16: fast mode (per-squad flag, else GOODX_FAST_MODE env)
+    returns the fast pause (default 60s, GOODX_FAST_PAUSE_S
+    override); an invalid fast pause falls back to 60s with one
+    log line (fast_profile). Step 19: ZX pace (per-squad flag,
+    else GOODX_ZX_PACE env) returns the ZX-pace pause (default
+    5s, GOODX_ZX_PACE_PAUSE_S override 0..60); an invalid ZX-pace
+    pause falls back to 5s with one log line. ZX pace wins over
+    fast mode. Safe mode off still leaves 0."""
+    _ensure_dotenv()
+    if _resolve_zx_pace(zx_pace):
+        return int(_zx_pace_values()[0])
+    if _resolve_fast(fast_mode):
+        return int(_fast_values()[0])
     limits = load_limits()
     if not limits.get("enabled"):
         return 0
@@ -327,16 +764,20 @@ def effective_pause_seconds():
         return int(DEFAULT_LIMITS["pause_between_matches_sec"])
 
 
-def daily_limit_reached():
+def daily_limit_reached(fast_mode=None, zx_pace=None):
     """True when safe mode is on and today's recorded finished
     matches hit the daily limit (reliability audit 2026-12-09).
     The runners check this mid-run and stop instead of playing
-    past the limit. Never raises."""
+    past the limit. Never raises. Step 16: fast_mode=True checks
+    against the fast daily cap (default 24); None reads env.
+    Step 19: zx_pace=True checks against the ZX-pace cap
+    (default 240); ZX pace wins over fast mode."""
     try:
         limits = load_limits()
         if not limits.get("enabled"):
             return False
-        return matches_today() >= int(limits["max_matches_per_day"])
+        return matches_today() >= effective_daily_cap(
+            fast_mode=fast_mode, zx_pace=zx_pace)
     except Exception:
         return False
 
@@ -372,8 +813,18 @@ def check_guard(bot_uids=None, guild_id=None):
     the member parse is unverified, Step 12), and the run log's
     finished-match count as a cross-check (informational only:
     the log is cumulative, not per-day)."""
-    import gojo_guild
-    import guild_members
+    # Reliability sweep 2026-12-09: the "Never raises" promise did
+    # not hold — the gojo_guild / guild_members imports at the top
+    # of this function raised when either module was missing. Degrade
+    # to a warning instead of crashing the caller (menu / Hub).
+    try:
+        import gojo_guild
+        import guild_members
+    except Exception:
+        return {"status": "warn", "checks": [("guard", "unavailable — guild modules could not be imported")],
+                "reasons": ["safe-mode guard could not load its guild helpers; launch gate still applies"],
+                "guild": None, "limits": load_limits(),
+                "matches_today": matches_today()}
 
     limits = load_limits()
     usage = _load_usage()
@@ -465,6 +916,7 @@ def status_summary():
     limits = load_limits()
     usage = _load_usage()
     guard = check_guard()
+    profile = fast_profile()
     return {"enabled": bool(limits.get("enabled")),
             "status": guard["status"],
             "matches_today": usage["matches_finished"],
@@ -473,4 +925,8 @@ def status_summary():
             "pause_between_matches_sec":
                 limits["pause_between_matches_sec"],
             "banned": len(usage["banned"]),
-            "reasons": guard["reasons"]}
+            "reasons": guard["reasons"],
+            # Step 16: the fast profile in force (off by default).
+            "fast_mode": bool(profile["enabled"]),
+            "effective_daily_cap": int(profile["daily_cap"]),
+            "effective_pause_seconds": int(profile["pause_seconds"])}

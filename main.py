@@ -14,6 +14,8 @@ Usage:
     python main.py --gen
     python main.py --homer
     python main.py --check          # Validate env vars, imports, missing modules (no launch)
+    python main.py --tokens [BD]    # Build/refresh the JWT token pool
+                                    # from saved bots (token_pool.py, Step 18)
     python main.py --parallel       # parallel dashboard (ariyan_parallel_app.py)
     python main.py --multi          # Alias for --parallel
 
@@ -72,6 +74,11 @@ def main() -> None:
     if any(a in ("--check", "check") for a in args):
         from gojo_check import run_check
         raise SystemExit(run_check())
+    if "--tokens" in args:
+        from token_pool import run_tokens_cli
+        rest_tokens = [a for a in args if a != "--tokens"]
+        region = rest_tokens[0] if rest_tokens else "BD"
+        raise SystemExit(run_tokens_cli(region))
     mode = "menu"
     rest = []
     for a in args:

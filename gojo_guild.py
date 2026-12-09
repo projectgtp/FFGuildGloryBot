@@ -24,6 +24,7 @@ file entry is ignored, never crashes a run.
 
 import json
 import os
+import secrets
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -82,9 +83,23 @@ def set_guild(guild_id):
     if not valid_guild_id(guild_id):
         raise ValueError("guild id must be digits only, 6-15 chars")
     guild_id = str(guild_id).strip()
-    tmp = GUILD_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"guild": guild_id}, indent=2) + "\n")
-    tmp.replace(GUILD_FILE)
+    # Reliability sweep 2026-12-09: unique tmp name (the old fixed
+    # ".json.tmp" name let two writers clobber each other) + fsync
+    # before the atomic replace, so a crash cannot half-write it.
+    tmp = GUILD_FILE.with_name(
+        f".guild.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"guild": guild_id}, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, GUILD_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     env_set = bool(os.environ.get(ENV_VAR, "").strip())
     return {"guild": guild_id,
             "source": "guild.json",

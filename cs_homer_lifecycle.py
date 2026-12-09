@@ -54,7 +54,12 @@ class CSHomerLife:
         if command == 1901:
             if not isinstance(body, (bytes, bytearray)):
                 return
-            phase = ff_udp.get_match_phase(body)
+            try:
+                phase = ff_udp.get_match_phase(body)
+            except Exception:
+                # A malformed phase frame must not kill the worker
+                # loop that observes it (reliability sweep 2026-12-09).
+                return
             if phase is None:
                 return
             marker = (phase[0], phase[1])
@@ -74,8 +79,15 @@ class CSHomerLife:
         subject = _subject(body)
         if subject is None:
             return
-        snap = self.session.state.snapshot()
-        echo = getattr(self.session.state, 'echo_id', None)
+        # Reliability sweep 2026-12-09: the session snapshot/echo
+        # read used to run unguarded — a half-torn session object
+        # raised here and killed the worker loop. A frame we cannot
+        # place against our own state is ignored, never fatal.
+        try:
+            snap = self.session.state.snapshot()
+            echo = getattr(self.session.state, 'echo_id', None)
+        except Exception:
+            return
         if subject not in (snap.my_id, echo):
             return
         if command == 393:
@@ -92,17 +104,25 @@ class CSHomerLife:
         if self.self_down:
             self.gate = 'self_down'
             return False
-        fields = getattr(self.session, 'own_fields', None)
-        if (not isinstance(fields, dict) or type(fields.get('slot')) is not int
-                or snap.my_short is None or fields.get('slot') != snap.my_short):
-            self.gate = 'missing_own_slot'
-            return False
-        if self.fresh_after is not None:
-            seen = snap.position_seen_at
-            if (isinstance(seen, bool) or not isinstance(seen, (int, float))
-                    or seen < self.fresh_after):
-                self.gate = 'awaiting_fresh_self_state'
+        # Reliability sweep 2026-12-09: snapshot attribute reads used
+        # to run unguarded — a partial snapshot raised AttributeError
+        # into the worker loop. Unreadable state means "not ready",
+        # never a crash.
+        try:
+            fields = getattr(self.session, 'own_fields', None)
+            if (not isinstance(fields, dict) or type(fields.get('slot')) is not int
+                    or snap.my_short is None or fields.get('slot') != snap.my_short):
+                self.gate = 'missing_own_slot'
                 return False
+            if self.fresh_after is not None:
+                seen = snap.position_seen_at
+                if (isinstance(seen, bool) or not isinstance(seen, (int, float))
+                        or seen < self.fresh_after):
+                    self.gate = 'awaiting_fresh_self_state'
+                    return False
+        except Exception:
+            self.gate = 'error'
+            return False
         self.gate = 'ready'
         return True
 

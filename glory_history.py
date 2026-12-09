@@ -24,6 +24,18 @@ Per-bot keys are account UIDs exactly as the live reader returns
 them; no bot names are invented (glory_read.bot_names needs
 account_bd.json and is not called here).
 
+Step 16 (2026-12-09) — glory per match: the same file also keeps
+a "matches" list, one entry per finished/unconfirmed match:
+  {"date": "2026-12-09", "match_index": 1, "before": 704,
+   "after": 812, "delta": 108, "recorded_at": iso}
+"before" is the last known live total at match start, "after" the
+live total from the post-match refresh. A failed read records
+"not measured": before and/or after stay None and delta is None —
+NEVER 0. A match that ends without a post-match read still records
+its before value with after None / delta None. Entries are
+append-only (a re-record of the same match_index on the same day
+replaces that entry, it never duplicates it).
+
 record_snapshot() is read-only about the server: it only reads
 the glory_live cache (get_total / get_per_bot). It NEVER triggers
 a login or a refresh — if nothing was ever read, it records
@@ -49,11 +61,16 @@ def load_history():
     try:
         data = json.loads(HISTORY_FILE.read_text())
         if isinstance(data, dict) and isinstance(data.get("snapshots"), list):
-            return {"guild": str(data.get("guild") or DEFAULT_GUILD),
-                    "snapshots": data["snapshots"]}
+            history = {"guild": str(data.get("guild") or DEFAULT_GUILD),
+                       "snapshots": data["snapshots"]}
+            matches = data.get("matches")
+            history["matches"] = [m for m in matches
+                                  if isinstance(m, dict)] \
+                if isinstance(matches, list) else []
+            return history
     except Exception:
         pass
-    return {"guild": DEFAULT_GUILD, "snapshots": []}
+    return {"guild": DEFAULT_GUILD, "snapshots": [], "matches": []}
 
 
 def _save_history(history):
@@ -118,3 +135,78 @@ def history_summary():
             "last": {"date": last.get("date"), "total": last["total"]},
             "change": last["total"] - first["total"],
             "snapshots": snaps}
+
+
+def _coerce_total(value):
+    """A live total as an int, or None when there is no read yet.
+    A failed read is None ('not measured'), never 0."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def record_match_glory(match_index, before, after, guild_id=DEFAULT_GUILD):
+    """Record one match's live glory delta (Step 16).
+
+    before = last known live total at match start, after = live
+    total from the post-match refresh. delta is after - before
+    only when BOTH were read; otherwise delta is None ('not
+    measured') — a failed read is never recorded as 0, and a
+    match that ends without a post-match read still records its
+    before value with after None. Returns the entry dict, or None
+    when nothing could be recorded (both reads missing). Never
+    raises. Same-day re-records of the same match_index replace
+    the old entry instead of duplicating it."""
+    before = _coerce_total(before)
+    after = _coerce_total(after)
+    if before is None and after is None:
+        return None
+    delta = (after - before) if (before is not None
+                                 and after is not None) else None
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    history = load_history()
+    history["guild"] = str(guild_id)
+    entry = {"date": today,
+             "match_index": int(match_index),
+             "before": before, "after": after, "delta": delta,
+             "recorded_at": datetime.now(timezone.utc).isoformat()}
+    kept = [m for m in history.get("matches", [])
+            if not (isinstance(m, dict)
+                    and m.get("date") == today
+                    and m.get("match_index") == entry["match_index"])]
+    kept.append(entry)
+    kept.sort(key=lambda m: (m.get("date", ""),
+                             m.get("match_index", 0)))
+    history["matches"] = kept
+    try:
+        _save_history(history)
+    except Exception:
+        return None
+    return entry
+
+
+def matches_for_date(day):
+    """Per-match glory entries recorded on *day* (UTC date),
+    in match order. Empty list when none were recorded — never
+    invented entries."""
+    history = load_history()
+    return [m for m in history.get("matches", [])
+            if isinstance(m, dict) and m.get("date") == day]
+
+
+def match_deltas_summary(day=None):
+    """Per-match deltas for a day (default today, UTC): the
+    entries plus the summed delta over matches that were actually
+    measured. total_delta is None when no match that day was
+    measured — never 0 from unmeasured matches."""
+    day = day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    entries = matches_for_date(day)
+    measured = [m["delta"] for m in entries
+                if isinstance(m.get("delta"), int)]
+    return {"date": day, "matches": entries,
+            "measured": len(measured),
+            "unmeasured": len(entries) - len(measured),
+            "total_delta": sum(measured) if measured else None}

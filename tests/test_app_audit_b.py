@@ -44,10 +44,13 @@ def test_login_uses_stable_device_across_logins(rotation_file, monkeypatch):
     assert len(captured) == 2
     first, second = captured
     assert first["device_id"] and first["device_id"] == second["device_id"]
-    # No pool profile is sent anymore (BR_AUTH_ABNORMAL_GAME_CLIENT,
-    # 2026-12-09): the login uses the proven captured defaults.
-    assert first["device_profile"] is None
-    assert second["device_profile"] is None
+    # One account, ONE device, permanent: the stored profile is sent
+    # on every login (random once, then fixed), never None, never
+    # re-picked per login.
+    assert first["device_profile"] is not None
+    assert first["device_profile"] == second["device_profile"]
+    assert first["device_profile"] == app.match_profile(rec)
+    assert second["device_profile"] == app.match_profile(rec)
     assert first["reported_ip"] and first["reported_ip"] == second["reported_ip"]
     # The rotation store is created, private, and holds the stable id.
     assert rotation_file.exists()
