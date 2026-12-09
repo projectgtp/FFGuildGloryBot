@@ -2,6 +2,7 @@ from gojo_secrets import AUTH_AES_KEY, AUTH_AES_IV
 import gojo_endpoints as _endpoints
 import socket
 import struct
+import math
 import random
 import threading
 import time
@@ -54,19 +55,6 @@ def auth_aes_encrypt(data, key=None, iv=None):
     cipher = AES.new(key, AES.MODE_CBC, iv)
     pad = 16 - (len(data) % 16)
     return cipher.encrypt(data + bytes([pad]) * pad)
-
-
-def auth_aes_decrypt(data, key=None, iv=None):
-    from Crypto.Cipher import AES
-    key = AUTH_AES_KEY if key is None else key
-    iv = AUTH_AES_IV if iv is None else iv
-    plain = AES.new(key, AES.MODE_CBC, iv).decrypt(data)
-    if not plain:
-        return b""
-    pad = plain[-1]
-    if 0 < pad <= 16:
-        return plain[:-pad]
-    return plain
 
 
 def calc_init_watermark(addr, port, key=None):
@@ -1200,29 +1188,6 @@ def send_ping(sock, addr, key, order, average_ping=0):
 CMD_PLAYER_JOIN = 101
 
 
-def extract_my_player_id(body, account_id):
-    """The Cmd 101 body opens with PMatchPlayerInfo, whose first three fields
-    are UserID (UInt64), SamoUserID (UInt64), PlayerID (UInt32), all varints.
-    If UserID matches my account, PlayerID is my in-match id.
-
-    NOTE: the PlayerID returned here is the FULL packed value (e.g. 0x02000005
-    = team 2, short id 5). Movement uploads must carry this full value, while
-    the player lists in Cmd 2012 are keyed by the low byte only.
-    """
-    if body is None or len(body) < 3:
-        return None
-    try:
-        p = 0
-        user_id, p = _rd_varint(body, p)
-        _samo_id, p = _rd_varint(body, p)
-        player_id, p = _rd_varint(body, p)
-    except (IndexError, ValueError):
-        return None
-    if user_id == int(account_id):
-        return player_id
-    return None
-
-
 def parse_player_join(body):
     """Decode the head of a Cmd 101 (S2C_RUDP_PlayerJoin_Res) into
     (user_id, full_player_id, nickname). Returns None if it cannot be read.
@@ -1292,56 +1257,6 @@ def build_c2s_player_state(player_id, pos, rot, tdir, vel, aim_float,
     return bytes(o)
 
 
-def send_my_movement(sock, addr, key, order, my_player_id, other_players,
-                     server_time, ping=0, offset=(100, 100, 100)):
-    """Take any other player's data, shift the position by `offset` on each
-    axis, and send it as our own C2S movement stamped with OUR PlayerID. This
-    puts the bot next to a real player rather than exactly on top of them, so it
-    registers as movement. The offset can be negative and the resulting
-    coordinates can be negative too - Position is a signed (zigzag) field.
-    Picks the first player that is not us; if none, nothing is sent this tick.
-    """
-    if not other_players or my_player_id is None:
-        return
-    ref = None
-    for pl in other_players:
-        if pl["pid"] != my_player_id:
-            ref = pl
-            break
-    if ref is None:
-        return
-    new_pos = (
-        ref["pos"][0] + offset[0],
-        ref["pos"][1] + offset[1],
-        ref["pos"][2] + offset[2],
-    )
-    aim = tuple(float(v) for v in ref["aim"])   # int16 aim -> float for the C2S float field
-    body = build_c2s_player_state(
-        player_id=my_player_id,              # OUR in-match id
-        pos=new_pos,                         # server pos shifted by offset
-        rot=ref["rot"],                      # from server
-        tdir=ref["tdir"],                    # from server
-        vel=ref["vel"],                      # from server
-        aim_float=aim,                       # from server (int16 -> float)
-        server_time=server_time,
-        platform=ref["platform"],            # from server
-        physx_state=ref["physx_state"],      # from server
-        physx_pose=ref["physx_pose"],        # from server
-        custom=ref["custom"],                # from server
-        ping=ping,
-    )
-    pkt = encode_packet(CMD_PLAYER_STATE_UPLOAD, SENDOPTION_NONE, 0,
-                        0, body, key, order)   # plaintext, like the real client
-    sock.sendto(pkt, addr)
-    print("C2S UPLOAD -> server: Cmd=%d SendOption=%d bytes=%d"
-          % (CMD_PLAYER_STATE_UPLOAD, SENDOPTION_NONE, len(pkt)))
-    print("   PlayerID=%d pos=%s rot=%s vel=%s aim=%s tdir=%s platform=%d physx=%d/%d custom=%d ServerTime=%d"
-          % (my_player_id, new_pos, ref["rot"], ref["vel"], aim,
-             ref["tdir"], ref["platform"], ref["physx_state"], ref["physx_pose"],
-             ref["custom"], server_time))
-    print("   body hex:", body.hex())
-
-
 # ---------------------------------------------------------------------------
 # S2C_RUDP_SafeZone_Changed (Cmd 117) - reliable safe-zone update
 # ---------------------------------------------------------------------------
@@ -1382,103 +1297,6 @@ def decode_safezone(body):
         "quick_preshrink": quick_preshrink, "random_inner": random_inner,
         "minimap_scale": minimap_scale,
     }
-
-
-def print_safezone(body):
-    try:
-        z = decode_safezone(body)
-    except (IndexError, ValueError):
-        print("   <safezone decode failed>")
-        return
-    print("SAFE ZONE (Cmd 117):")
-    print("   StageID       =", z["stage"])
-    print("   OuterCenter   =", z["outer_center"], " OuterRadius =", z["outer_radius"])
-    print("   InnerCenter   =", z["inner_center"], " InnerRadius =", z["inner_radius"])
-    print("   TimeSpanType  =", z["time_span_type"])
-    print("   StartTime     =", z["start_time"], " EndTime =", z["end_time"])
-    print("   QuickPreShrink=", z["quick_preshrink"], " RandomInner =", z["random_inner"])
-    print("   MiniMapScale  =", z["minimap_scale"])
-
-
-# ---------------------------------------------------------------------------
-# Safe-zone navigation - keep the player alive by walking toward the zone
-# ---------------------------------------------------------------------------
-
-import math
-
-
-class ZoneNavigator:
-    """Drives movement purely from zone packets (Cmd 117), NOT from the GRI
-    phase. Each zone packet is treated as the start of a new round: it carries
-    a new center (InnerCenter) and a StartTime/EndTime window. On every zone
-    packet we recompute the per-tick step so we pace to reach the center within
-    that round's window - a short window makes us walk faster, a long one
-    slower. We keep walking toward the current center every tick until the next
-    zone packet updates the target. This repeats every round automatically.
-
-    Heading for the center is always safe regardless of the radius unit/scale,
-    since the exact center is inside the circle by definition.
-    """
-
-    def __init__(self, ticks_per_sec=20, min_step=50):
-        self.ticks_per_sec = ticks_per_sec
-        self.min_step = min_step
-        self.step = 250
-        self.center = None       # current target (InnerCenter)
-        self.start_time = None
-        self.end_time = None
-        self.my_pos = None       # our tracked (x, y, z)
-        self.round_num = 0
-        self.active = False      # only move after the FIRST zone arrives
-        self.last_yaw = 0
-
-    def ensure_start(self, ref_player):
-        """Seed our position from a real player's position the first time."""
-        if self.my_pos is None and ref_player is not None:
-            self.my_pos = ref_player["pos"]
-
-    def on_zone(self, zone):
-        """A new zone packet arrived = a new round. Update the target center and
-        recompute the step so we arrive within StartTime->EndTime."""
-        self.round_num += 1
-        self.center = zone["inner_center"]
-        self.start_time = zone["start_time"]
-        self.end_time = zone["end_time"]
-        self.active = True
-        if self.my_pos is not None:
-            dx = self.center[0] - self.my_pos[0]
-            dz = self.center[1] - self.my_pos[2]
-            dist = math.sqrt(dx * dx + dz * dz)
-            window = max(1, self.end_time - self.start_time)
-            total_ticks = window * self.ticks_per_sec
-            self.step = max(self.min_step, int(dist / total_ticks) + 1)
-        window = self.end_time - self.start_time
-        print("ROUND %d: new zone center=%s window=%ds -> step=%d/tick"
-              % (self.round_num, self.center, window, self.step))
-
-    def step_toward(self):
-        """One step toward the current zone center. Returns
-        (old_pos, new_pos, dist, yaw), or None before the first zone / start.
-        Keeps moving continuously; at the center it stays put but keeps facing
-        the zone so we keep reporting a valid position.
-        """
-        if not self.active or self.center is None or self.my_pos is None:
-            return None
-        old_pos = self.my_pos
-        cx, cz = self.center
-        dx = cx - self.my_pos[0]
-        dz = cz - self.my_pos[2]
-        dist = math.sqrt(dx * dx + dz * dz)
-        if dist >= 1:
-            self.last_yaw = int(math.degrees(math.atan2(dx, dz)))
-        yaw = self.last_yaw
-        if dist <= self.step:
-            self.my_pos = (cx, self.my_pos[1], cz)
-        else:
-            nx = self.my_pos[0] + dx / dist * self.step
-            nz = self.my_pos[2] + dz / dist * self.step
-            self.my_pos = (int(nx), self.my_pos[1], int(nz))
-        return old_pos, self.my_pos, dist, yaw
 
 
 # ---------------------------------------------------------------------------

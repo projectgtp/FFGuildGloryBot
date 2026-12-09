@@ -51,7 +51,9 @@ async def run_equip_workflow(jwt_token: str, server_url: str = "https://client.i
         except Exception:
             pass
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    # Audit B: game traffic goes direct — a hostile proxy env (bracketed
+    # IPv6 in NO_PROXY) makes httpx raise InvalidURL at construction time.
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
         tasks = [
             ("ClaimFreshSigninRewards", "E99FFFD90468992B08E3BFDB08D3B9B9", False),
             ("GetStore", "10 F8 74 30 DC 6A CA CA 32 FC 2B 44 79 72 3A 74", True),

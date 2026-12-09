@@ -271,50 +271,7 @@ GLOBAL_TCP_STOP = asyncio.Event()
 
 
 # ═══════════════ LIGHTWEIGHT SINGLE-THREAD TCP POOL (LOW RAM) ═══════════════
-_ACTIVE_TCP_SOCKETS = []
-_TCP_SOCKET_LOCK = threading.Lock()
-_TCP_THREAD_STARTED = False
-import select
 
-def _tcp_poller():
-    while not GLOBAL_TCP_STOP.is_set():
-        with _TCP_SOCKET_LOCK:
-            now = time.time()
-            alive = []
-            for s, start_time, duration in _ACTIVE_TCP_SOCKETS:
-                if now - start_time < duration:
-                    try:
-                        r, _, _ = select.select([s], [], [], 0)
-                        if r:
-                            d = s.recv(512)
-                            if not d:
-                                s.close()
-                                continue
-                        alive.append((s, start_time, duration))
-                    except Exception:
-                        try:
-                            s.close()
-                        except Exception:
-                            pass
-                else:
-                    try:
-                        s.close()
-                    except Exception:
-                        pass
-            _ACTIVE_TCP_SOCKETS[:] = alive
-        time.sleep(2)
-
-def register_tcp_socket(s, duration=300):
-    global _TCP_THREAD_STARTED
-    with _TCP_SOCKET_LOCK:
-        try:
-            s.setblocking(False)
-            _ACTIVE_TCP_SOCKETS.append((s, time.time(), duration))
-            if not _TCP_THREAD_STARTED:
-                _TCP_THREAD_STARTED = True
-                threading.Thread(target=_tcp_poller, daemon=True).start()
-        except Exception:
-            pass
 
 def _tcp_bot_worker(s, account_id, duration=300):
     s.settimeout(2.0)
@@ -333,9 +290,6 @@ def _tcp_bot_worker(s, account_id, duration=300):
         s.close()
     except Exception:
         pass
-
-async def keep_socket_online(s, account_id, duration=300):
-    await asyncio.to_thread(_tcp_bot_worker, s, account_id, duration)
 
 
 async def _save_safe(acc_data):

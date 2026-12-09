@@ -528,9 +528,20 @@ def load_users() -> dict:
         return {}
 
 
+def _write_json_private(path, data):
+    """Write a JSON store (users/coupons/notices) with mode 0600.
+    Audit A12: users.json holds PBKDF2 password hashes — it used to be
+    written world-readable by default umask. Best-effort chmod."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def save_users(users: dict):
-    with open(USERS_FILE, "w", encoding="utf-8") as f:
-        json.dump(users, f, indent=2)
+    _write_json_private(USERS_FILE, users)
 
 
 def load_coupons() -> dict:
@@ -560,8 +571,7 @@ def load_coupons() -> dict:
 
 
 def save_coupons(coupons: dict):
-    with open(COUPONS_FILE, "w", encoding="utf-8") as f:
-        json.dump(coupons, f, indent=2)
+    _write_json_private(COUPONS_FILE, coupons)
 
 
 def load_notices() -> list:
@@ -575,8 +585,7 @@ def load_notices() -> list:
 
 
 def save_notices(notices: list):
-    with open(NOTICES_FILE, "w", encoding="utf-8") as f:
-        json.dump(notices, f, indent=2)
+    _write_json_private(NOTICES_FILE, notices)
 
 
 def _hash_password(pw: str) -> str:
@@ -1406,7 +1415,8 @@ async def _get_version_config_cached() -> Tuple[str, str, str]:
     if _VER_CACHE and (time.time() - _VER_CACHE_TIME) < 7200.0:
         return _VER_CACHE
     try:
-        async with httpx.AsyncClient(timeout=8.0) as cli:
+        # Audit B: game traffic goes direct (see equip.py).
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False) as cli:
             r = await cli.get(
                 _endpoints.VERSION_URL
                 + "?version=1.132.21&lang=hi&device=android&channel=android"
@@ -1422,6 +1432,14 @@ async def _get_version_config_cached() -> Tuple[str, str, str]:
                 return _VER_CACHE
     except Exception as _exc:
         logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
+    if _VER_CACHE is not None:
+        # Audit B: the fetch failed (or the server did not answer 200),
+        # but a previous live read exists. Return those real server
+        # values — stale, but read from the server — instead of the
+        # hardcoded guesses below. Only a process that never read the
+        # version config gets the defaults.
+        logger.debug("version config fetch failed; reusing last live values")
+        return _VER_CACHE
     return ("OB55", "1.132.21", _endpoints.LOGINBP_BASE_SLASH)
 
 
@@ -1728,43 +1746,47 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
     # Fast-path: Check accounts.json for freshly generated account token
     if os.path.exists(ACCOUNTS_FILE):
         try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                acc_list = json.load(f)
-                if isinstance(acc_list, list):
-                    for acc in acc_list:
-                        if str(acc.get("uid")) == str(uid) and acc.get("jwt_token"):
-                            ak = acc.get("aes_ak")
-                            if isinstance(ak, str) and ak:
-                                try: ak = bytes.fromhex(ak)
-                                except Exception: ak = AES_KEY
-                            elif not isinstance(ak, (bytes, bytearray)):
-                                ak = AES_KEY
-                            iv = acc.get("iv_i")
-                            if isinstance(iv, str) and iv:
-                                try: iv = bytes.fromhex(iv)
-                                except Exception: iv = AES_IV
-                            elif not isinstance(iv, (bytes, bytearray)):
-                                iv = AES_IV
-                            account_data = {
-                                "uid": str(uid),
-                                "password": password or str(acc.get("password")),
-                                "account_id": str(acc.get("account_id") or uid),
-                                "nickname": acc.get("name") or f"Goodx_{str(uid)[-4:]}",
-                                "region": (region_override or acc.get("region") or region).upper(),
-                                "level": int(acc.get("level", 2) or 2),
-                                "exp": int(acc.get("exp", 48) or 48),
-                                "likes": int(acc.get("likes", 0) or 0),
-                                "token": acc["jwt_token"],
-                                "server_url": acc.get("server_url") or _endpoints.CLIENTBP_BASE,
-                                "functional_addrs": acc.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
-                                "informational_addrs": acc.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
-                                "access_token": acc.get("access_token", ""),
-                                "aes_ak": ak,
-                                "iv_i": iv,
-                                "server_time": int(acc.get("server_time") or time.time()),
-                            }
-                            cache_set(str(uid), account_data)
-                            return account_data
+            # Audit A12 (2026-12-09): accounts.json is written encrypted
+            # via gojo_storage — read it through the same module (legacy
+            # plaintext files still load). A raw json.load failed on
+            # encrypted files and silently skipped saved sessions.
+            import gojo_storage
+            acc_list = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[])
+            if isinstance(acc_list, list):
+                for acc in acc_list:
+                    if str(acc.get("uid")) == str(uid) and acc.get("jwt_token"):
+                        ak = acc.get("aes_ak")
+                        if isinstance(ak, str) and ak:
+                            try: ak = bytes.fromhex(ak)
+                            except Exception: ak = AES_KEY
+                        elif not isinstance(ak, (bytes, bytearray)):
+                            ak = AES_KEY
+                        iv = acc.get("iv_i")
+                        if isinstance(iv, str) and iv:
+                            try: iv = bytes.fromhex(iv)
+                            except Exception: iv = AES_IV
+                        elif not isinstance(iv, (bytes, bytearray)):
+                            iv = AES_IV
+                        account_data = {
+                            "uid": str(uid),
+                            "password": password or str(acc.get("password")),
+                            "account_id": str(acc.get("account_id") or uid),
+                            "nickname": acc.get("name") or f"Goodx_{str(uid)[-4:]}",
+                            "region": (region_override or acc.get("region") or region).upper(),
+                            "level": int(acc.get("level", 2) or 2),
+                            "exp": int(acc.get("exp", 48) or 48),
+                            "likes": int(acc.get("likes", 0) or 0),
+                            "token": acc["jwt_token"],
+                            "server_url": acc.get("server_url") or _endpoints.CLIENTBP_BASE,
+                            "functional_addrs": acc.get("functional_addrs") or _endpoints.FUNCTIONAL_ADDRS,
+                            "informational_addrs": acc.get("informational_addrs") or _endpoints.INFORMATIONAL_ADDRS,
+                            "access_token": acc.get("access_token", ""),
+                            "aes_ak": ak,
+                            "iv_i": iv,
+                            "server_time": int(acc.get("server_time") or time.time()),
+                        }
+                        cache_set(str(uid), account_data)
+                        return account_data
         except Exception as _exc:
             logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
@@ -3258,8 +3280,8 @@ async def _load_and_start_existing_bots() -> int:
 
     if started == 0 and os.path.exists(ACCOUNTS_FILE):
         try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                raw_accs = json.load(f) or []
+            import gojo_storage  # Audit A12: encrypted-aware read.
+            raw_accs = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[]) or []
             if isinstance(raw_accs, list) and raw_accs:
                 print_info(f"Auto-loading {len(raw_accs)} account(s) from {ACCOUNTS_FILE}...")
                 for idx, a in enumerate(raw_accs):
@@ -3862,11 +3884,14 @@ def _mini_join_sync(uid, password, clan_id, region="BD"):
 
 
 def _mini_save_json_only(accounts):
+    # Audit A12: accounts.json holds uid+password records — write it
+    # encrypted via gojo_storage (AES-256-GCM, atomic, 0600). Raises
+    # RuntimeError without GOJO_STORAGE_KEY: fail fast, never plaintext.
+    import gojo_storage
     existing = []
     if os.path.exists(ACCOUNTS_FILE):
         try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                existing = json.load(f) or []
+            existing = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[]) or []
         except Exception:
             existing = []
     have = {str(a.get("uid")) for a in existing if isinstance(a, dict)}
@@ -3878,10 +3903,7 @@ def _mini_save_json_only(accounts):
         existing.append(clean_acc)
         have.add(a["uid"])
         added += 1
-    tmp = ACCOUNTS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(existing, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, ACCOUNTS_FILE)
+    gojo_storage.save_json_file(ACCOUNTS_FILE, existing)
     return added, len(existing)
 
 
@@ -3889,8 +3911,8 @@ def _mini_load_existing_accounts():
     if not os.path.exists(ACCOUNTS_FILE):
         return []
     try:
-        with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f) or []
+        import gojo_storage  # Audit A12: encrypted-aware read.
+        data = gojo_storage.load_json_file(ACCOUNTS_FILE, default=[]) or []
         if not isinstance(data, list):
             return []
         return [

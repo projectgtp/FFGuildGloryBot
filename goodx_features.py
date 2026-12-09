@@ -294,11 +294,16 @@ SECTIONS = [
     ]),
     ("Dashboard & control", [
         ("Web dashboard (Flask + FastAPI)", IN_CODE,
-         "32 routes, tested here, not on phone"),
+         "37 routes, same on Flask and FastAPI, tested here"),
         ("Live glory endpoint", IN_CODE,
-         "/api/client/glory, tested here"),
-        ("Token shop (bKash packs)", IN_CODE,
-         "Buy + admin approve in dashboard"),
+         "/api/client/glory on Flask and FastAPI, tested here"),
+        ("Token shop (bKash packs)", PARTIAL,
+         "Endpoints exist on both dashboards (/api/shop/packs, "
+         "/api/shop/buy, /api/client/purchases, /api/admin/purchases, "
+         "/api/admin/purchase/{id}/decide, /api/admin/packs) but NO "
+         "dashboard UI calls them — a client cannot buy a pack and an "
+         "admin cannot approve one from the Hub; both need a direct "
+         "API call. Shop UI is To build. Audit D (2026-12-09)."),
         ("Env check (main.py --check)", IN_CODE,
          "Works here"),
         ("GOODx Hub Features page", IN_CODE,
@@ -594,6 +599,15 @@ def build_live_snapshot():
             tail = []
             for ln in lines[-3:]:
                 ln = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln)  # ANSI
+                # Audit A4 (2026-12-09): /api/live is PUBLIC, and the
+                # old redaction only stripped 6+ digit runs — a JWT,
+                # a token/password value, or an Authorization header
+                # in the log would have shipped verbatim. Redact
+                # JWT-shaped tokens and key=value secrets first.
+                ln = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+                            "[token]", ln)
+                ln = re.sub(r"(?i)(token|password|passwd|secret|authorization|bearer|jwt|api[_-]?key)\s*[:=]\s*\S+",
+                            r"\1=[redacted]", ln)
                 ln = re.sub(r"\d{6,}", "…", ln)  # UIDs / long numbers
                 tail.append(ln.strip()[:160])
             snapshot["last_run_log"] = {
@@ -814,15 +828,24 @@ async function loadLive(){
     var sc=d.schedule||{};
     if(sc.enabled){h+='Scheduled run: '+esc(sc.time)+' '+(sc.days==='daily'?'daily':(sc.days||[]).join(','))+' - next '+esc(sc.next_run||'none')+'<br>';}
     else{h+='Scheduled run: off.<br>';}
+    var gm=d.guild_members||{};
+    if(gm.read||gm.member_count){h+='Guild members: '+esc(gm.read)+' read of '+esc(gm.member_count)+' (guild '+esc(gm.guild_id)+')<br>';}
+    else{h+='Guild members: none read yet.<br>';}
+    var lh=d.like_history||{};
+    if(lh.runs){h+='Like history: '+esc(lh.runs)+' run(s), '+esc(lh.sent)+' like(s) sent<br>';}
+    else{h+='Like history: no like runs recorded yet.<br>';}
+    var sm=d.safe_mode||{};
+    if(sm.status){h+='Safe mode: '+(sm.enabled?'on':'off')+' - '+esc(sm.status)+' - '+esc(sm.matches_today)+'/'+esc(sm.max_matches_per_day)+' matches today'+(sm.reasons&&sm.reasons.length?' ('+sm.reasons.map(esc).join('; ')+')':'')+'<br>';}
+    else{h+='Safe mode: no status recorded yet.<br>';}
     if(d.running_tasks&&d.running_tasks.length){
       d.running_tasks.forEach(function(t){
         h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - '+(t.mode==='CS'?'Clash Squad':'BR Ranked')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';
         h+='<button onclick="stopTask('+t.task_id+',this)" style="padding:8px 14px;font-size:15px">Stop squad</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'pause\',this)" style="padding:8px 14px;font-size:15px">Pause</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'resume\',this)" style="padding:8px 14px;font-size:15px">Resume</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'cast_homer_now\',this)" style="padding:8px 14px;font-size:15px">Cast Homer now</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'follow_leader\',this)" style="padding:8px 14px;font-size:15px">Follow leader</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'fire\',this)" style="padding:8px 14px;font-size:15px">Fire now</button><br>';
+        h+='<button onclick="sendCommand('+t.task_id+',\\\'pause\\\',this)" style="padding:8px 14px;font-size:15px">Pause</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\\\'resume\\\',this)" style="padding:8px 14px;font-size:15px">Resume</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\\\'cast_homer_now\\\',this)" style="padding:8px 14px;font-size:15px">Cast Homer now</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\\\'follow_leader\\\',this)" style="padding:8px 14px;font-size:15px">Follow leader</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\\\'fire\\\',this)" style="padding:8px 14px;font-size:15px">Fire now</button><br>';
       });
     } else { h+='No squad is running right now.<br>'; }
     if(d.last_run_log){

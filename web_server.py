@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Header, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -41,6 +41,12 @@ from gojo_logging import get_logger
 # GOODx Hub Features page — one shared list (goodx_features.py),
 # so Flask and FastAPI never drift apart.
 import goodx_features
+
+# Live glory reader is optional (same as in web_flask.py).
+try:
+    import glory_live
+except Exception:
+    glory_live = None  # type: ignore
 
 logger = get_logger(__name__)
 
@@ -107,9 +113,9 @@ class DecidePurchaseRequest(BaseModel):
     approve: bool
 
 class CreatePackRequest(BaseModel):
-    name: str
-    tokens: int
-    price_bdt: int = 0
+    name: str = Field(..., min_length=1, max_length=64)
+    tokens: int = Field(..., ge=1, le=100000)
+    price_bdt: int = Field(default=0, ge=0, le=1000000000)
 
 class UpdateGuildNameRequest(BaseModel):
     guild_name: str
@@ -125,18 +131,21 @@ class RedeemCouponRequest(BaseModel):
     code: str
 
 class AdjustTokensRequest(BaseModel):
-    delta: int
+    delta: int = Field(..., ge=-1000000, le=1000000)
+
 
 class SetTokensRequest(BaseModel):
-    tokens: int
+    tokens: int = Field(..., ge=0, le=1000000)
 
 class ResetPasswordRequest(BaseModel):
     new_password: str
 
 class BulkCouponRequest(BaseModel):
-    count: int = 10
-    points_each: int = 5
-    prefix: str = "GOJO"
+    # Audit A8: count was unbounded — one admin call could mint
+    # millions of coupons (DB bloat / DoS). Cap at 100 per call.
+    count: int = Field(default=10, ge=1, le=100)
+    points_each: int = Field(default=5, ge=1, le=10000)
+    prefix: str = Field(default="GOJO", min_length=1, max_length=16)
 
 
 # ═══════════════ SECURITY & BRUTE-FORCE RATE LIMITER ═══════════════
@@ -187,7 +196,32 @@ def _check_action_rate_limit(client_ip: str, action_key: str,
 
 
 def _client_ip(request: Request) -> str:
+    # Audit A6 (2026-12-09): behind a Cloudflare tunnel every request
+    # arrives from 127.0.0.1, so request.client.host alone makes the
+    # login lockout (and every per-IP limiter) global — 5 failed
+    # logins by anyone would lock out everyone. Honor X-Forwarded-For
+    # ONLY when WEB_TRUST_PROXY=1 (the operator runs behind a trusted
+    # proxy); otherwise the direct peer address is the only
+    # trustworthy one. Only the first (client) entry is used, and
+    # only when it looks like an IP literal.
+    if os.environ.get("WEB_TRUST_PROXY", "0").strip() == "1":
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if re.match(r"^[0-9a-fA-F:.]{3,45}$", first):
+                return first
     return request.client.host if request.client else "unknown"
+
+
+def _bearer_token(authorization: Optional[str]) -> Optional[str]:
+    """Parse an Authorization header: strip a single leading
+    'Bearer ' prefix (case-insensitive) instead of replacing every
+    occurrence of the string anywhere in the token (audit A7)."""
+    if not authorization:
+        return None
+    if authorization[:7].lower() == "bearer ":
+        return authorization[7:].strip()
+    return authorization.strip()
 
 
 # --- Input validation for squad launch (audit M4) ---
@@ -231,10 +265,10 @@ def _validate_launch_request(req: "LaunchSquadRequest"):
 
 # Cryptographic Session Auth Dependency (Anti-Cracking / Anti-ID Manipulation)
 def get_current_user(authorization: Optional[str] = Header(None)):
-    if not authorization:
+    token = _bearer_token(authorization)
+    if not token:
         raise HTTPException(status_code=401, detail="Missing Authorization Header")
-    token = authorization.replace("Bearer ", "").strip()
-    if not token or len(token) < 16:
+    if len(token) < 16:
         raise HTTPException(status_code=401, detail="Invalid session token")
 
     # Strict cryptographic session token lookup (prevents ID brute force / integer manipulation)
@@ -247,7 +281,7 @@ def get_current_user(authorization: Optional[str] = Header(None)):
 
 def require_admin(request: Request, user: dict = Depends(get_current_user)):
     if user.get("role") != "admin":
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _client_ip(request)
         logger.warning("Unauthorized Admin attempt blocked for a user from an IP")
         raise HTTPException(status_code=403, detail="Forbidden: Master Admin privileges required")
     # Audit H6: admin endpoints are rate-limited too (120 calls/min/IP),
@@ -264,7 +298,7 @@ def register(req: RegisterRequest, request: Request):
     # the free signup token. Set ALLOW_PUBLIC_REGISTER=true to re-open.
     if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() in ("false", "0", "no"):
         raise HTTPException(status_code=403, detail="Registration is closed - ask the admin to create your account")
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     check_login_rate_limit(client_ip)
     if len(req.username.strip()) < 3 or len(req.password.strip()) < 8:
         raise HTTPException(status_code=400, detail="Username min 3 chars, password min 8 chars")
@@ -280,7 +314,7 @@ def register(req: RegisterRequest, request: Request):
 
 @app.post("/api/auth/login")
 def login(req: LoginRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     check_login_rate_limit(client_ip)
     user = db.authenticate_user(req.username, req.password)
     if not user:
@@ -349,6 +383,21 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
         _ok, _msg, _n = cs_launch.check_cs_prerequisites()
         if not _ok:
             raise HTTPException(status_code=400, detail=_msg)
+    # Reliability audit 2026-12-09: safe-mode launch gate (recorded
+    # ban, login-failure stop, daily match limit). Termux already
+    # had it; the web launches never checked it, so a banned bot or
+    # a reached daily limit could still launch from the Hub. A
+    # safe_mode failure must never break a launch by itself, so
+    # errors fall through to the normal path.
+    try:
+        import safe_mode
+        _gate_ok, _gate_why = safe_mode.can_start()
+        if not _gate_ok:
+            raise HTTPException(status_code=400, detail=_gate_why)
+    except HTTPException:
+        raise
+    except Exception:
+        pass
     # Audit H6: squad launch is rate-limited (10/hour/IP) on top of the
     # 3-active-squad cap enforced atomically in the DB.
     _check_action_rate_limit(_client_ip(request), "launch-squad", 10, 3600)
@@ -491,6 +540,42 @@ def redeem_coupon(req: RedeemCouponRequest, request: Request, user: dict = Depen
         "message": f"Success! {points} token points added to your wallet.",
         "points_added": points,
         "new_balance": fresh_user["tokens"]
+    }
+
+
+@app.get("/api/client/glory")
+async def client_glory(request: Request, user: dict = Depends(get_current_user)):
+    """Live guild glory — same route, auth and behaviour as the Flask
+    version (audit D: this endpoint existed only in web_flask.py).
+
+    Reads the cached live value from glory_live.py (same reader the
+    runner ticker uses). Triggers a background refresh; the numbers
+    returned are the last ones read (null until the first read lands).
+    Guild: ?guild_id=, else the user's first active squad's guild.
+    """
+    guild_id = (request.query_params.get("guild_id") or "").strip()
+    if not guild_id:
+        tasks = db.get_user_squad_tasks(user["id"]) or []
+        active = [t for t in tasks
+                  if str(t.get("status") or "").lower()
+                  in ("pending", "matching", "generating", "joining", "running")]
+        if active:
+            guild_id = str(active[0].get("guild_id") or "")
+    if not guild_id:
+        raise HTTPException(status_code=400, detail="No active squad - pass ?guild_id=<digits>")
+    if glory_live is not None:
+        asyncio.create_task(glory_live.refresh(guild_id))
+        total = glory_live.get_total()
+        per_bot = glory_live.get_per_bot()
+    else:
+        total, per_bot = None, {}
+    return {
+        "status": "ok",
+        "guild_id": guild_id,
+        "total_glory": total,
+        "per_bot": per_bot,
+        "note": "Live glory from the server (cached, refreshes every 60s). "
+                "Null until the first read lands.",
     }
 
 

@@ -10,7 +10,23 @@ Checks:
 Does NOT start a squad, create accounts, or resume tasks.
 """
 import importlib.abc
+import os
 import sys
+
+# Audit D (2026-12-09): this script runs standalone, outside pytest, so
+# tests/conftest.py never applies — but web_flask imports squad_runner
+# -> gojox_gen -> gojo_secrets, which raises unless the six GOJO_*_HEX
+# vars exist. Set the same dummy hex values conftest uses (never real
+# secrets); setdefault so a real environment always wins.
+for _name, _value in {
+    "GOJO_SECRET_HEX": "00" * 32,
+    "GOJO_AES_KEY_HEX": "00" * 16,
+    "GOJO_AES_IV_HEX": "00" * 16,
+    "GOJO_AUTH_AES_KEY_HEX": "00" * 16,
+    "GOJO_AUTH_AES_IV_HEX": "00" * 16,
+    "GOJO_KEYSTREAM_HEX": "00" * 32,
+}.items():
+    os.environ.setdefault(_name, _value)
 
 BLOCKED = {"fastapi", "pydantic", "uvicorn", "starlette"}
 

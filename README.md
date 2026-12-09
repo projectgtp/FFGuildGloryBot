@@ -250,12 +250,30 @@ crashing — but there is nothing to run until accounts exist. Generate
 accounts first (`python main.py --gen` or the account generator), then
 launch. These files are gitignored; never commit them.
 
-### CS mode is not implemented (audit M23)
+### CS mode — implemented (Step 15, supersedes audit M23)
 
-Selecting CS mode does not run CS matchmaking: `squad_runner.py`
-logs "CS matchmaking not verified yet" and falls back to BR Ranked so
-glory still counts. `rank_config.py` is BR-only and rejects any other
-mode. Do not expect CS matches from this build.
+### Stable device identity per account (audit B, 2026-12-09)
+
+Behaviour change, declared: `app.py` `login()` now resolves the
+stable device id / device profile / reported IP from
+`device_rotation.json` (`app.match_device()` / `match_profile()` /
+`match_reported_ip()`) on every login, so a bot presents the SAME
+device on every login for an account. Before this fix those three
+helpers existed but NOTHING called them, and every login generated a
+fresh random device id (`Google|<uuid4>`) and a fresh default IP.
+`device_rotation.json` is created on first login (0600, gitignored,
+never committed) and holds only the device id, the chosen profile
+name and the reported IP — no passwords or tokens. Explicit device
+args still win; if the rotation store is unreadable the login falls
+back to the old fresh-device login instead of failing.
+
+The note below is historical. Step 15 (2026-12-09, see the section at
+the end of this file) deleted the BR fallback: a Hub CS launch runs the
+real Squad CS Bot (`homer_player/skilluse.py`, game_mode 15) as a
+subprocess, and a launch that cannot run CS is refused at the endpoint
+with the missing prerequisite named, before any task is created or
+token deducted. `rank_config.py` is still BR-only — it is the
+standalone queue config, not the Hub launch path.
 
 ### Test suite coverage
 
@@ -263,8 +281,10 @@ mode. Do not expect CS matches from this build.
 stays quarantined (`test_parse.py`); new-module imports with dummy env
 vars, storage round-trip, and plaintext-migration behaviour
 (`test_imports.py`, with dummy env vars set at collection time by
-`tests/conftest.py` so results do not depend on file order);
-engine imports for `br_shared`, `br_engine`, `web_server`,
+`tests/conftest.py` so results do not depend on file order — conftest
+also strips proxy env vars, because a host `NO_PROXY` with bracketed
+IPv6 breaks httpx's env parsing and used to fail collection in 10
+files); engine imports for `br_shared`, `br_engine`, `web_server`,
 `ariyan_parallel_app`, `ariyan_br_engine`, `game`, `thunderFF_pb2`,
 `ARIYANFF_pb2`, and `infoClan_pb2` (`test_engine_imports.py` — the
 Ariyan imports are asserted unconditionally since the parallel
@@ -278,11 +298,24 @@ missing); plus the restored parallel-stack schemas
 (`test_ariyanff_proto.py` — ARIYANFF truncated-packet failure,
 length-repaired byte-identical round-trip, thunderFF/infoClan
 round-trips) and `game.py` decoders/builders on synthetic packets
-(`test_game.py`). Run with `python -m pytest tests/ -q` (with
-`PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python`, as the live entry
-points set — the old-style Majorlogin gencode needs it). CI runs the
-same suite on ubuntu-latest only and cannot catch Termux/Android-specific
-failures.
+(`test_game.py`). Hub coverage: login-only auth page and closed
+registration (`test_auth_page.py`, `test_hub_design.py`), the
+Flask/FastAPI parity of every route including `/api/client/glory`
+and the unauthenticated-command 401 (`tests/test_hub_audit_d.py`),
+the CS launch refusal/accept path (`test_cs_launch.py`), the Fire
+command (`test_fire.py`), the takeover command channel
+(`test_takeover.py`, `test_commands.py`), scheduler / daily report /
+backup (`test_step11.py`), guild members + like targets/history
+(`test_step12.py`), safe mode + multi-guild (`test_step13.py`),
+squad lifecycle (`test_squad_lifecycle.py`), the cache-log flood
+(`test_cache_log_flood.py`), the psutil telemetry degradation
+(`test_telemetry.py`), and the glory ticker refresh
+(`test_glory_refresh.py`). Run with `python -m pytest tests/ -q`
+(with `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python`, as the live
+entry points set — the old-style Majorlogin gencode needs it). CI runs
+the same suite on ubuntu-latest only and cannot catch
+Termux/Android-specific failures. Full suite, 2026-12-09: 169 passed
+before this audit's additions (see Step 15).
 
 ## Next clean-up (not done)
 
@@ -713,7 +746,10 @@ match_info field 7, or 15 when absent), team-code squad join
 (`br_start_squad_pkt` / `br_join_team_pkt`), then `play_game`
 over UDP. Start packet helper: `homer_player/tools.py`
 `clash_start_packet()` (`config.Clash_Mode = 15`); in-match
-movement + Homer: `homer_player/cs_gameplay.py` `CSGameplay.tick()`.
+movement + Homer: `skilluse.py`'s own `MovementPlanner` +
+`play_game` (audit B 2026-12-09: the old `homer_player/cs_gameplay.py`
+`CSGameplay.tick()` driver was never instantiated anywhere — nothing
+imported it — so it was deleted and this line corrected).
 
 Before it runs, the menu checks two things and says so plainly
 instead of failing silently:
@@ -724,13 +760,11 @@ instead of failing silently:
   it at the top. (It is in the project's `.venv` here.)
 
 What is **not** wired, on purpose:
-- **No Hub launch button.** The dashboard's launch-squad already
-  accepts mode `CS`, but `squad_runner.py` `execute_squad_pipeline`
-  falls back to BR Ranked and only logs it — a Hub CS button today
-  would run BR while saying CS. So the Features page lists
-  "Clash Squad launch from Hub" as **To build**, and the menu is
-  the only launch. The old README note "CS mode is not implemented
-  (audit M23)" still describes that dashboard path.
+- **Hub CS launch is live since Step 15** (the note below is
+  historical and wrong now — see "CS mode — implemented (Step 15)"
+  above): a Hub CS launch runs the real Squad CS Bot, and a launch
+  that cannot run CS is refused at the endpoint before any token is
+  deducted. There is no BR fallback any more.
 - **No `homer_worker.py` path.** `homer_player/homer_worker.py`
   `run()` raises: `anugl_match_engine.py` was deleted, so its CS
   worker transport is missing. `skilluse.py` is the only CS runner.
@@ -1524,11 +1558,11 @@ What a Hub CS launch does now (`cs_launch.py` + `squad_runner.py`):
   is named), or `protobuf_decoder` not installed. It never silently
   runs BR instead.
 - The squad card shows the real mode: a "Clash Squad" / "BR Ranked"
-  badge next to the region, and the replay-delay label reads "CS
-  replay delay 10-20s" for CS instead of "1.2s Fast Auto-Queue".
-  The launch form now says "Clash Squad (mode 15)". The Features
-  page Live Bot View line and `/api/live` running tasks also carry
-  the mode. BR launches are exactly as before.
+  badge next to the region. The launch form now says "Clash Squad
+  (mode 15)". The Features page Live Bot View line and `/api/live`
+  running tasks also carry the mode. BR launches are exactly as before.
+  (Audit D removed the card's old "CS replay delay 10-20s" / "1.2s
+  Fast Auto-Queue" labels — neither was measured anywhere.)
 
 Honest limits: the CS runner stops by itself after 8h (its own
 `RUN_TIME_LIMIT` in `skilluse.py`) and moves its accounts to
@@ -1553,3 +1587,155 @@ test still needed: add 4+ accounts to `homer_player/accounts.json`,
 launch a CS squad from the Hub, confirm the card says "Clash Squad"
 (and the BR squad still says "BR Ranked"), and watch a match play
 in the task log.
+
+## Security audit — Team A (2026-12-09)
+
+Local-only audit, no push. Fixed: backup restore path traversal
+(backup.py), like-pool + like-token files now encrypted at rest
+(like_system.py, make_like_tokens.py), /api/live log tail now redacts
+JWTs and key=value secrets (goodx_features.py), Flask CORS no longer
+reflects an origin for unlisted origins (web_flask.py), client IP
+honours X-Forwarded-For only with WEB_TRUST_PROXY=1 (web_server.py,
+web_flask.py), Bearer parsing strips one leading prefix only,
+admin int validation + bulk-coupon cap 100/call (both servers),
+db.update_squad_task column allowlist, daily_report date validation,
+encrypted-aware account reads (safe_mode.py, gojo_menu.py,
+ariyan_parallel_app.py, ariyan_br_engine.py), 0600 on the parallel
+app's users/coupons/notices stores, .env.example corrected
+(registration is CLOSED by default). Tests:
+tests/test_security_audit_a.py — 17 passed; full suite — 186 passed.
+
+To build (not fixed, reason):
+- accs.txt full encryption — BLOCKED: midx_guest.py appends raw
+  pipe-delimited lines and homer_auto_equip.py parses with a direct
+  open(); an encrypted whole file would be corrupted/unreadable.
+  Route both through shared_accounts.py first, then switch to
+  gojo_storage.write_text_file. File stays 0600 in the meantime.
+- Hardcoded protocol hex constants (FIELD22 payloads, P[57] session
+  hash, equip command hashes) — NOT moved to env: they are fixed
+  protocol constants, not credentials, and changing them risks
+  breaking the protocol; only the six GOJO_*_HEX secrets are env-only
+  (gojo_secrets.py, verified: no hardcoded copies remain).
+- Session tokens: 7-day expiry, rotated on login, revoked on logout.
+  No rotation-on-use and no device binding — would need a session
+  table + client fingerprint; not guessed.
+- urllib3 InsecureRequestWarning is suppressed in 7 files, but no
+  request uses verify=False / CERT_NONE — verification stays on;
+  suppression only hides warnings. Removing the suppression is safe
+  but noisy; left as is.
+- JWT signatures in the local token cache are never verified
+  (token_cache_policy.py M1): the server's signing key is not
+  available to this project, so only the game server can prove a
+  cached token genuine. Do not claim otherwise.
+
+## Reliability audit — Team C (2026-12-09)
+
+Local-only audit, no push. Squad lifecycle, 24/7 runner, safe
+mode, token accounting, glory reading, CS/BR pipelines, command
+channel. Tests: tests/test_reliability_audit.py — 20 passed;
+full suite — 206 passed (169 before + 20 here + 17 Team A);
+py_compile 0 failures on all touched files; Flask + FastAPI
+test_client checks (unauthenticated launch/command 401, /features
+200) and a piped-input menu run (`0` → "Bye.", exit 0).
+
+### Behaviour changes — read this before running
+1. **A squad now waits up to 5 minutes between matches** (was 5s).
+   The post-match dwell is max(lobby dwell, safe mode's
+   pause_between_matches_sec, default 300). Same for CS: the runner
+   takes --pause-between-matches 300 instead of its own 10–20s.
+   Change it in menu option 12 (Safe Mode) if you want faster
+   re-queues; safe mode off restores the old 5s / 10–20s.
+2. **A run now stops when the daily match limit is reached**
+   (default 8/day), mid-run — BR at the top of the next round, CS
+   after the next counted match. Before, only the launch gate
+   checked the limit, so a running squad played past it until the
+   deadline.
+3. **A run now lasts at most safe mode's max hours (default 2h)**,
+   on web launches too. Before, only Termux capped the run; the
+   web path always ran the full 24h. Auto-stop messages now print
+   the real length instead of a hardcoded "24 hours".
+4. **Pause / resume / cast / fire / follow now reach all 4 bots.**
+   Before, only the first bot loop to poll the command file saw a
+   squad command — "pause" paused one random bot.
+5. **A match only counts when the server confirmed its end.**
+   Worker exit 0 = finished. Exit 76 = local sessions ended but
+   the server end is unconfirmed — logged as unconfirmed, NOT
+   counted, no glory credited from it. Any other nonzero exit
+   (including the old 75 fallback) = failed, not counted. Before,
+   every worker exit counted as a finished match and printed
+   "Match Done", so crashes and unconfirmed ends burned the daily
+   limit and looked like played rounds.
+
+### Fixed
+- **Command channel drain race** (gojo_commands.py): drain read the
+  file then unlinked it — a command written in between was deleted
+  unread. Drain now claims the file with an atomic os.replace()
+  first. Writes use a unique tmp name (the old fixed .json.tmp let
+  two writers clobber each other). Records carry a unique id and
+  are dropped when older than 300s, so a crashed worker's command
+  can no longer be picked up by the next round's worker.
+- **Safe-mode launch gate on web** (web_server.py, web_flask.py):
+  only Termux checked can_start(). Both web launch routes now
+  refuse on a recorded ban, a login-failure stop, or a reached
+  daily limit, before any task is created or token deducted.
+- **CS "finished" line** (homer_player/skilluse.py): "MATCH #N
+  finished" printed even after a crash and after run_match_once
+  returned False (no match started) — and the pipeline counted
+  both. It now prints only on a real finish ("failed" otherwise),
+  and the pipeline matcher requires the exact success line.
+- **CS nonzero exit** (squad_runner.py): a crashed CS runner was
+  marked "completed". Nonzero exit is now "failed".
+- **Zombie processes** (squad_runner.py, termux_runner.py):
+  terminate/kill paths never waited, leaving zombies. Every
+  kill path now awaits wait() (5s cap).
+- **Double token refund** (squad_runner.py): delete_squad() refunds
+  early-status tasks then deletes the row; if the pipeline then
+  raised, the old unconditional refund paid the token a second
+  time. The failure handler now refunds only when the task row
+  still exists.
+- **Re-entry guard** (squad_runner.py): a second concurrent start
+  for the same task id used to run two pipelines (two workers,
+  one squad number/command file/UDP log). Refused at the entry
+  point now.
+- **Stale glory snapshots** (glory_history.py): a snapshot recorded
+  after a failed refresh stored the last good total as if fresh.
+  Snapshots now carry "stale": true/false from the live reader.
+- **Misleading engine logs** (br_engine.py): start_watcher said
+  "retrying team creation in 5 seconds" — no in-process retry
+  exists; the attempt ends and the runner re-queues. Wording fixed
+  (3 lines). Team formation itself verified sound: lobby hold
+  before create (field 1: 1), slaves join by team code (field 1:
+  4), start_watcher refuses until every slave's team response is
+  seen ("Team 4/4").
+
+### To build (not fixed, reason)
+- **Custom invite to a random guild member UID** — still To build
+  (squad_lifecycle.py already documents it): sending the invite
+  needs the leader's live lobby TCP inside the worker, and the
+  worker expects all 4 match assignments to be our own bots.
+- **Bounded event-window glory plateau** — documented, not fixed:
+  the live total sums type-1 events from a bounded recent-events
+  list, so it can plateau while the in-game weekly total grows.
+  Next step is a members-based total from /GetClanMembers.
+- **Refund micro-race** — the failure-handler existence check
+  closes the common double-refund path, but a delete_squad refund
+  landing in the one-DB-round-trip window between the check and
+  its row delete can still double-pay. Closing it needs a refund
+  marker column on squad_tasks.
+- **Multi-process pipeline start** — the re-entry guard is
+  per-process (one event loop); two separate processes (web +
+  Termux) starting the same task id are still unguarded. Needs a
+  cross-process lock or a DB running flag.
+- **Presence hypothesis** — whether the server closes the lobby
+  TCP at match start is still unproven; the engine now logs a
+  server-closed lobby TCP instead of dropping it silently, so a
+  phone run proves or kills it.
+- **Safe-mode member-list check** — still only as good as its
+  parse: infoClan_pb2 field numbers are unverified guesses, so a
+  bot "missing" from the list is a warning, never proof of a kick.
+- **glory_live.refresh() lock skip** — when a refresh is already
+  running, a second call returns silently (ticker cadence is 60s,
+  so the next tick retries). Left as is.
+- **TERMUX local user** — termux_runner tops the TERMUX user to
+  999999 tokens on every start (owner pays no points locally).
+  By design, not a leak; the web token economy is untouched.

@@ -13,6 +13,13 @@ import uuid
 BR_MATCH_END_FALLBACK_SECONDS = 11 * 60 + 30
 # Private contract between the one-attempt worker and its BR frontend.
 BR_MATCH_FALLBACK_EXIT_CODE = 75
+# A worker whose local sessions all ended but which never saw a
+# server-confirmed match end (cmd103) for every member exits with
+# this code (br_worker.py, from br_engine.LAST_SQUAD_OUTCOME). The
+# runner must NOT count it as a finished match: the server end is
+# unconfirmed, so crediting a match (safe_mode daily counter, "Match
+# Done" log) would be a guess. 0 still means a confirmed end.
+BR_MATCH_UNCONFIRMED_EXIT_CODE = 76
 
 
 class BrMatchDeadlineExpired(RuntimeError):

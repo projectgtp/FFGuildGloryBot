@@ -171,7 +171,7 @@
           </div>
           <div>
             <label class="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">Password</label>
-            <input type="password" id="auth-password" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm font-medium" placeholder="•••••••• (min 4 chars)">
+            <input type="password" id="auth-password" required class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm font-medium" placeholder="Enter your password">
           </div>
           <button type="submit" id="auth-submit-btn" class="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-200 transition text-sm">
             Sign In
@@ -205,16 +205,19 @@
             <div>
               <label class="block text-xs font-bold text-slate-700 mb-1">Select Server / Region</label>
               <select id="squad-region" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold bg-white focus:ring-2 focus:ring-indigo-500">
+                <!-- Audit D (2026-12-09): only regions the server accepts
+                     (SUPPORTED_REGIONS in web_flask.py / web_server.py).
+                     BR / US / EUROPE / PK were listed here but the server
+                     rejects them with 400; SG / MY / PH were missing. -->
                 <option value="IND" selected>🇮🇳 India (IND)</option>
-                <option value="BR">🇧🇷 Brazil (BR)</option>
-                <option value="US">🇺🇸 North America (US)</option>
-                <option value="ID">🇮🇩 Indonesia (ID)</option>
-                <option value="TH">🇹🇭 Thailand (TH)</option>
-                <option value="ME">🇸🇦 Middle East (ME)</option>
-                <option value="EUROPE">🇪🇺 Europe</option>
-                <option value="VN">🇻🇳 Vietnam (VN)</option>
                 <option value="BD">🇧🇩 Bangladesh (BD)</option>
-                <option value="PK">🇵🇰 Pakistan (PK)</option>
+                <option value="ME">🇸🇦 Middle East (ME)</option>
+                <option value="ID">🇮🇩 Indonesia (ID)</option>
+                <option value="SG">🇸🇬 Singapore (SG)</option>
+                <option value="TH">🇹🇭 Thailand (TH)</option>
+                <option value="MY">🇲🇾 Malaysia (MY)</option>
+                <option value="VN">🇻🇳 Vietnam (VN)</option>
+                <option value="PH">🇵🇭 Philippines (PH)</option>
               </select>
             </div>
 
@@ -632,9 +635,41 @@
     let currentTab = 'client';
     let pollInterval = null;
 
+    // Audit D (2026-12-09): lucide comes from a CDN (unpkg). If that
+    // request fails on the phone, `lucide` is undefined and every
+    // unguarded createIcons() call threw a ReferenceError — which
+    // broke checkAuth() (login never started) and switchTab() /
+    // renderTasks() (tasks never loaded). Icons are decoration; the
+    // app must work without them.
+    function refreshIcons() {
+      if (window.lucide && typeof lucide.createIcons === 'function') {
+        lucide.createIcons();
+      }
+    }
+
+    // Audit D (2026-12-09): deleteSquad() called showToast(), which
+    // never existed — a successful delete threw ReferenceError before
+    // the task list refreshed, so the squad stayed on screen.
+    function showToast(msg, kind) {
+      let el = document.getElementById('gojo-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'gojo-toast';
+        el.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:100;'
+          + 'padding:10px 16px;border-radius:12px;font-size:13px;font-weight:700;color:#fff;'
+          + 'background:#0f172a;box-shadow:0 10px 30px -10px rgba(0,0,0,.7);max-width:90vw;text-align:center;';
+        document.body.appendChild(el);
+      }
+      el.style.background = kind === 'error' ? '#be123c' : '#059669';
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
     // Initialize App
     document.addEventListener('DOMContentLoaded', () => {
-      lucide.createIcons();
+      refreshIcons();
       checkAuth();
     });
 
@@ -648,6 +683,9 @@
               currentUser = data.user;
               onLoginSuccess();
             } else {
+              // Stale token (expired / revoked): drop it so the next
+              // load does not retry the same dead token forever.
+              localStorage.removeItem('gojo_token');
               showAuthView();
             }
           })
@@ -721,10 +759,18 @@
     }
 
     function logout() {
-      localStorage.removeItem('gojo_token');
-      currentUser = null;
-      if (pollInterval) clearInterval(pollInterval);
-      location.reload();
+      // Audit D (2026-12-09): logout used to only clear localStorage —
+      // the server session token stayed valid for its full 7 days, so
+      // anyone with the token could keep using the account. Revoke it
+      // server-side first; the local cleanup runs either way.
+      fetch('/api/auth/logout', { method: 'POST', headers: getTokenHeader() })
+        .catch(() => {})
+        .finally(() => {
+          localStorage.removeItem('gojo_token');
+          currentUser = null;
+          if (pollInterval) clearInterval(pollInterval);
+          location.reload();
+        });
     }
 
     function showAuthView() {
@@ -769,7 +815,7 @@
           }
         }
       });
-      lucide.createIcons();
+      refreshIcons();
 
       if (tab === 'client') loadClientTasks();
       if (tab === 'admin' && isAdmin) loadAdminData();
@@ -836,7 +882,7 @@
       btn.disabled = true;
       btn.className = 'w-full py-2.5 bg-slate-200 text-slate-400 font-bold rounded-xl text-sm transition cursor-not-allowed';
       btn.innerText = 'Generating Squad & Joining Guild...';
-      lucide.createIcons();
+      refreshIcons();
     }
 
     function closeLaunchProgressModal() {
@@ -899,7 +945,7 @@
             const guildStep = document.getElementById('modal-guild-step');
             guildStep.className = 'p-3 rounded-xl border border-emerald-200 bg-emerald-50 flex items-center space-x-3 text-xs';
             document.getElementById('modal-guild-icon').className = 'p-1.5 bg-emerald-100 text-emerald-700 rounded-lg';
-            document.getElementById('modal-guild-status').innerText = `✅ Join requests dispatched to Guild ${guildId} (Status: 200 OK)`;
+            document.getElementById('modal-guild-status').innerText = `Join requests dispatched to Guild ${guildId}`;
           }
 
           // Update Matchmaker status
@@ -914,7 +960,7 @@
             btn.disabled = false;
             btn.className = 'w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm transition shadow-lg shadow-emerald-200 cursor-pointer flex items-center justify-center space-x-2';
             btn.innerHTML = '<span>View Live Squad in Monitor</span><i data-lucide="arrow-right" class="w-4 h-4"></i>';
-            lucide.createIcons();
+            refreshIcons();
 
             clearInterval(launchPollTimer);
             loadClientTasks();
@@ -950,6 +996,15 @@
       }
     }
 
+    // Audit D (2026-12-09) — squad cards show only measured values.
+    // The server returns null / "unknown" for ping, packets and
+    // homer_skill because none of them is measured anywhere (audit
+    // M8); this card used to fall back to invented constants, and
+    // the roster used to print a hardcoded level/HP and a movement
+    // line that claimed a pattern no code measures. accounts_json has
+    // no HP field, and level only exists for BR-generated bots (CS
+    // rosters carry uid + name only), so the card shows the real level
+    // when present and nothing otherwise, and only the squad's real status.
     function renderTasks(tasks) {
       const container = document.getElementById('tasks-list');
       // Hide failed tasks from active monitor as requested
@@ -960,7 +1015,7 @@
             <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-50"></i>
             No active squads running. Fill in the form and launch a squad, or check Squad History!
           </div>`;
-        lucide.createIcons();
+        refreshIcons();
         return;
       }
 
@@ -1021,15 +1076,12 @@
                 ${isRunning ? '<span class="block text-[10px] font-bold text-amber-600">24H limit: ' + formatDuration(telem.remaining_seconds) + ' left</span>' : ''}
               </div>
               <div>
-                <span class="text-slate-400 block text-[10px] uppercase font-bold">Homer Drone</span>
-                <span class="font-bold text-slate-800 text-xs flex items-center gap-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                  Active (5506)
-                </span>
+                <span class="text-slate-400 block text-[10px] uppercase font-bold">Homer Skill (5506)</span>
+                <span class="font-bold text-slate-800 text-xs">${telem.homer_skill || 'unknown'}</span>
               </div>
               <div>
                 <span class="text-slate-400 block text-[10px] uppercase font-bold">Game Stream</span>
-                <span class="font-mono text-slate-700 text-xs">${telem.ping_ms || 36}ms • ${telem.packets || 380} pkts</span>
+                <span class="font-mono text-slate-700 text-xs">${(telem.ping_ms == null && telem.packets == null) ? 'not measured' : ((telem.ping_ms == null ? '—' : telem.ping_ms + 'ms') + ' • ' + (telem.packets == null ? '—' : telem.packets + ' pkts'))}</span>
               </div>
             </div>
 
@@ -1038,7 +1090,6 @@
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between text-[11px] font-bold text-slate-500 px-0.5">
                   <span>SQUAD ROSTER (4 IN-GAME BOTS)</span>
-                  <span class="text-indigo-600 font-semibold">${t.mode === 'CS' ? 'CS replay delay 10-20s' : '1.2s Fast Auto-Queue Enabled'}</span>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   ${accounts.map((a, idx) => `
@@ -1052,11 +1103,10 @@
                       </div>
                       <div class="flex justify-between items-center text-[10px] text-slate-400 font-mono">
                         <span>UID: ${a.uid || '---'}</span>
-                        <span class="text-slate-600 font-semibold">Lvl 2 • 200HP</span>
+                        ${a.level != null ? `<span class="text-slate-600 font-semibold">Lvl ${a.level}</span>` : ''}
                       </div>
                       <div class="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded flex items-center justify-between">
-                        <span>Movement: Circling</span>
-                        <span class="font-bold">⚡ Active</span>
+                        <span>${isRunning ? 'Squad running' : 'Squad ' + t.status}</span>
                       </div>
                     </div>
                   `).join('')}
@@ -1084,7 +1134,7 @@
           </div>
         `;
       }).join('');
-      lucide.createIcons();
+      refreshIcons();
     }
 
     async function deleteSquad(taskId) {
@@ -1183,7 +1233,7 @@
             </div>
           `;
         }).join('');
-        lucide.createIcons();
+        refreshIcons();
       } catch (e) {
         listEl.innerHTML = '<div class="text-center py-4 text-rose-500 text-xs">Failed to load history</div>';
       }
@@ -1387,21 +1437,29 @@
         headers: getTokenHeader(),
         body: JSON.stringify({ tokens: num })
       })
-      .then(r => r.json())
-      .then(() => loadAdminData())
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Set failed (' + r.status + ')'));
+        loadAdminData();
+      })
       .catch(err => alert("Operation failed: " + err.message));
     }
 
     function adminResetPasswordPrompt(userId, username) {
       const newPass = prompt(`Enter new password for ${username}:`);
-      if (!newPass || newPass.trim().length < 4) return alert("Password must be at least 4 chars");
+      // Audit D (2026-12-09): was "at least 4 chars" but the server
+      // requires 8 (both dashboards) — and the old code alerted
+      // "Password reset" even when the server refused, because it
+      // never looked at the response status.
+      if (!newPass || newPass.trim().length < 8) return alert("Password must be at least 8 chars");
       fetch('/api/admin/user/' + userId + '/reset-password', {
         method: 'POST',
         headers: getTokenHeader(),
         body: JSON.stringify({ new_password: newPass.trim() })
       })
-      .then(r => r.json())
-      .then(data => {
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Reset failed (' + r.status + ')'));
         alert(data.message || 'Password reset');
       })
       .catch(err => alert("Password reset failed: " + err.message));
@@ -1427,8 +1485,11 @@
         headers: getTokenHeader(),
         body: JSON.stringify({ delta })
       })
-      .then(r => r.json())
-      .then(() => loadAdminData())
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Adjust failed (' + r.status + ')'));
+        loadAdminData();
+      })
       .catch(err => alert("Adjust tokens failed: " + err.message));
     }
 
@@ -1438,8 +1499,11 @@
         method: 'DELETE',
         headers: getTokenHeader()
       })
-      .then(r => r.json())
-      .then(() => loadAdminData())
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Delete failed (' + r.status + ')'));
+        loadAdminData();
+      })
       .catch(err => alert("Delete user failed: " + err.message));
     }
 
@@ -1454,15 +1518,17 @@
         headers: getTokenHeader(),
         body: JSON.stringify({ count, points_each, prefix })
       })
-      .then(r => r.json())
-      .then(data => {
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Generate failed (' + r.status + ')'));
         if (data.status === 'ok') {
           const codes = data.coupons.map(c => c.code).join('\n');
           document.getElementById('bulk-results-box').classList.remove('hidden');
           document.getElementById('bulk-generated-count').innerText = data.count;
           document.getElementById('bulk-codes-area').value = codes;
         }
-      });
+      })
+      .catch(err => alert("Bulk generate failed: " + err.message));
     }
 
     function copyAllBulkCodes() {

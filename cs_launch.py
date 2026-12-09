@@ -120,18 +120,28 @@ def cs_roster_accounts(region, limit=4, path=None):
     return roster
 
 
-def cs_command(region, guild_id):
+def cs_command(region, guild_id, pause_seconds=0):
     """argv (after sys.executable) that runs the real Squad CS Bot.
 
     --matches 0 = keep playing matches until the runner's own 8h limit
     (skilluse.RUN_TIME_LIMIT); the pipeline monitors the process and
     stops it at the 24h squad deadline or on delete. --clan is always
     passed, so the runner never prompts for a guild id on stdin.
+    --pause-between-matches carries safe mode's pause between matches
+    (reliability audit 2026-12-09); 0 keeps the runner's own 10-20s
+    re-queue delay.
     """
-    return [
+    cmd = [
         "homer_player/skilluse.py",
         "--region", str(region),
         "--squads", "1",
         "--clan", str(guild_id),
         "--matches", "0",
     ]
+    try:
+        pause = int(pause_seconds or 0)
+    except (TypeError, ValueError):
+        pause = 0
+    if pause > 0:
+        cmd += ["--pause-between-matches", str(pause)]
+    return cmd

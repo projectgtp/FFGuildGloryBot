@@ -76,7 +76,8 @@ async def _fetch(guild_id):
     payload = _p.encrypt_req(guild_id)
     for attempt in range(2):
         try:
-            async with httpx.AsyncClient(timeout=15.0) as hc:
+            # Audit B: game traffic goes direct (see equip.py).
+            async with httpx.AsyncClient(timeout=15.0, trust_env=False) as hc:
                 r = await hc.post(
                     f"{base_url}/GetClanMainPageInfo",
                     headers=_p.headers(jwt, base_url), content=payload)

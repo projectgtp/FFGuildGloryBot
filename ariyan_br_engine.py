@@ -579,14 +579,18 @@ def _gen_check_active(uid, pwd):
 
 
 def _gen_save_account(uid, pwd):
+    # Audit A12 (2026-12-09): accounts.json holds uid+password records
+    # — write it encrypted via gojo_storage (AES-256-GCM, atomic,
+    # 0600). Raises RuntimeError without GOJO_STORAGE_KEY: fail fast,
+    # never plaintext. Legacy plaintext files still load.
+    import gojo_storage
     filename = ACCOUNTS_FILE
     accounts = []
     if os.path.exists(filename):
         try:
-            with open(filename, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    accounts = data
+            data = gojo_storage.load_json_file(filename, default=[])
+            if isinstance(data, list):
+                accounts = data
         except Exception:
             accounts = []
     for acc in accounts:
@@ -594,8 +598,7 @@ def _gen_save_account(uid, pwd):
             return
     accounts.append({"uid": str(uid), "password": str(pwd)})
     try:
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump(accounts, f, indent=2)
+        gojo_storage.save_json_file(filename, accounts)
     except Exception as e:
         print(f"  Save error: {e}")
 
@@ -786,8 +789,16 @@ def optimize_udp_socket(sock):
         logger.debug("Suppressed error in ariyan_br_engine.py: %s", _exc)
 
 # =========================== HTTP CLIENT ===========================
-client = httpx.AsyncClient(timeout=10.0,
-    limits=httpx.Limits(max_connections=100, max_keepalive_connections=50))
+try:
+    client = httpx.AsyncClient(timeout=10.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=50))
+except Exception:
+    # Hostile proxy env (e.g. bracketed IPv6 in NO_PROXY) breaks httpx's
+    # env parsing at construction time and would crash this import. Fall
+    # back to a direct client; the normal env path above is unchanged.
+    client = httpx.AsyncClient(timeout=10.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
+        trust_env=False)
 headers = {
     'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
     'Accept': '*/*',

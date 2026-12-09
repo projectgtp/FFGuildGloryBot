@@ -55,6 +55,23 @@ Honest limits — what is NOT here:
     ariyan_br_engine.py), so there is no in-process hook to
     count squad matches automatically yet. The menu offers a
     manual "record matches finished" entry and says so.
+
+Reliability audit 2026-12-09 — the two "setting only" gaps above
+are now closed, so the paragraph above is history, kept for the
+record:
+  * The pause IS enforced now: squad_runner's post-match dwell is
+    max(lobby dwell, effective_pause_seconds()), and the CS
+    runner takes the same pause via --pause-between-matches.
+    Behaviour change, declared: with the default 300s pause a
+    squad waits 5 minutes between matches instead of 5 seconds.
+  * The daily limit IS enforced mid-run now: the BR loop checks
+    it at the top of every round and the CS loop after every
+    counted match, and stops the run (completed, "daily match
+    limit reached") instead of playing past it. The BR counter
+    finally has a real in-process hook: a worker exit code 0
+    (confirmed end) records one finished match; exit 76
+    (local sessions ended, server end unconfirmed) and any
+    nonzero exit do NOT count.
 """
 
 import json
@@ -272,11 +289,43 @@ def capped_hours(requested_hours):
     return float(requested_hours), False
 
 
+def effective_pause_seconds():
+    """Seconds to wait between matches (reliability audit
+    2026-12-09): the configured pause when safe mode is enabled,
+    else 0. The BR runner waits max(lobby dwell, this) after every
+    match; the CS runner takes it as --pause-between-matches."""
+    limits = load_limits()
+    if not limits.get("enabled"):
+        return 0
+    try:
+        return max(0, int(limits["pause_between_matches_sec"]))
+    except (TypeError, ValueError):
+        return int(DEFAULT_LIMITS["pause_between_matches_sec"])
+
+
+def daily_limit_reached():
+    """True when safe mode is on and today's recorded finished
+    matches hit the daily limit (reliability audit 2026-12-09).
+    The runners check this mid-run and stop instead of playing
+    past the limit. Never raises."""
+    try:
+        limits = load_limits()
+        if not limits.get("enabled"):
+            return False
+        return matches_today() >= int(limits["max_matches_per_day"])
+    except Exception:
+        return False
+
+
 def _bot_uids_from_accounts():
     """Saved bot UIDs from account_bd.json (the file the runner
-    already reads), best effort. No login, no new accounts."""
+    already reads), best effort. No login, no new accounts.
+    Audit A10 (2026-12-09): read through gojo_storage so an encrypted
+    account file still parses (the old raw json.loads failed on
+    encrypted files and silently reported no bots)."""
     try:
-        data = json.loads((ROOT / "account_bd.json").read_text())
+        import gojo_storage
+        data = gojo_storage.load_json_file(ROOT / "account_bd.json", default=[])
         uids = []
         for acc in (data if isinstance(data, list) else []):
             uid = str((acc or {}).get("uid") or "")

@@ -12,8 +12,39 @@ gojo.db
 *.db-journal
 __pycache__/
 *.pyc
+.venv/
+.pytest_cache/
+*.log
 quarantine/
 .env
+# Runtime state written by the runners / Hub / parallel app — never
+# commit. Audit D (2026-12-09): users.json holds PBKDF2 password
+# hashes (ariyan_parallel_app.py), token_bd_new.json holds tokens
+# (gojo_menu.py), and the rest hold accounts, glory, likes, schedule
+# and safe-mode state. None of these is shipped data.
+users.json
+coupons.json
+token_bd_new.json
+devices.json
+glory.json
+glory_history.json
+schedule.json
+guild.json
+character_choice.json
+clan_history.json
+clan_state.json
+clan_tracker.json
+like_history.json
+like_pool.json
+like_targets.json
+safe_mode.json
+safe_mode_usage.json
+running_accounts.json
+used_accounts.json
+cache.json
+commands_squad_*.json
+daily_reports/
+backups/
 # Captured protocol/credential material - never commit (audit H14).
 # MAJOR_LOGIN_RBC.json (captured MajorLogin request/response with an
 # Authorization field) was deleted from the tree 2026-12-08; these

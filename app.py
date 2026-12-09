@@ -88,7 +88,13 @@ def ensure_requirements():
     missing = _missing_requirements(requirements_file)
     if not missing:
         return
-    optional = {"psutil", "pydantic", "cryptography", "pytest"}
+    # Audit B (2026-12-09): fastapi/uvicorn are web-dashboard-only —
+    # the CLI (this file) never imports them, and main.py --web already
+    # falls back to the Flask dashboard when FastAPI is missing. They
+    # must not hard-fail `main.py --cli` on Termux, where they cannot
+    # be pip-installed (pydantic-core needs Rust).
+    optional = {"psutil", "pydantic", "cryptography", "pytest",
+                "fastapi", "uvicorn"}
     required = [m for m in missing if m not in optional]
     for _pkg in missing:
         if _pkg in optional:
@@ -274,6 +280,11 @@ def _save_rotation(data):
     with _ROTATION_LOCK:
         tmp = DEVICE_ROTATION_FILE.with_suffix('.tmp')
         tmp.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        try:
+            # Device ids are per-account fingerprints: keep the file private.
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, DEVICE_ROTATION_FILE)
 
 
@@ -312,6 +323,27 @@ class LoginFailure(RuntimeError):
 
 
 async def login(rec, device_id=None, device_profile=None, reported_ip=None, force_fresh=False):
+    # Audit B (2026-12-09): match_device()/match_profile()/
+    # match_reported_ip() existed to keep one device id, one device
+    # profile and one reported IP stable per account — but NOTHING
+    # called them, so every login generated a fresh random device id
+    # (nggl_core.get_payload: "Google|<uuid4>") and a fresh default
+    # IP. A bot that looks like a brand-new device on every login is
+    # the opposite of the design. Resolve the stable values here, at
+    # the one login choke point, so every caller (squad runner, CLI
+    # join, parallel squads) gets them. Behaviour change, declared:
+    # bots now present the SAME device id/profile/IP on every login
+    # for an account (stored in device_rotation.json, 0600) instead
+    # of a fresh random device each time. Explicit device args still
+    # win. If the rotation store is unreadable, fall back to the old
+    # fresh-device login rather than failing the login.
+    if device_id is None and device_profile is None and reported_ip is None:
+        try:
+            device_id = match_device(rec)
+            device_profile = match_profile(rec)
+            reported_ip = match_reported_ip(rec)
+        except Exception:
+            device_id = device_profile = reported_ip = None
     region=(rec.get('region') or 'IND').upper()
     if rec.get('uid') and (rec.get('pass') or rec.get('password')):
         if device_id is None and device_profile is None and reported_ip is None and not force_fresh:

@@ -14,6 +14,23 @@ file is read and deleted by the worker, so each command is delivered
 at most once. Only the latest command is kept — writing a new one
 replaces a pending one.
 
+Reliability audit 2026-12-09 — three delivery holes, all fixed here:
+  * Drain race: drain used to read the file, then unlink it. A
+    command written between the read and the unlink was deleted
+    unread — lost. Drain now claims the file first with an atomic
+    os.replace() to a unique name, then reads the claim: a command
+    written after the claim lands in a fresh file and survives.
+  * One bot only: four bot loops poll the same file, so only the
+    first poller ever saw a command (br_engine now fans a drained
+    record out to all four loops in-process). Each record carries a
+    unique "id" so the fan-out can apply it exactly once per loop.
+  * Stale commands: a command file left behind by a crashed worker
+    used to be picked up by the NEXT round's worker (same squad
+    number) — a round-1 "pause" pausing round 2. Records older
+    than MAX_COMMAND_AGE_SECONDS (300) are now dropped on drain.
+    A command is also dropped when its file is replaced by a newer
+    one before any worker polls (latest wins, unchanged).
+
 Commands (the five the worker understands):
   pause          — life.gate.pause(): movement + skill sends stop.
                    The gate is the same one death/knock already use.
@@ -59,12 +76,17 @@ the worker can both import this module safely.
 
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
 COMMANDS = ("pause", "resume", "cast_homer_now", "follow_leader", "fire")
+
+# A pending command older than this is stale (crashed worker, next
+# round's worker must not inherit it) and is dropped on drain.
+MAX_COMMAND_AGE_SECONDS = 300
 
 _MIN_SQUAD = 1
 _MAX_SQUAD = 1_000_000
@@ -98,8 +120,14 @@ def write_command(squad_no, command, root=None):
     if command not in COMMANDS:
         raise ValueError(f"unknown command: {command!r} (want one of {COMMANDS})")
     path = command_path(squad_no, root=root)
-    payload = {"command": command, "at": int(time.time())}
-    tmp = path.with_suffix(".json.tmp")
+    # Unique id per write: the worker fans one record out to all four
+    # bot loops in-process, and each loop applies each id once.
+    payload = {"command": command, "at": int(time.time()),
+               "id": secrets.token_hex(8)}
+    # Unique tmp name: the old fixed ".json.tmp" name let two
+    # concurrent writers clobber each other's tmp file.
+    tmp = path.with_name(
+        f".commands_squad_{squad_no}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(json.dumps(payload))
@@ -116,24 +144,41 @@ def write_command(squad_no, command, root=None):
     return command
 
 
-def drain_commands(squad_no, root=None):
+def drain_command_records(squad_no, root=None, max_age_seconds=None):
     """Read and delete the pending command file. Never raises.
 
-    Returns a list with 0 or 1 valid commands. A missing file means
-    no command. A corrupt file or an unknown command is dropped.
+    Returns a list with 0 or 1 full records (dicts with "command",
+    "at" and "id"). A missing file means no command. A corrupt file,
+    an unknown command, or a record older than max_age_seconds
+    (default MAX_COMMAND_AGE_SECONDS) is dropped.
+
+    Atomic claim: the file is os.replace()'d to a unique name
+    before it is read, so a command written after the claim lands
+    in a fresh file and is never deleted unread (the old
+    read-then-unlink order lost exactly that command).
     """
+    if max_age_seconds is None:
+        max_age_seconds = MAX_COMMAND_AGE_SECONDS
     try:
         path = command_path(squad_no, root=root)
     except ValueError:
         return []
+    claim = path.with_name(
+        f".commands_squad_{squad_no}.claim.{os.getpid()}."
+        f"{secrets.token_hex(4)}")
     try:
-        raw = path.read_text(encoding="utf-8")
+        os.replace(path, claim)
     except OSError:
         return []
     try:
-        os.unlink(path)
+        raw = claim.read_text(encoding="utf-8")
     except OSError:
-        pass
+        return []
+    finally:
+        try:
+            os.unlink(claim)
+        except OSError:
+            pass
     try:
         data = json.loads(raw)
     except (ValueError, TypeError):
@@ -141,7 +186,27 @@ def drain_commands(squad_no, root=None):
     if not isinstance(data, dict):
         return []
     command = data.get("command")
-    return [command] if command in COMMANDS else []
+    if command not in COMMANDS:
+        return []
+    try:
+        age = time.time() - float(data.get("at") or 0)
+    except (TypeError, ValueError):
+        return []
+    if age < 0 or age > max_age_seconds:
+        return []
+    return [data]
+
+
+def drain_commands(squad_no, root=None):
+    """Read and delete the pending command file. Never raises.
+
+    Returns a list with 0 or 1 valid commands. A missing file means
+    no command. A corrupt file, an unknown command, or a stale
+    record is dropped. See drain_command_records() for the full
+    records (with the unique id the worker fan-out needs).
+    """
+    return [r["command"]
+            for r in drain_command_records(squad_no, root=root)]
 
 
 def clear_commands(squad_no, root=None):

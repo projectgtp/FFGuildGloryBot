@@ -209,23 +209,30 @@ def _load_saved_accounts(region, count=4):
     return out
 
 
-def _stop_worker(task_id):
+async def _stop_worker(task_id):
     info = squad_runner.TELEMETRY.get("running_tasks", {}).get(task_id) or {}
     proc = info.get("proc")
     if proc is not None:
         try:
             if proc.returncode is None:
                 proc.terminate()
-                time.sleep(0.3)
+                await asyncio.sleep(0.3)
                 if proc.returncode is None:
                     proc.kill()
+            # Reliability audit 2026-12-09: wait() after the kill so
+            # the child is reaped, not left a zombie.
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                except Exception:
+                    pass
         except Exception:
             pass
 
 
 async def _stop_squad(task_id, runner):
     squad_runner.CANCELLED_TASKS.add(task_id)
-    _stop_worker(task_id)
+    await _stop_worker(task_id)
     try:
         await asyncio.wait_for(asyncio.shield(runner), timeout=10.0)
     except (asyncio.TimeoutError, asyncio.CancelledError):

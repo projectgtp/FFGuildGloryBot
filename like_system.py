@@ -121,18 +121,22 @@ async def refresh_token(account, region="BD"):
 
 
 def load_pool(path):
-    if os.path.exists(path):
-        with open(path) as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    return []
+    # Audit A3 (2026-12-09): the pool holds game JWTs + uid/password
+    # records, so it is stored encrypted via gojo_storage
+    # (AES-256-GCM, atomic, 0600) — never plaintext. Legacy plaintext
+    # pool files still load (one-time migration); an encrypted file
+    # without GOJO_STORAGE_KEY raises instead of silently returning
+    # an empty pool.
+    import gojo_storage
+    data = gojo_storage.load_json_file(path, default=[])
+    return data if isinstance(data, list) else []
 
 
 def save_pool(path, pool):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(pool, f)
-    os.replace(tmp, path)
+    # Audit A3: always encrypted at rest; raises RuntimeError without
+    # GOJO_STORAGE_KEY — fail fast, never write a plaintext pool.
+    import gojo_storage
+    gojo_storage.save_json_file(path, pool)
 
 
 async def cmd_create(args):

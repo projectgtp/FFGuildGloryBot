@@ -3,13 +3,10 @@
 # TEA-CBC + USE_ACTIVE_SKILL (cmd 248) + role equip
 # ============================================================
 import asyncio
-import math
 import random
 import struct
 import socket
-import time
-import aiohttp
-from typing import Optional, Dict, List, Tuple
+from typing import Optional
 
 # ------------------------------------------------------------------ #
 #  TEA-CBC
@@ -130,14 +127,6 @@ def tea_encode(payload: bytes, key: bytes) -> bytes:
     if not key or len(key) != 16:
         raise ValueError("tea_encode requires a 16-byte key")
     return _tea_cbc_encrypt(_oicq_pad(payload), key)
-
-
-def tea_decode(data: bytes, key: bytes) -> Optional[bytes]:
-    if not key or len(key) != 16:
-        return None
-    if len(data) < 8 or len(data) % 8 != 0:
-        return None
-    return _oicq_unpad(_tea_cbc_decrypt(data, key))
 
 
 # ------------------------------------------------------------------ #
@@ -335,97 +324,3 @@ except ImportError:
         BRIGHT = ""
 
 
-# ------------------------------------------------------------------ #
-#  NEWBIE ROLES — FIXED (body validation added)
-# ------------------------------------------------------------------ #
-async def get_newbie_roles(jwt_token: str, server_url: str,
-                           release_version: str,
-                           encrypt_aes_fn, create_proto_fn) -> bool:
-    try:
-        url = f"{server_url}/GiveAccountNewbieRoles"
-        fields = {"1": 1}
-        proto_bytes = create_proto_fn(fields).hex()
-        payload = bytes.fromhex(encrypt_aes_fn(proto_bytes))
-        host = server_url.replace("https://", "").replace("http://", "").split("/")[0]
-        headers = {
-            "authorization":   f"Bearer {jwt_token}",
-            "host":            host,
-            "x-ga":            "v1 1",
-            "content-type":    "application/x-www-form-urlencoded",
-            "accept-encoding": "deflate, gzip",
-            "releaseversion":  release_version,
-            "user-agent":      "UnityPlayer/2022.3.47f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
-            "accept":          "*/*",
-            "x-unity-version": "2022.3.47f1",
-        }
-        timeout = aiohttp.ClientTimeout(total=6)
-        async with aiohttp.ClientSession(timeout=timeout) as sess:
-            async with sess.post(url, headers=headers, data=payload) as resp:
-                body = await resp.read()
-                if resp.status == 200:
-                    print(f"{_Style.BRIGHT}{_Fore.GREEN}[ROLE] GiveNewbieRoles OK")
-                    return True
-                print(f"{_Style.BRIGHT}{_Fore.RED}[ROLE] GiveNewbieRoles FAILED {resp.status} — {body[:200]}")
-                return False
-    except asyncio.TimeoutError:
-        print("[ROLE] GiveNewbieRoles TIMEOUT")
-        return False
-    except Exception as e:
-        print(f"[ROLE] GiveNewbieRoles err: {e}")
-        return False
-
-
-async def set_newbie_roles(jwt_token: str, server_url: str,
-                           release_version: str,
-                           encrypt_aes_fn, create_proto_fn) -> bool:
-    try:
-        url = f"{server_url}/SelectPresetLoadout"
-        fields = {
-            "1": {"1": 102000037},
-            "2": {"1": 102000037, "2": 50462976,
-                  "3": 414929892933512066, "4": 0},
-            "6": {"1": {"1": 1, "2": 102000037,
-                        "3": {"1": 3, "2": SKILL_HOMOR},
-                        "6": "PRESET 1", "7": 1}},
-            "11": 1,
-        }
-        proto_bytes = create_proto_fn(fields).hex()
-        payload = bytes.fromhex(encrypt_aes_fn(proto_bytes))
-        host = server_url.replace("https://", "").replace("http://", "").split("/")[0]
-        headers = {
-            "authorization":   f"Bearer {jwt_token}",
-            "host":            host,
-            "x-ga":            "v1 1",
-            "content-type":    "application/x-www-form-urlencoded",
-            "accept-encoding": "deflate, gzip",
-            "releaseversion":  release_version,
-            "user-agent":      "UnityPlayer/2022.3.47f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
-            "accept":          "*/*",
-            "x-unity-version": "2022.3.47f1",
-        }
-        timeout = aiohttp.ClientTimeout(total=6)
-        async with aiohttp.ClientSession(timeout=timeout) as sess:
-            async with sess.post(url, headers=headers, data=payload) as resp:
-                body = await resp.read()
-                if resp.status == 200:
-                    print(f"{_Style.BRIGHT}{_Fore.GREEN}[ROLE] SelectPreset OK (skill={SKILL_HOMOR})")
-                    return True
-                print(f"{_Style.BRIGHT}{_Fore.RED}[ROLE] SelectPreset FAILED {resp.status} — {body[:200]}")
-                return False
-    except asyncio.TimeoutError:
-        print("[ROLE] SelectPreset TIMEOUT")
-        return False
-    except Exception as e:
-        print(f"[ROLE] SelectPreset err: {e}")
-        return False
-
-
-async def init_homor_roles(jwt_token: str, server_url: str,
-                           release_version: str,
-                           encrypt_aes_fn, create_proto_fn) -> bool:
-    ok1 = await get_newbie_roles(jwt_token, server_url, release_version,
-                                 encrypt_aes_fn, create_proto_fn)
-    await asyncio.sleep(0.4)
-    ok2 = await set_newbie_roles(jwt_token, server_url, release_version,
-                                 encrypt_aes_fn, create_proto_fn)
-    return ok1 and ok2

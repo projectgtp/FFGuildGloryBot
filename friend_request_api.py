@@ -82,7 +82,9 @@ async def confirm_friend_request(target_id, account_data, tag="MAIN"):
             "x-unity-version": "2022.3.47f1",
         }
         # Do not forward a bearer token to an unverified endpoint or redirect.
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as session:
+        # Audit B: game traffic goes direct (see equip.py) — never via
+        # a host proxy env, which can raise InvalidURL at construction.
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False) as session:
             response = await session.post(url, headers=headers, content=payload)
         if response.status_code == 200 and response.content:
             return True

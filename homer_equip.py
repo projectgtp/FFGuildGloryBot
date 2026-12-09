@@ -161,7 +161,8 @@ async def equip_homer(ad, server_url, client_factory=httpx.AsyncClient, *,
         except Exception as e:
             result['errors']['equip_workflow'] = str(e)
 
-    async with client_factory(verify=True, timeout=6.0, follow_redirects=False) as client:
+    async with client_factory(verify=True, timeout=6.0, follow_redirects=False,
+                               trust_env=False) as client:
         async def post(path, wire):
             body = encrypt(wire)
             try:

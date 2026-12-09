@@ -23,6 +23,7 @@ its path. load_daily_report(date) reads a saved report back
 """
 
 import json
+import re
 from datetime import date as _date, datetime, timezone
 from pathlib import Path
 
@@ -84,6 +85,11 @@ def _matches_part():
             "matches": stats.get("matches", 0),
             "finished": stats.get("done", 0),
             "failed": stats.get("failed_total", 0),
+            # Audit B: exit 76 means the match ended WITHOUT server
+            # confirmation — neither finished nor failed. Surface it,
+            # or played != finished + failed and the unconfirmed
+            # matches silently vanish from the report.
+            "unconfirmed": stats.get("unconfirmed_total", 0),
             "rounds": stats.get("rounds", 0),
             "bots": stats.get("bots", []),
             "in_match": stats.get("in_match", {}),
@@ -142,6 +148,11 @@ def render_markdown(report):
                      f"played, {m['finished']} finished, "
                      f"{m['failed']} failed, "
                      f"{m['rounds']} round(s) started.")
+        if m.get("unconfirmed"):
+            lines.append(f"{m['unconfirmed']} match(es) ended without "
+                         f"server confirmation (exit 76) — glory "
+                         f"for these is unconfirmed, not counted "
+                         f"as finished or failed.")
         if m["bots"]:
             lines.append("Bots: " + ", ".join(m["bots"]))
     lines.append("")
@@ -168,6 +179,11 @@ def load_daily_report(day=None):
     """The saved report text for a date, or None when none was
     saved. Never raises."""
     day = day or _date.today().isoformat()
+    # Audit A9 (2026-12-09): `day` is interpolated into the filename,
+    # so a value like "../../x" used to escape REPORT_DIR. Only an
+    # ISO date is accepted; anything else reads nothing.
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return None
     try:
         return (REPORT_DIR / f"report-{day}.md").read_text()
     except Exception:

@@ -62,13 +62,17 @@ STATIC_DIR = ROOT / "static"
 
 
 # --- CORS (same policy as the FastAPI version) ---
+# Audit A5 (2026-12-09): the old fallback reflected ALLOWED_ORIGINS[0]
+# as Access-Control-Allow-Origin for ANY origin — a cross-origin page
+# got a seemingly-valid CORS response for an origin it did not come
+# from. Now an unlisted origin gets no ACAO header at all (browser
+# blocks the read), and preflight answers carry the same headers.
 @app.after_request
 def _cors(resp):
     origin = request.headers.get("Origin", "")
     if origin in ALLOWED_ORIGINS:
         resp.headers["Access-Control-Allow-Origin"] = origin
-    else:
-        resp.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGINS[0]
+        resp.headers["Vary"] = "Origin"
     resp.headers["Access-Control-Allow-Methods"] = "*"
     resp.headers["Access-Control-Allow-Headers"] = "*"
     return resp
@@ -77,7 +81,14 @@ def _cors(resp):
 @app.before_request
 def _cors_preflight():
     if request.method == "OPTIONS":
-        return Response(status=200)
+        resp = Response(status=200)
+        origin = request.headers.get("Origin", "")
+        if origin in ALLOWED_ORIGINS:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Vary"] = "Origin"
+        resp.headers["Access-Control-Allow-Methods"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "*"
+        return resp
 
 
 # --- Errors (FastAPI returns {"detail": ...}) ---
@@ -153,7 +164,33 @@ def _check_action_rate_limit(client_ip, action_key, max_calls, window_seconds):
 
 
 def _client_ip():
+    # Audit A6 (2026-12-09): behind a Cloudflare tunnel every request
+    # arrives from 127.0.0.1, so remote_addr alone makes the login
+    # lockout (and every per-IP limiter) global — 5 failed logins by
+    # anyone would lock out everyone. Honor X-Forwarded-For ONLY when
+    # WEB_TRUST_PROXY=1 (the operator runs behind a trusted proxy);
+    # otherwise the direct peer address is the only trustworthy one.
+    # Only the first (client) entry is used, and only when it looks
+    # like an IP literal.
+    if os.environ.get("WEB_TRUST_PROXY", "0").strip() == "1":
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if re.match(r"^[0-9a-fA-F:.]{3,45}$", first):
+                return first
     return request.remote_addr or "unknown"
+
+
+def _bearer_token():
+    """Parse an Authorization header: strip a single leading
+    'Bearer ' prefix (case-insensitive) instead of replacing every
+    occurrence of the string anywhere in the token (audit A7)."""
+    authorization = request.headers.get("Authorization")
+    if not authorization:
+        return None
+    if authorization[:7].lower() == "bearer ":
+        return authorization[7:].strip()
+    return authorization.strip()
 
 
 def check_login_rate_limit(client_ip):
@@ -208,11 +245,10 @@ def _validate_launch_request(body):
 
 # --- Auth (same as web_server.py get_current_user / require_admin) ---
 def get_current_user():
-    authorization = request.headers.get("Authorization")
-    if not authorization:
+    token = _bearer_token()
+    if not token:
         raise ApiError(401, "Missing Authorization Header")
-    token = authorization.replace("Bearer ", "").strip()
-    if not token or len(token) < 16:
+    if len(token) < 16:
         raise ApiError(401, "Invalid session token")
     user = db.get_user_by_session_token(token)
     if user:
@@ -231,6 +267,25 @@ def require_admin():
 
 def _body():
     return request.get_json(silent=True) or {}
+
+
+def _as_int(body, key, default=None, minimum=None, maximum=None):
+    """Strict int from a JSON body (audit A8): the old code passed raw
+    JSON values into db.* (delta/tokens/count), so a missing, string,
+    or huge value 500'd the route or, for bulk coupons, let one admin
+    call mint an unbounded number of coupons. Returns the int, or
+    raises ApiError(400) for a missing / non-int / out-of-range value
+    (or the default when one is given and the key is absent)."""
+    value = body.get(key, default)
+    if value is None:
+        raise ApiError(400, f"{key} is required and must be an integer")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError(400, f"{key} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ApiError(400, f"{key} must be at least {minimum}")
+    if maximum is not None and value > maximum:
+        raise ApiError(400, f"{key} must be at most {maximum}")
+    return value
 
 
 def _task_telemetry(tid):
@@ -378,6 +433,19 @@ def launch_squad():
         _ok, _msg, _n = cs_launch.check_cs_prerequisites()
         if not _ok:
             raise ApiError(400, _msg)
+    # Reliability audit 2026-12-09: safe-mode launch gate (recorded
+    # ban, login-failure stop, daily match limit). Termux already
+    # had it; the web launches never checked it. A safe_mode failure
+    # must never break a launch by itself, so errors fall through.
+    try:
+        import safe_mode
+        _gate_ok, _gate_why = safe_mode.can_start()
+        if not _gate_ok:
+            raise ApiError(400, _gate_why)
+    except ApiError:
+        raise
+    except Exception:
+        pass
     _check_action_rate_limit(_client_ip(), "launch-squad", 10, 3600)
     fresh_user = db.get_user_by_id(user["id"])
     if fresh_user["tokens"] < 1:
@@ -619,8 +687,12 @@ def admin_decide_purchase(request_id):
 def admin_create_pack():
     admin = require_admin()
     body = _body()
-    pid = db.create_token_pack(body.get("name"), body.get("tokens"),
-                               body.get("price_bdt") or 0)
+    name = (body.get("name") or "").strip()
+    if not name or len(name) > 64:
+        raise ApiError(400, "Pack name is required (max 64 chars)")
+    pid = db.create_token_pack(name,
+                               _as_int(body, "tokens", minimum=1, maximum=100000),
+                               _as_int(body, "price_bdt", default=0, minimum=0, maximum=1000000000))
     return jsonify({"status": "ok", "pack_id": pid})
 
 
@@ -636,7 +708,7 @@ def admin_adjust_tokens(user_id):
     target_user = db.get_user_by_id(user_id)
     if not target_user:
         raise ApiError(404, "User not found")
-    updated = db.update_user_tokens(user_id, _body().get("delta"))
+    updated = db.update_user_tokens(user_id, _as_int(_body(), "delta", minimum=-1000000, maximum=1000000))
     return jsonify({"status": "ok", "user": updated})
 
 
@@ -646,7 +718,7 @@ def admin_set_tokens(user_id):
     target_user = db.get_user_by_id(user_id)
     if not target_user:
         raise ApiError(404, "User not found")
-    updated = db.set_user_tokens(user_id, _body().get("tokens"))
+    updated = db.set_user_tokens(user_id, _as_int(_body(), "tokens", minimum=0, maximum=1000000))
     return jsonify({"status": "ok", "user": updated})
 
 
@@ -693,9 +765,11 @@ def admin_get_coupons():
 def admin_bulk_coupons():
     admin = require_admin()
     body = _body()
-    created = db.bulk_create_coupons(body.get("count") if isinstance(body.get("count"), int) else 10,
-                                     body.get("points_each") if isinstance(body.get("points_each"), int) else 5,
-                                     body.get("prefix") or "GOJO",
+    # Audit A8: count was unbounded — one call could mint millions of
+    # coupons (DB bloat / DoS). Cap at 100 per call, 1..10000 points.
+    created = db.bulk_create_coupons(_as_int(body, "count", default=10, minimum=1, maximum=100),
+                                     _as_int(body, "points_each", default=5, minimum=1, maximum=10000),
+                                     (body.get("prefix") or "GOJO")[:16],
                                      created_by_id=admin["id"])
     return jsonify({"status": "ok", "count": len(created), "coupons": created})
 

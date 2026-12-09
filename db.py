@@ -11,7 +11,7 @@ import hmac
 import secrets
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gojo.db")
 
@@ -260,7 +260,7 @@ def create_user_session(user_id, days=7):
     conn = get_db()
     cursor = conn.cursor()
     token = secrets.token_hex(32)
-    expires_at = (datetime.utcnow() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     cursor.execute("UPDATE users SET session_token = ?, session_expires_at = ? WHERE id = ?", (token, expires_at, user_id))
     conn.commit()
     conn.close()
@@ -272,7 +272,7 @@ def get_user_by_session_token(token):
         return None
     conn = get_db()
     cursor = conn.cursor()
-    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     cursor.execute("""
         SELECT id, username, role, tokens, created_at, session_expires_at 
         FROM users 
@@ -384,7 +384,11 @@ def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode=
         clean_name = guild_name.strip() if guild_name and guild_name.strip() else f"Guild #{clean_gid}"
         _mode = str(mode or "BR").strip().upper()
         if _mode not in ("BR", "CS"):
-            _mode = "BR"
+            # Audit B: never silently turn an unknown mode into BR —
+            # the Step 15 CS→BR fallback was exactly this lie. Both web
+            # launch routes already reject other modes with 400, so a
+            # bad mode reaching here is a caller bug: fail loudly.
+            raise ValueError(f"Unknown squad mode {mode!r} - mode must be BR or CS")
         cursor.execute(
             "INSERT INTO squad_tasks (user_id, region, guild_id, guild_name, mode, status, log_message) "
             "VALUES (?, ?, ?, ?, ?, 'pending', 'Task created in queue')",
@@ -566,7 +570,7 @@ def redeem_coupon_code(code, user_id):
     conn = get_db()
     cursor = conn.cursor()
     clean_code = code.strip().upper()
-    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     # Atomic conditional update prevents race conditions (Issue #24)
     cursor.execute(
@@ -598,7 +602,8 @@ def create_squad_task(user_id, region, guild_id, guild_name="", mode="BR"):
     clean_name = guild_name.strip() if guild_name and guild_name.strip() else f"Guild #{clean_gid}"
     _mode = str(mode or "BR").strip().upper()
     if _mode not in ("BR", "CS"):
-        _mode = "BR"
+        # Audit B: never silently turn an unknown mode into BR (see above).
+        raise ValueError(f"Unknown squad mode {mode!r} - mode must be BR or CS")
     cursor.execute(
         "INSERT INTO squad_tasks (user_id, region, guild_id, guild_name, mode, status, log_message) VALUES (?, ?, ?, ?, ?, 'pending', 'Task created in queue')",
         (user_id, region.upper(), clean_gid, clean_name, _mode)
@@ -623,18 +628,31 @@ def update_squad_guild_name(task_id, guild_name):
 
 
 def update_squad_task(task_id, **kwargs):
+    # Audit A1 (2026-12-09): column names are interpolated into the
+    # UPDATE statement, so only a fixed allowlist may be used — a
+    # caller passing an arbitrary kwarg name could otherwise inject
+    # SQL. All current callers use status / log_message /
+    # accounts_json only; glory_* and guild_name are allowed because
+    # they are real columns a caller may legitimately update.
+    _ALLOWED_COLUMNS = {
+        "status", "log_message", "accounts_json",
+        "glory_start", "glory_current", "glory_gained", "guild_name",
+    }
     conn = get_db()
     cursor = conn.cursor()
     fields = []
     values = []
     for k, v in kwargs.items():
+        if k not in _ALLOWED_COLUMNS:
+            conn.close()
+            raise ValueError(f"update_squad_task: unknown column {k!r}")
         if k == "accounts_json":
             # Audit C10: credentials at rest are encrypted (see helpers
             # above); fails closed without GOJO_STORAGE_KEY.
             v = _encrypt_accounts_json(v)
         fields.append(f"{k} = ?")
         values.append(v)
-    values.append(datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
+    values.append(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
     values.append(task_id)
     query = f"UPDATE squad_tasks SET {', '.join(fields)}, updated_at = ? WHERE id = ?"
     cursor.execute(query, tuple(values))

@@ -19,7 +19,9 @@ if __name__ == '__main__':
     from google_dns import install as _install_google_dns
     _install_google_dns()
 import br_engine as br
-from br_match_deadline import BR_MATCH_FALLBACK_EXIT_CODE, BrMatchDeadlineExpired
+from br_match_deadline import (
+    BR_MATCH_FALLBACK_EXIT_CODE, BR_MATCH_UNCONFIRMED_EXIT_CODE,
+    BrMatchDeadlineExpired)
 from rank_config import require_mode
 
 
@@ -71,6 +73,12 @@ if __name__ == '__main__':
     try:
         payload=json.loads(sys.stdin.readline())
         success=asyncio.run(run(payload))
+        # Reliability audit 2026-12-09: a worker whose local sessions
+        # all ended but which never saw a server-confirmed match end
+        # (cmd103 for every member) exits 76, not 0 — the runner must
+        # not count it as a finished match or log "Match Done".
+        if success and getattr(br, 'LAST_SQUAD_OUTCOME', None) == 'local_sessions_ended_unconfirmed':
+            sys.exit(BR_MATCH_UNCONFIRMED_EXIT_CODE)
         sys.exit(0 if success else 1)
     except KeyboardInterrupt:
         sys.exit(130)

@@ -389,8 +389,16 @@ def fetch_ver_config(initial_version):
     raise RuntimeError(f"ver.php failed: {last}")
 
 
-_login_client = httpx.AsyncClient(timeout=25.0,
-    limits=httpx.Limits(max_connections=100, max_keepalive_connections=50))
+try:
+    _login_client = httpx.AsyncClient(timeout=25.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=50))
+except Exception:
+    # Hostile proxy env (e.g. bracketed IPv6 in NO_PROXY) breaks httpx's
+    # env parsing at construction time and would crash this import. Fall
+    # back to a direct client; the normal env path above is unchanged.
+    _login_client = httpx.AsyncClient(timeout=25.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
+        trust_env=False)
 
 _LOGIN_HEADERS = {
     'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
@@ -2289,14 +2297,27 @@ async def main_async(args):
         if max_matches > 0 and match_no >= max_matches: break
         match_no += 1
         info(f"═══ MATCH #{match_no} ═══")
+        # Reliability audit 2026-12-09: "finished" is printed ONLY
+        # when run_match_once really finished (returned True). The
+        # old code printed it unconditionally — after a crash AND
+        # after a False return (no match started) — and the pipeline
+        # counted both as finished matches in safe_mode.
         try:
-            await run_match_once(logged, match_no)
+            _match_ok = await run_match_once(logged, match_no)
         except Exception as e:
             err(f"match #{match_no} crashed: {e}")
             dbg("ERROR", f"match #{match_no}: {e}\n{traceback.format_exc()}")
-        ok(f"═══ MATCH #{match_no} finished ═══")
+            _match_ok = False
+        if _match_ok:
+            ok(f"═══ MATCH #{match_no} finished ═══")
+        else:
+            err(f"═══ MATCH #{match_no} failed ═══")
         if max_matches > 0 and match_no >= max_matches: break
-        w = random.randint(REPLAY_DELAY_MIN, REPLAY_DELAY_MAX)
+        # Reliability audit 2026-12-09: --pause-between-matches
+        # (safe mode's pause, passed by the pipeline) overrides the
+        # runner's own 10-20s re-queue delay. 0 keeps the old delay.
+        _pause = int(getattr(args, "pause_between_matches", 0) or 0)
+        w = _pause if _pause > 0 else random.randint(REPLAY_DELAY_MIN, REPLAY_DELAY_MAX)
         action(f"waiting {w}s before match #{match_no+1}…")
         await asyncio.sleep(w)
     ok(f"loop finished · {match_no} match(es)")
@@ -2308,6 +2329,10 @@ def main():
     p.add_argument("--squads", type=int, default=1)
     p.add_argument("--clan", default=None)
     p.add_argument("--matches", type=int, default=0)
+    # Reliability audit 2026-12-09: fixed seconds between matches,
+    # set by the pipeline from safe mode's pause_between_matches_sec.
+    # 0 (default) keeps the runner's own 10-20s re-queue delay.
+    p.add_argument("--pause-between-matches", type=int, default=0)
     args = p.parse_args()
     print(f"\n{B}{MG}╔══════════════════════════════════════════════════════╗{R}")
     print(f"{B}{MG}║{R}  {WH}{B}SQUAD CS — FINAL v3 (INSIDE + ORBIT + FAST){R}  {B}{MG}║{R}")

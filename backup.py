@@ -34,12 +34,41 @@ partial backup is refused, never half-restored.
 
 import hashlib
 import json
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BACKUP_ROOT = ROOT / "backups"
+
+# Audit A2 (2026-12-09): backup names and manifest paths are
+# untrusted input — a name like "../../x" or a manifest entry like
+# "../.env" used to escape BACKUP_ROOT / ROOT on restore. Names must
+# match the timestamp format backup_now() produces, and every
+# manifest path must resolve inside its own backup folder (source)
+# and inside ROOT (destination).
+_BACKUP_NAME_RE = re.compile(r"^backup-\d{8}-\d{6}$")
+
+
+def _safe_backup_folder(name):
+    """Resolve a backup name to a folder strictly inside BACKUP_ROOT."""
+    if not isinstance(name, str) or not _BACKUP_NAME_RE.match(name):
+        raise ValueError(f"invalid backup name {name!r} — expected backup-YYYYMMDD-HHMMSS")
+    folder = (BACKUP_ROOT / name).resolve()
+    if folder.parent != BACKUP_ROOT.resolve():
+        raise ValueError(f"invalid backup name {name!r}")
+    return folder
+
+
+def _safe_restore_dest(rel):
+    """Resolve a manifest path to a destination strictly inside ROOT."""
+    if not isinstance(rel, str) or not rel or rel.startswith(("/", "\\")):
+        raise ValueError(f"invalid backup path {rel!r}")
+    dest = (ROOT / rel).resolve()
+    if dest != ROOT and ROOT.resolve() not in dest.parents:
+        raise ValueError(f"backup path {rel!r} escapes the project root")
+    return dest
 
 BACKUP_FILES = ["account_bd.json", "like_pool.json",
                 "token_cache.json", "glory_history.json",
@@ -133,7 +162,7 @@ def restore_backup(name, confirm=False):
     if not confirm:
         raise ValueError("restore needs confirm=True — pass it "
                          "explicitly, it is never done by accident")
-    folder = BACKUP_ROOT / name
+    folder = _safe_backup_folder(name)
     manifest = _load_manifest(folder)
     if manifest is None:
         raise ValueError(f"no valid manifest in backup {name!r} — "
@@ -142,15 +171,22 @@ def restore_backup(name, confirm=False):
         if Path(rel).name in REFUSED or rel in REFUSED:
             raise ValueError(f"backup lists a refused file {rel!r} — "
                              "refusing to restore")
-        src = folder / rel
+        # Audit A2: the manifest path must stay inside this backup
+        # folder (source) and inside the project root (destination);
+        # a crafted manifest entry like "../.env" is refused here.
+        src = (folder / rel).resolve()
+        if folder.resolve() not in src.parents:
+            raise ValueError(f"backup path {rel!r} escapes the backup folder — "
+                             "refusing to restore")
+        _safe_restore_dest(rel)
         if not src.exists() or _sha256(src) != info.get("sha256"):
             raise ValueError(f"backup file {rel!r} is missing or "
                              "changed since backup — refusing to "
                              "restore")
     restored = []
     for rel in manifest["files"]:
-        src = folder / rel
-        dest = ROOT / rel
+        src = (folder / rel).resolve()
+        dest = _safe_restore_dest(rel)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
         restored.append(rel)

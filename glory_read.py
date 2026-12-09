@@ -157,7 +157,8 @@ async def main():
     payload = p.encrypt_req(args.guild)
     import httpx
 
-    async with httpx.AsyncClient(timeout=15.0) as hc:
+    # Audit B: game traffic goes direct (see equip.py).
+    async with httpx.AsyncClient(timeout=15.0, trust_env=False) as hc:
         r = await hc.post(f"{base_url}/GetClanMainPageInfo",
                           headers=p.headers(jwt, base_url), content=payload)
     if r.status_code != 200 or len(r.content) < 10:

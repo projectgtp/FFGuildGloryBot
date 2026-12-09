@@ -33,6 +33,79 @@ import skilluse
 import app
 import br_engine
 import homer_config
+from br_match_deadline import (
+    BR_MATCH_FALLBACK_EXIT_CODE, BR_MATCH_UNCONFIRMED_EXIT_CODE)
+
+# Reliability audit 2026-12-09 — worker exit codes, and what the
+# runner may claim about a match from each one:
+#   0  — run_one_squad returned True with a server-confirmed end
+#        (cmd103 for every member). The ONE code that counts as a
+#        finished match.
+#   76 — local sessions ended but the server end is unconfirmed
+#        (br_match_deadline.BR_MATCH_UNCONFIRMED_EXIT_CODE). The
+#        match is NOT counted, and the log must say "unconfirmed",
+#        never "Match Done". Glory is still read from the server
+#        (ticker refresh), never credited from this exit.
+#   75 — the match-end fallback timer expired (server end
+#        unconfirmed, local cleanup done). Not a finished match.
+#   anything else nonzero — the worker failed (login, team, crash).
+#        Not a finished match.
+# Before this fix EVERY worker exit counted as a finished match in
+# safe_mode (and logged "Match Done"), so failed and unconfirmed
+# matches burned the daily limit and looked like played rounds.
+
+
+def classify_worker_exit(rc):
+    """What a br_worker exit code means: "finished", "unconfirmed"
+    or "failed". Only "finished" may be counted as a played match."""
+    if rc == 0:
+        return "finished"
+    if rc == BR_MATCH_UNCONFIRMED_EXIT_CODE:
+        return "unconfirmed"
+    return "failed"
+
+
+def is_cs_match_finished(line):
+    """True only for the CS runner's real success line,
+    "═══ MATCH #N finished ═══". A failed match prints
+    "═══ MATCH #N failed ═══" (skilluse.py) and must not match:
+    the old substring check ("MATCH #" and "finished") would also
+    have matched a "did not finish" wording."""
+    return "MATCH #" in line and " finished " in line
+
+
+def post_match_dwell_seconds():
+    """Seconds to hold between matches (reliability audit
+    2026-12-09): the longer of the squad-lifecycle lobby dwell and
+    safe mode's pause between matches. Safe mode off (or unset)
+    leaves the lifecycle dwell alone."""
+    try:
+        import squad_lifecycle as _lc
+        dwell = _lc.post_match_lobby_seconds()
+    except Exception:
+        dwell = 5
+    try:
+        import safe_mode as _sm
+        dwell = max(dwell, _sm.effective_pause_seconds())
+    except Exception:
+        pass
+    return dwell
+
+
+def effective_stop_seconds():
+    """Run length this pipeline enforces (reliability audit
+    2026-12-09): min(SQUAD_AUTO_STOP_SECONDS, safe mode's
+    max-hours cap). Centralised here so the web launches get the
+    cap too — before this fix only termux_runner applied it and
+    the web path always ran the full 24h."""
+    seconds = SQUAD_AUTO_STOP_SECONDS
+    try:
+        import safe_mode as _sm
+        capped_h, _was = _sm.capped_hours(seconds / 3600.0)
+        seconds = int(capped_h * 3600)
+    except Exception:
+        pass
+    return max(1, int(seconds))
 
 # Global telemetry for live admin dashboard
 CANCELLED_TASKS = set()
@@ -94,7 +167,12 @@ def _trigger_post_match_glory_refresh(guild_id):
 
 
 async def _terminate_running_worker(task_id):
-    """Running br_worker subprocess ko gracefully terminate/kill karo."""
+    """Running br_worker subprocess ko gracefully terminate/kill karo.
+
+    Reliability audit 2026-12-09: always wait() after the kill so
+    the child is reaped — the old code left a zombie behind (the
+    event loop only reaps a subprocess when somebody awaits its
+    wait())."""
     info = TELEMETRY.get("running_tasks", {}).get(task_id) or {}
     proc = info.get("proc")
     if proc is not None:
@@ -104,6 +182,11 @@ async def _terminate_running_worker(task_id):
                 await asyncio.sleep(0.3)
                 if proc.returncode is None:
                     proc.kill()
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                except Exception:
+                    pass
         except Exception:
             pass
     return proc
@@ -222,7 +305,7 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
 
 
 async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
-                           squad_deadline):
+                           squad_deadline, stop_seconds=None):
     """Clash Squad (mode 15) via the real Squad CS Bot — Step 15.
 
     Runs homer_player/skilluse.py ("Squad CS Bot — FINAL v3") as a
@@ -269,7 +352,17 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
     # decoder needs the pure-Python implementation here.
     env = dict(os.environ)
     env.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-    cmd = [sys.executable, "-u"] + cs_launch.cs_command(region, guild_id)
+    # Reliability audit 2026-12-09: safe mode's pause between
+    # matches is passed to the CS runner (--pause-between-matches);
+    # before this fix CS re-queued after its own 10-20s no matter
+    # what the pause setting said.
+    try:
+        import safe_mode as _sm_pause
+        _cs_pause = _sm_pause.effective_pause_seconds()
+    except Exception:
+        _cs_pause = 0
+    cmd = [sys.executable, "-u"] + cs_launch.cs_command(
+        region, guild_id, pause_seconds=_cs_pause)
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(ROOT),
@@ -288,6 +381,7 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
     matches_finished = 0
     auto_stopped = False
     cancelled = False
+    limit_reached = False
     try:
         while True:
             if task_id in CANCELLED_TASKS:
@@ -319,7 +413,7 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                 status="running",
                 log_message=f"[CS R#{matches_finished + 1}] {line[:300]}",
             )
-            if "MATCH #" in line and "finished" in line:
+            if is_cs_match_finished(line):
                 matches_finished += 1
                 if task_id in TELEMETRY["running_tasks"]:
                     TELEMETRY["running_tasks"][task_id]["round"] = (
@@ -330,10 +424,22 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                 except Exception:
                     pass
                 _trigger_post_match_glory_refresh(guild_id)
+                # Reliability audit 2026-12-09: daily match limit,
+                # enforced mid-run — the run stops here instead of
+                # playing past it until the deadline.
+                try:
+                    import safe_mode as _sm2
+                    if _sm2.daily_limit_reached():
+                        limit_reached = True
+                        await _terminate_running_worker(task_id)
+                        break
+                except Exception:
+                    pass
     finally:
         # Safety net: the CS process must be gone before returning.
         # (Delete-squad already terminates it; this covers auto-stop
-        # and the runner exiting on its own.)
+        # and the runner exiting on its own.) Wait after the kill so
+        # no zombie is left behind (reliability audit 2026-12-09).
         try:
             if proc.returncode is None:
                 proc.terminate()
@@ -341,11 +447,30 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                     await asyncio.wait_for(proc.wait(), timeout=5.0)
                 except Exception:
                     proc.kill()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=5.0)
+                    except Exception:
+                        pass
         except Exception:
             pass
 
     if cancelled:
         # Delete-squad removes the task row; leave the status alone.
+        return
+    if limit_reached:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except Exception:
+            pass
+        db.update_squad_task(
+            task_id,
+            status="completed",
+            log_message=(
+                "[Safe mode] Daily match limit reached — Clash Squad "
+                f"run stopped after {matches_finished} match(es) "
+                "today. (Glory: unknown — not measured in this build.)"
+            ),
+        )
         return
     if auto_stopped:
         try:
@@ -356,7 +481,7 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
             task_id,
             status="completed",
             log_message=(
-                "[24H Auto-Stop] 24 hours complete — Clash Squad run "
+                f"[Auto-Stop] {_format_duration(stop_seconds or SQUAD_AUTO_STOP_SECONDS)} complete — Clash Squad run "
                 f"stopped after {matches_finished} match(es). "
                 "(Glory: unknown — not measured in this build.)"
             ),
@@ -368,9 +493,12 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
             rc = await asyncio.wait_for(proc.wait(), timeout=5.0)
         except Exception:
             rc = "?"
+    # Reliability audit 2026-12-09: a nonzero exit is a failure, not
+    # a clean end — the old code marked a crashed runner completed.
+    _cs_status = "completed" if rc == 0 else "failed"
     db.update_squad_task(
         task_id,
-        status="completed",
+        status=_cs_status,
         log_message=(
             f"Clash Squad run ended (exit code {rc}) after "
             f"{matches_finished} match(es). The CS runner stops by "
@@ -384,6 +512,20 @@ async def execute_squad_pipeline(task_id: int):
     """Full real asynchronous squad workflow."""
     task = db.get_squad_task(task_id)
     if not task:
+        return
+
+    # Reliability audit 2026-12-09: re-entry guard. Two concurrent
+    # starts for the same task (launch route + startup resume, or a
+    # double resume) used to run two pipelines for one squad: two
+    # br_worker subprocesses sharing one squad number (one command
+    # file, one UDP log) and double telemetry. resume_all checks
+    # this too, but the guard belongs here, at the single entry
+    # point. The check and the registration below run with no await
+    # between them, so one event loop cannot interleave two starts.
+    if task_id in TELEMETRY["running_tasks"]:
+        logger.warning(
+            "Squad task %s is already running; refusing a second pipeline.",
+            task_id)
         return
 
     region = task["region"]
@@ -400,7 +542,14 @@ async def execute_squad_pipeline(task_id: int):
     TELEMETRY["active_bots"] += 4
     TELEMETRY["guilds_boosted"].add(guild_id)
     squad_started_at = _task_started_at(task)
-    squad_deadline = squad_started_at + SQUAD_AUTO_STOP_SECONDS
+    # Reliability audit 2026-12-09: the effective run length is
+    # min(SQUAD_AUTO_STOP_SECONDS, safe mode's max-hours cap), so
+    # the web launches get the cap too (only termux applied it
+    # before). stop_label is what the auto-stop messages print —
+    # the old hardcoded "24 hours" lied when the cap shortened it.
+    stop_seconds = effective_stop_seconds()
+    stop_label = _format_duration(stop_seconds)
+    squad_deadline = squad_started_at + stop_seconds
 
     TELEMETRY["running_tasks"][task_id] = {
         "task_id": task_id,
@@ -428,7 +577,8 @@ async def execute_squad_pipeline(task_id: int):
             # raise here: the handler below marks the task failed and
             # refunds the token. No BR match is ever started instead.
             await _run_cs_pipeline(
-                task_id, region, guild_id, guild_name, squad_deadline)
+                task_id, region, guild_id, guild_name, squad_deadline,
+                stop_seconds=stop_seconds)
             return
 
         # ══════════════════════════════════════════════════════════
@@ -604,15 +754,33 @@ async def execute_squad_pipeline(task_id: int):
             if fresh_task.get("guild_name"):
                 guild_name = fresh_task["guild_name"]
 
-            # 24-hour auto-stop guard
+            # 24-hour auto-stop guard (length is stop_seconds: the
+            # safe-mode cap may have shortened it — see stop_label).
             remaining = squad_deadline - time.time()
             if remaining <= 0:
                 db.update_squad_task(
                     task_id,
                     status="completed",
-                    log_message="[24H Auto-Stop] 24 hours complete — squad apne aap band ho gaya. (Glory: unknown — not measured in this build.)"
+                    log_message=f"[Auto-Stop] {stop_label} complete — squad apne aap band ho gaya. (Glory: unknown — not measured in this build.)"
                 )
                 break
+
+            # Reliability audit 2026-12-09: daily match limit,
+            # enforced mid-run at the top of every round — the run
+            # stops here instead of playing past it until the
+            # deadline. (The launch gate alone could not stop a run
+            # that was already going.)
+            try:
+                import safe_mode as _sm_lim
+                if _sm_lim.daily_limit_reached():
+                    db.update_squad_task(
+                        task_id,
+                        status="completed",
+                        log_message="[Safe mode] Daily match limit reached — squad stopped. (Glory: unknown — not measured in this build.)"
+                    )
+                    break
+            except Exception:
+                pass
 
             match_round += 1
             # Squad lifecycle (Step 14): True once this round's
@@ -853,36 +1021,54 @@ async def execute_squad_pipeline(task_id: int):
                     db.update_squad_task(
                         task_id,
                         status="completed",
-                        log_message="[24H Auto-Stop] 24 hours complete — running match stop karke squad band kar diya. (Glory: unknown — not measured in this build.)"
+                        log_message=f"[Auto-Stop] {stop_label} complete — running match stop karke squad band kar diya. (Glory: unknown — not measured in this build.)"
                     )
                     break
 
                 rc = await proc.wait()
                 match_ran = True
+                # Reliability audit 2026-12-09: a worker exit is NOT
+                # a finished match by itself. Only exit 0 (confirmed
+                # server end) counts in safe_mode and logs "Match
+                # Done". Exit 76 (local sessions ended, server end
+                # unconfirmed) and any other nonzero exit are logged
+                # honestly and NOT counted — before this fix every
+                # exit, including crashes and the 75 fallback, burned
+                # one daily match and printed "Match Done".
+                outcome = classify_worker_exit(rc)
 
                 # Squad lifecycle (Step 14): record the live total at
                 # match end (before the refresh below), so the next
                 # round's glory check can say whether this match
-                # credited anything. Also count the finished match
-                # in safe_mode (its daily counter finally has a
-                # real in-process hook — the BR squad path used to
-                # print no "Match done" line at all).
+                # credited anything.
                 try:
                     import glory_live as _gl2
                     last_glory_total = _gl2.get_total()
                 except Exception:
                     pass
-                try:
-                    import safe_mode as _sm2
-                    _sm2.record_match_finished(1)
-                except Exception:
-                    pass
-
-                db.update_squad_task(
-                    task_id,
-                    status="running",
-                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Live glory refresh triggered — ticker will show the fresh server total. Going back to lobby — post-match lobby hold before next round..."
-                )
+                if outcome == "finished":
+                    try:
+                        import safe_mode as _sm2
+                        _sm2.record_match_finished(1)
+                    except Exception:
+                        pass
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Live glory refresh triggered — ticker will show the fresh server total. Going back to lobby — post-match lobby hold before next round..."
+                    )
+                elif outcome == "unconfirmed":
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[24/7] Match #{match_round} ended WITHOUT server confirmation (exit code {rc}: local sessions ended, cmd103 not seen for every member) — NOT counted as a finished match, no glory credited from this end. Live glory refresh triggered — the ticker shows what the server says."
+                    )
+                else:
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[24/7] Match #{match_round} worker failed (exit code {rc}) — NOT counted as a finished match. Going back to lobby — post-match lobby hold before next round..."
+                    )
                 # Glory ticker fix (2026-12-09): the ticker froze at 428
                 # because no refresh was ever triggered on match end.
                 # The match's own glory is still not measured from
@@ -910,12 +1096,13 @@ async def execute_squad_pipeline(task_id: int):
             # sessions and holds in the lobby before team create;
             # see br_engine master_loop.) Rounds that never started
             # a match keep the old 1.2s.
+            # Reliability audit 2026-12-09: the dwell is
+            # max(lobby dwell, safe mode's pause between matches),
+            # so the 300s default pause is finally enforced in the
+            # BR path. Behaviour change, declared: squads now wait
+            # up to 5 minutes between matches instead of 5 seconds.
             if match_ran:
-                try:
-                    import squad_lifecycle as _lc3
-                    _dwell = _lc3.post_match_lobby_seconds()
-                except Exception:
-                    _dwell = 5
+                _dwell = post_match_dwell_seconds()
                 if _dwell > 0:
                     db.update_squad_task(
                         task_id, status="running",
@@ -929,8 +1116,18 @@ async def execute_squad_pipeline(task_id: int):
     except Exception as e:
         logger.exception("Squad runner error")
         # Refund token on failure so points are never wasted!
+        # Reliability audit 2026-12-09: refund only when the task
+        # row still exists. delete_squad() refunds early-status
+        # tasks and then deletes the row; if the pipeline raises
+        # after that delete, the old unconditional refund paid the
+        # token a second time. A missing row means the token was
+        # already handled (or the task is gone) — do not pay again.
+        # Residual micro-race, documented: if delete_squad's refund
+        # lands after this check but before its row delete, both
+        # refunds can still fire. That window is one DB round-trip
+        # wide; closing it needs a refund marker column (To build).
         user_id = task.get("user_id")
-        if user_id:
+        if user_id and db.get_squad_task(task_id) is not None:
             try:
                 db.update_user_tokens(user_id, 1)
             except Exception:
@@ -969,6 +1166,13 @@ async def delete_squad(task_id: int):
             await asyncio.sleep(0.3)
             if proc.returncode is None:
                 proc.kill()
+            # Reliability audit 2026-12-09: wait() after the kill so
+            # the child is reaped, not left a zombie.
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -985,7 +1189,14 @@ async def delete_squad(task_id: int):
         TELEMETRY["active_bots"] = max(0, TELEMETRY["active_bots"] - 4)
         TELEMETRY["running_tasks"].pop(task_id, None)
 
-    return db.delete_squad_task(task_id)
+    deleted = db.delete_squad_task(task_id)
+    # Audit B: drop the cancel flag now the row is gone. The pipeline
+    # also breaks on the missing DB row, so a still-running worker
+    # still stops — and the flag no longer grows without bound (one
+    # entry per deleted squad, forever). Task ids are AUTOINCREMENT,
+    # so a discarded flag can never cancel a future squad.
+    CANCELLED_TASKS.discard(task_id)
+    return deleted
 
 
 _RESUME_STARTED = False

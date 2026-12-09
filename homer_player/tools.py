@@ -1,12 +1,10 @@
 """Packet builders and parsers for this bot.
 
 Everything comes from files in this folder: ffcore for crypto and the two
-start packets, protodecoder/protoencoder for the wire format. Nothing is
-loaded from the parent directory, so the folder can be copied anywhere and
+start packets. Nothing is loaded from the parent directory, so the folder can be copied anywhere and
 still run.
 """
 
-import json
 import os
 import struct
 import sys
@@ -17,12 +15,6 @@ if _HERE not in sys.path:
 
 import config
 import ffcore
-from protodecoder import ProtoBytes, ProtobufDecoder, ProtoMessage, ProtoString
-from protoencoder import ProtobufEncoder, fields_to_protobuf
-
-# Depends on the project root (like gojo_secrets): this folder is no
-# longer fully standalone — see README "homer_player".
-import gojo_endpoints as _endpoints
 
 create_protobuf_packet = ffcore.create_protobuf_packet
 decrypt_api = ffcore.decrypt_api
@@ -39,49 +31,6 @@ _with_header = ffcore._with_header
 _to_room_shape = ffcore._to_room_shape
 
 
-def live_server_url():
-    # Audit H7: autoupdate.server_url() already validates, but never
-    # trust the value blindly here either — return only a validated URL,
-    # and fall back to the known login base otherwise.
-    try:
-        import autoupdate
-        url = autoupdate.server_url()
-        validate = getattr(autoupdate, "validate_server_url", None)
-        if callable(validate):
-            checked = validate(url)
-            return checked if checked else _endpoints.LOGINBP_BASE
-        return url
-    except Exception:
-        return _endpoints.LOGINBP_BASE
-
-
-def random_uuid():
-    import uuid
-    return str(uuid.uuid4())
-
-
-def encode_payload(fields):
-    return bytes.fromhex(encrypt_api(create_protobuf_packet(fields).hex()))
-
-
-def field_text(decoded, number):
-    entries = decoded.get(number)
-    if not entries:
-        return None
-    value = entries[0].value
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    if isinstance(value, str):
-        return value
-    raw = getattr(entries[0], "raw_bytes", None)
-    if isinstance(raw, (bytes, bytearray)):
-        try:
-            return bytes(raw).decode("utf-8")
-        except Exception:
-            return None
-    return None
-
-
 def put_varint(value):
     out = bytearray()
     value = int(value)
@@ -89,13 +38,6 @@ def put_varint(value):
         out.append((value & 0x7F) | 0x80)
         value >>= 7
     out.append(value & 0x7F)
-    return bytes(out)
-
-
-def pack_varints(values):
-    out = bytearray()
-    for value in values:
-        out += put_varint(value)
     return bytes(out)
 
 
@@ -188,10 +130,6 @@ def parse_skill_state(body):
     return player_id, skill_id, state, ready
 
 
-def build_personal_show(account_id):
-    return encode_payload({1: int(account_id), 2: 9, 3: 1, 4: 1})
-
-
 def _text_of(entry):
     """Read a length-delimited field as text.
 
@@ -225,55 +163,6 @@ def _text_of(entry):
     if not chunk:
         return None
     return chunk.decode("utf-8", "replace")
-
-
-def read_personal_show(body):
-    """Everything useful out of one GetPlayerPersonalShow reply.
-
-    Field numbers, from a live capture of the response::
-
-        1.1  account id      1.3  nickname     1.5  region
-        1.6  level           1.7  xp
-
-    Returns None when the reply cannot be decoded at all, and leaves
-    individual keys as None when only that field is missing - a reply without
-    a nickname should not also lose the xp reading beside it.
-    """
-    try:
-        decoded = ProtobufDecoder.decode(body)
-        info = decoded[1][0].value
-    except Exception:
-        return None
-    if not isinstance(info, dict):
-        return None
-
-    def number(field):
-        try:
-            return int(info[field][0].value)
-        except Exception:
-            return None
-
-    def text(field):
-        try:
-            out = _text_of(info[field][0])
-        except Exception:
-            return None
-        return out or None
-
-    return {
-        "account_id": number(1),
-        "nickname": text(3),
-        "region": text(5),
-        "level": number(6),
-        "xp": number(7),
-    }
-
-
-def read_level(body):
-    """Kept for callers that only want the level and should not have to know
-    the shape of the rest of the reply."""
-    show = read_personal_show(body)
-    return show["level"] if show else None
 
 
 def region_idc(region=None):
@@ -313,50 +202,6 @@ def lone_wolf_packet(key, iv, region=None, idc=None, version=None):
                              version=version)
 
 
-def solo_stop_packet(key, iv):
-    return GenSoloStopPacket(key, iv)
-
-
-def find_handshake_offset(content: bytes) -> int:
-    """Locate the protobuf body inside a MajorLogin response.
-
-    Live OB55 replies can carry a binary envelope before the protobuf.
-    Parsing from offset 0 raises on that envelope even though fields 8/10
-    are present a little further in. Prefer the handshake keys (16-byte
-    field22/23 in MyMessage); fall back to the first offset whose field 8
-    looks like a JWT.
-    """
-    if not content:
-        return 0
-    # my_message_pb2 is reconstructed (see proto/my_message.proto) and
-    # now ships in the project root; when it is missing the generic
-    # ProtobufDecoder fallback below is used instead.
-    try:
-        import my_message_pb2
-        for off in range(0, min(len(content), 128)):
-            try:
-                message = my_message_pb2.MyMessage()
-                message.ParseFromString(content[off:])
-                if len(message.field22) == 16 and len(message.field23) == 16:
-                    return off
-            except Exception:
-                continue
-    except Exception:
-        pass
-    for off in range(0, min(len(content), 128)):
-        try:
-            decoded = ProtobufDecoder.decode(content[off:])
-        except Exception:
-            continue
-        entries = decoded.get(8)
-        if not entries:
-            continue
-        text = _shape_text(entries[0])
-        if text.startswith("eyJ"):
-            return off
-    return 0
-
-
 def _shape_text(entry) -> str:
     """Read a length-delimited field as text even when it nested-parsed.
 
@@ -385,37 +230,3 @@ def _shape_text(entry) -> str:
     return chunk.decode("utf-8", "replace")
 
 
-def parse_major_login(content: bytes):
-    """MajorLogin reply as a room-shape dict, after the binary envelope.
-
-    Field 8 is the JWT, field 10 the client host URL. Same body bot.py
-    decodes with get_available_room after find_handshake_offset. Text
-    fields are recovered so a JWT that nested-parsed still comes back as
-    the eyJ... string.
-    """
-    if not content:
-        return None
-    start = find_handshake_offset(content)
-    try:
-        decoded = ProtobufDecoder.decode(content[start:])
-    except Exception:
-        return None
-    shape = {}
-    for field_num, values in decoded.items():
-        entry = values[0]
-        text = ""
-        if isinstance(entry, (ProtoMessage, ProtoString, ProtoBytes)):
-            # JWT / host URL / short region codes can nested-parse; recover text.
-            text = _shape_text(entry)
-        looks_text = False
-        if text:
-            if text.startswith("eyJ") or "://" in text:
-                looks_text = True
-            elif 1 < len(text) <= 16 and text.isalpha():
-                looks_text = True
-        if looks_text:
-            shape[str(field_num)] = {"wire_type": "string", "data": text}
-        else:
-            shape[str(field_num)] = _to_room_shape({field_num: values})[
-                str(field_num)]
-    return shape

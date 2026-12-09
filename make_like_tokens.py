@@ -78,9 +78,15 @@ async def one_account():
 async def main():
     want = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     out = sys.argv[2] if len(sys.argv) > 2 else "token_bd_new.json"
-    saved = []
-    if os.path.exists(out):
-        saved = json.load(open(out))
+    # Audit A3 (2026-12-09): the output file holds live game JWTs —
+    # store it encrypted via gojo_storage (AES-256-GCM, atomic,
+    # 0600), never plaintext. Legacy plaintext files still load
+    # (one-time migration). Saving without GOJO_STORAGE_KEY raises
+    # instead of writing a plaintext token file.
+    import gojo_storage
+    saved = gojo_storage.load_json_file(out, default=[])
+    if not isinstance(saved, list):
+        saved = []
     print(f"have {len(saved)} BD tokens already, want {want}", flush=True)
     tried = 0
     while len(saved) < want:
@@ -101,7 +107,7 @@ async def main():
         if any(t.get("token") == jwt for t in saved):
             continue
         saved.append({"token": jwt})
-        json.dump(saved, open(out, "w"))
+        gojo_storage.save_json_file(out, saved)
         print(f"  saved BD token {len(saved)}/{want}", flush=True)
         await asyncio.sleep(1)
     print(f"DONE: {len(saved)} BD tokens in {out}", flush=True)

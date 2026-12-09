@@ -196,7 +196,11 @@ def _clash_squad():
     count = 0
     if cs_accounts.exists():
         try:
-            data = json.loads(cs_accounts.read_text())
+            # Audit A10 (2026-12-09): read through gojo_storage so an
+            # encrypted account file still counts (raw json.loads
+            # failed on encrypted files and reported 0 accounts).
+            import gojo_storage
+            data = gojo_storage.load_json_file(cs_accounts, default=[])
             count = len(data) if isinstance(data, list) else 0
         except Exception:
             count = 0
@@ -246,7 +250,9 @@ def _lone_wolf():
     count = 0
     if lw_accounts.exists():
         try:
-            data = json.loads(lw_accounts.read_text())
+            # Audit A10: see CS check above — encrypted-aware read.
+            import gojo_storage
+            data = gojo_storage.load_json_file(lw_accounts, default=[])
             count = len(data) if isinstance(data, list) else 0
         except Exception:
             count = 0

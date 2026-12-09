@@ -52,6 +52,27 @@ import gojo_commands
 
 COMMAND_SQUAD_NO = None
 
+# Last squad outcome, for the worker's exit code (br_worker.py).
+# _run_one_squad sets this to squad_completion_result()'s outcome
+# ("confirmed_103" / "local_sessions_ended_unconfirmed" /
+# "unconfirmed") whenever it reaches the end of a match; it stays
+# None when the attempt never got that far (login/team failure).
+# A local end without a server-confirmed end exits 76, never 0.
+LAST_SQUAD_OUTCOME = None
+
+# Command fan-out (reliability audit 2026-12-09): the dashboard
+# writes ONE command file per squad, but FOUR bot loops poll it in
+# this process. drain_commands() deletes the file, so before this
+# fix only the first loop to poll ever saw the command — "pause"
+# paused one random bot, not the squad. A drained record is now
+# shared here, in-process, keyed by its unique id; every bot loop
+# applies each id once (tracked in each entry's "seen" set of loop
+# uids) and entries older than _CMD_FANOUT_TTL_SECONDS are pruned.
+# A new br_worker process starts with an empty registry, so a
+# command can never leak into the next round.
+_CMD_FANOUT = {}
+_CMD_FANOUT_TTL_SECONDS = 120.0
+
 import aiohttp
 import requests
 import urllib3
@@ -4062,7 +4083,7 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
         try:
             await asyncio.wait_for(holder['team_code_ready'].wait(), 25)
         except asyncio.TimeoutError:
-            print('  Team code not received; retrying team creation in 5 seconds.')
+            print('  Team code not received; not starting a match. This attempt ends here; the runner re-queues the squad next round.')
             holder['team_failed'].set()
             return
         t0 = time.time()
@@ -4071,12 +4092,12 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
                 break
             await asyncio.sleep(0.4)
         if not holder['slave_joined'] >= slave_set:
-            print('  Team responses incomplete; not starting a match. Retrying team creation in 5 seconds.')
+            print('  Team responses incomplete; not starting a match. This attempt ends here; the runner re-queues the squad next round.')
             holder['team_failed'].set()
             return
         await asyncio.sleep(SETTLE_AFTER_ALL_JOIN)
         if not barrier.ready() or not holder['slave_joined'] >= slave_set:
-            print('  TCP or team response lost; retrying team creation in 5 seconds.')
+            print('  TCP or team response lost; not starting a match. This attempt ends here; the runner re-queues the squad next round.')
             holder['team_failed'].set()
             return
         print(f'  Team 4/4 — all slaves joined; starting Match...')
@@ -4398,6 +4419,10 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         cast_now = [False]
         fire_now = [False]
         last_cmd_poll = [0.0]
+        # Reliability audit 2026-12-09: this bot's loop uid, for the
+        # command fan-out — every bot loop applies each command id
+        # once, so one squad command reaches all 4 bots.
+        _cmd_loop_uid = object()
         await asyncio.sleep(bypass_hello_delay())
         hello = await nggl_build_hello_packet(f"{account_id}_2585", udp_key_b, match_code)
         await loop.sock_sendto(sock, bytes.fromhex(hello), remote)
@@ -4417,6 +4442,28 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
             except asyncio.CancelledError:
                 return
 
+            def _apply_cmd(_cmd):
+                # One squad command, applied to THIS bot. The fan-out
+                # calls it once per command id per loop.
+                if _cmd == "pause":
+                    life.gate.pause()
+                    _log(f"{tag} [CMD] pause — movement/skill gated")
+                elif _cmd == "resume":
+                    life.gate.resume()
+                    _log(f"{tag} [CMD] resume — movement/skill resumed")
+                elif _cmd == "cast_homer_now":
+                    cast_now[0] = True
+                    _log(f"{tag} [CMD] cast_homer_now — will try at next tick")
+                elif _cmd == "fire":
+                    fire_now[0] = True
+                    _log(f"{tag} [CMD] fire — will burst at next tick")
+                elif _cmd == "follow_leader":
+                    brain.force_roam_until = 0.0
+                    brain.roam_angle = None
+                    _log(f"{tag} [CMD] follow_leader — forced roam cleared"
+                         + ("; leader known" if brain.leader_pos is not None
+                            else "; no leader position known yet"))
+
             while not stop_event.is_set():
                 # ---- Step 6 command channel (gojo_commands.py) ----
                 # Polled here, BEFORE the gate check, so a paused bot
@@ -4424,28 +4471,43 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                 # second; a missing file costs one stat() call and no
                 # timing in this loop changes. The gate is thread-safe,
                 # so pausing here also gates the movement thread.
+                # Reliability audit 2026-12-09: fan-out. One command
+                # file serves the whole squad, but four bot loops poll
+                # it and drain_commands() deletes it — before this fix
+                # only the first loop to poll ever saw the command, so
+                # "pause" paused one random bot. A drained record is
+                # now shared in _CMD_FANOUT (keyed by its unique id)
+                # and every loop applies each id once; records older
+                # than the TTL are pruned. Behaviour change, declared:
+                # pause / resume / cast / fire / follow now reach all
+                # 4 bots, not one.
                 if (COMMAND_SQUAD_NO is not None
                         and time.time() - last_cmd_poll[0] >= 1.0):
                     last_cmd_poll[0] = time.time()
-                    for _cmd in gojo_commands.drain_commands(COMMAND_SQUAD_NO):
-                        if _cmd == "pause":
-                            life.gate.pause()
-                            _log(f"{tag} [CMD] pause — movement/skill gated")
-                        elif _cmd == "resume":
-                            life.gate.resume()
-                            _log(f"{tag} [CMD] resume — movement/skill resumed")
-                        elif _cmd == "cast_homer_now":
-                            cast_now[0] = True
-                            _log(f"{tag} [CMD] cast_homer_now — will try at next tick")
-                        elif _cmd == "fire":
-                            fire_now[0] = True
-                            _log(f"{tag} [CMD] fire — will burst at next tick")
-                        elif _cmd == "follow_leader":
-                            brain.force_roam_until = 0.0
-                            brain.roam_angle = None
-                            _log(f"{tag} [CMD] follow_leader — forced roam cleared"
-                                 + ("; leader known" if brain.leader_pos is not None
-                                    else "; no leader position known yet"))
+                    for _rec in gojo_commands.drain_command_records(
+                            COMMAND_SQUAD_NO):
+                        _cid = _rec.get("id")
+                        if _cid:
+                            _CMD_FANOUT[_cid] = {
+                                "command": _rec.get("command"),
+                                "at": _rec.get("at") or time.time(),
+                                "seen": set(),
+                            }
+                        elif _rec.get("command") in gojo_commands.COMMANDS:
+                            # No id (a file written before this fix):
+                            # apply it here, once, as before — never
+                            # drop a command the user sent.
+                            _apply_cmd(_rec.get("command"))
+                    _now = time.time()
+                    for _cid in list(_CMD_FANOUT):
+                        _entry = _CMD_FANOUT[_cid]
+                        if _now - float(_entry.get("at") or 0) > _CMD_FANOUT_TTL_SECONDS:
+                            del _CMD_FANOUT[_cid]
+                            continue
+                        if _cmd_loop_uid in _entry["seen"]:
+                            continue
+                        _entry["seen"].add(_cmd_loop_uid)
+                        _apply_cmd(_entry.get("command"))
                 if life.inactive_107 or life.knocked or life.gate.ticket() is None:
                     await asyncio.sleep(0.5)
                     continue
@@ -5500,8 +5562,12 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
         if any((value != expected_game_mode for value in resolved_modes)):
             print(f'  Assignment does not match selected {match_mode}; refusing UDP join.')
             return False
-        if any((value in (None, '', 0, '0') for value in modes)):
-            print(f'  Assignment mode missing; defaulting to {match_mode} mode {expected_game_mode}.')
+        # Audit B: the old "Assignment mode missing; defaulting to ..."
+        # branch lived here. It was unreachable: is_br_rank_assignment
+        # above already refuses any assignment whose mode 7 is missing
+        # (assignment_mode(value, 0) == 1 fails for None/' '/0), so a
+        # missing mode never reaches this point. A missing mode is a
+        # refusal, never a default — do not re-add a default here.
         br_startups = []
         for a, r5 in zip(logged_in, assignments):
             server_ip_port = _u(r5['2'])
@@ -5531,6 +5597,11 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
             return False
         outcome = squad_completion_result(expected_tags, reasons, squad_done.get('end_evidence', {}))
         result = outcome != 'unconfirmed'
+        # Reliability audit 2026-12-09: publish the outcome for the
+        # worker's exit code — a local end without server confirmation
+        # must not leave this process as a 0 (success).
+        global LAST_SQUAD_OUTCOME
+        LAST_SQUAD_OUTCOME = outcome
         if outcome == 'local_sessions_ended_unconfirmed':
             _log('[BR] local sessions ended; server match end remains unconfirmed', console=False)
             print('  BR local sessions ended without confirmed server end; existing local-completion policy applies.')
