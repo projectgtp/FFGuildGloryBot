@@ -17,6 +17,16 @@ no other account uses; nggl_core.get_payload() derives its fallback
 IP per open ID instead of one literal; squad_runner staggers the four
 logins 1s apart. The real network IP is still one phone — that cannot
 change in code — but the reported identity is now four devices.
+
+Update (2026-12-09, BR_AUTH_ABNORMAL_GAME_CLIENT): the profile part
+of that fix turned out to be the problem — 3 of the 5 pool profiles
+pair a model with a GPU that phone never had, so the squad login
+sent a fingerprint no real client has and Garena rejected every
+login with HTTP 400 while the like path (no profile override) logged
+the same accounts in fine. app.login() no longer sends a pool
+profile at all (see tests/test_majorlogin_abnormal.py); the tests
+below now assert the new contract: distinct stable device_id +
+reported IP per account, device_profile None.
 """
 import asyncio
 import ipaddress
@@ -30,7 +40,7 @@ sys.path.insert(0, str(ROOT))
 
 import app
 import nggl_core
-from device_profiles import PROFILES, reported_ip_for_key
+from device_profiles import reported_ip_for_key
 
 
 @pytest.fixture()
@@ -64,8 +74,10 @@ def test_four_accounts_four_distinct_device_identities(rotation_file, monkeypatc
     assert len(set(device_ids)) == 4, "two bots share a device ID"
     ips = [c["reported_ip"] for c in captured]
     assert len(set(ips)) == 4, f"two bots share a reported IP: {ips}"
-    models = [c["device_profile"]["model"] for c in captured]
-    assert len(set(models)) == 4, f"two bots share a device profile: {models}"
+    # No pool profile is sent anymore (BR_AUTH_ABNORMAL_GAME_CLIENT):
+    # the fingerprint that reaches MajorLogin is the proven captured
+    # defaults, and distinctness comes from device_id + reported IP.
+    assert all(c.get("device_profile") is None for c in captured)
 
 
 def test_same_account_keeps_same_identity(rotation_file, monkeypatch):
@@ -76,7 +88,8 @@ def test_same_account_keeps_same_identity(rotation_file, monkeypatch):
     first, second = captured
     assert first["device_id"] == second["device_id"]
     assert first["reported_ip"] == second["reported_ip"]
-    assert first["device_profile"] == second["device_profile"]
+    assert first.get("device_profile") is None
+    assert second.get("device_profile") is None
 
 
 def test_reported_ip_for_key_deterministic_and_distinct():
@@ -96,15 +109,17 @@ def test_get_payload_fallback_ip_differs_per_account():
     assert a == nggl_core._default_reported_ip("open_id_alpha")
 
 
-def test_profile_reuse_when_pool_exhausted(rotation_file, monkeypatch):
+def test_six_accounts_keep_distinct_identities(rotation_file, monkeypatch):
     captured = _fake_login(monkeypatch)
-    # Six accounts, five profiles: the sixth must still get a valid
-    # profile (reuse allowed) instead of crashing.
+    # Six accounts (more than the old 5-profile pool): every one
+    # must still get its own device_id + reported IP, and no pool
+    # profile is sent at all (BR_AUTH_ABNORMAL_GAME_CLIENT).
     for rec in _recs(6):
         asyncio.run(app.login(rec))
     assert len(captured) == 6
-    for c in captured:
-        assert c["device_profile"]["model"] in {p["model"] for p in PROFILES.values()}
+    assert all(c.get("device_profile") is None for c in captured)
+    device_ids = [c["device_id"] for c in captured]
+    assert len(set(device_ids)) == 6, "two bots share a device ID"
     ips = [c["reported_ip"] for c in captured]
     assert len(set(ips)) == 6, "reported IPs must stay distinct even past 5 accounts"
 

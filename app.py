@@ -447,10 +447,27 @@ async def login(rec, device_id=None, device_profile=None, reported_ip=None, forc
     if device_id is None and device_profile is None and reported_ip is None:
         try:
             device_id = match_device(rec)
-            device_profile = match_profile(rec)
             reported_ip = match_reported_ip(rec)
         except Exception:
             device_id = device_profile = reported_ip = None
+    # BR_AUTH_ABNORMAL_GAME_CLIENT (2026-12-09, phone proof): the
+    # squad login used to pass match_profile()'s pool profile into
+    # the MajorLogin payload, but 3 of the 5 pool profiles pair a
+    # model with a GPU that phone never had — Xiaomi 2201122G with
+    # a Mali GPU (real: Adreno 730), Samsung SM-A525F with Adreno
+    # 642L (real: Adreno 618), vivo V2312 with Mali-G57 (real:
+    # Adreno 642L) — a fingerprint no real client sends, mixed with
+    # the HONOR capture's remaining fields. The like path sends the
+    # same payload WITHOUT the profile override and logs the same
+    # accounts in fine (4/4 OK, same minute, same host, same
+    # version). So the squad login no longer sends a pool profile:
+    # device_profile stays None and get_payload uses the proven
+    # captured defaults, exactly like the like path. Per-account
+    # distinctness still comes from the stable device_id + the
+    # per-account reported IP. match_profile()/PROFILES are kept
+    # only as rotation-store schema (see device_profiles.py) and
+    # must be self-consistent before any future use. Explicit
+    # device_profile args still win (see below).
     region=(rec.get('region') or 'IND').upper()
     if rec.get('uid') and (rec.get('pass') or rec.get('password')):
         if device_id is None and device_profile is None and reported_ip is None and not force_fresh:

@@ -54,10 +54,14 @@ TARGET_REGION = os.environ.get("GOJO_LIKE_REGION", "BD").upper()
 #   GOJO_LIKE_AES_KEY_HEX, GOJO_LIKE_AES_IV_HEX
 # Loaded lazily on first use so importing this module never fails;
 # sending a like without them raises a RuntimeError naming the var.
-# Migration: the values are in the previous GitHub commit — on the
-# phone, run: git show HEAD~1:gojo_like.py | grep _LIKE_AES
-# then hex-encode each ASCII value into the two vars in .env.
-# Never paste the values into chat.
+# Migration: the values are in the previous GitHub commit. On the
+# phone, after `git pull`, run the one-paste migration in the README
+# section "Like AES key migration (one-paste fix)": it reads the old
+# values from git history and writes the two .env lines itself, and
+# never prints the values. Do NOT paste the values into chat.
+# Short form of the same move: git show HEAD~1:gojo_like.py |
+# grep _LIKE_AES, then hex-encode each ASCII value into the two
+# vars in .env.
 _LIKE_KEY_CACHE = None
 
 
@@ -73,7 +77,11 @@ def _like_key_iv():
         raise RuntimeError(
             f"gojo_like: required env var {missing} is not set. "
             "Set GOJO_LIKE_AES_KEY_HEX and GOJO_LIKE_AES_IV_HEX "
-            "(32 hex chars each) in .env before liking."
+            "(32 hex chars each) in .env before liking. "
+            "Fix, one paste after `git pull` (finds the old values in "
+            "git history, writes the two .env lines, never prints "
+            "them): see README section 'Like AES key migration "
+            "(one-paste fix)'. Do NOT paste the values into chat."
         )
     try:
         key = bytes.fromhex(key_hex)

@@ -49,15 +49,15 @@
   },
   {
     "file": "README.md",
-    "lines": 2150,
-    "bytes": 124026,
-    "sha256": "083335fff823c1d676dae060f658575fae346b9088d4f1aba65b2aa993071a9f"
+    "lines": 2280,
+    "bytes": 130620,
+    "sha256": "e3933f8e4da1ee300ace4ade53de73050fb1abdce588378044b7a71c78deb1bb"
   },
   {
     "file": "app.py",
-    "lines": 917,
-    "bytes": 40567,
-    "sha256": "9bd6669b66342b9f370d8cbea7ff759106b33209aaf6e17fe2aa31a7560994a5"
+    "lines": 934,
+    "bytes": 41681,
+    "sha256": "cda0dc53cf587c5611bf739a636058db570e68541af6ff76e1287fc931ba04e3"
   },
   {
     "file": "ariyan_br_engine.py",
@@ -169,9 +169,9 @@
   },
   {
     "file": "device_profiles.py",
-    "lines": 70,
-    "bytes": 2939,
-    "sha256": "2a41532d71eea87e09d1a7a7adfe26afcbe3e3664546bd626708eaf4485d22e5"
+    "lines": 101,
+    "bytes": 4712,
+    "sha256": "0347b0f9468d1534445ac5bc0b55aab81567e8a8cbcdae39c71c4223229d4bf0"
   },
   {
     "file": "dressup_cli.py",
@@ -271,9 +271,9 @@
   },
   {
     "file": "gojo_like.py",
-    "lines": 460,
-    "bytes": 20382,
-    "sha256": "ff5aa3810b2540ff93442bf1be4e3da2d4c1bb858162c772d3d096b2cb0a5e3a"
+    "lines": 468,
+    "bytes": 20904,
+    "sha256": "6a6716249b4d058b347df007ab895fb7aeeb6f6b4f05c0b2a823f8163ba300ce"
   },
   {
     "file": "gojo_logging.py",
@@ -721,9 +721,9 @@
   },
   {
     "file": "tests/test_app_audit_b.py",
-    "lines": 85,
-    "bytes": 3237,
-    "sha256": "6656350751c54a11deba84ce008ecc09aaba16929e689af8a88e9b9e54255e0b"
+    "lines": 88,
+    "bytes": 3394,
+    "sha256": "deaa10072dc4c00e09e2b7c13c462159e777b62179d7bf75115dfc09198f9b2c"
   },
   {
     "file": "tests/test_ariyanff_proto.py",
@@ -781,9 +781,9 @@
   },
   {
     "file": "tests/test_device_identity.py",
-    "lines": 117,
-    "bytes": 4410,
-    "sha256": "1d53ada86bdfb9e2dc344d132f1b5f42e8fe6137ae88b305ecd49b5057e7d4e4"
+    "lines": 132,
+    "bytes": 5291,
+    "sha256": "aac9c89434a31ad5636a2159d375205115d51fa66353ee45c06a0943dab1e57f"
   },
   {
     "file": "tests/test_engine_imports.py",
@@ -850,6 +850,12 @@
     "lines": 179,
     "bytes": 6996,
     "sha256": "c3963a5de015f467499e6c87fca6dd9764567bba09b704cf2e933e95fc4a1c07"
+  },
+  {
+    "file": "tests/test_majorlogin_abnormal.py",
+    "lines": 145,
+    "bytes": 6438,
+    "sha256": "c732cc507585e865535f19b649f0f3f6cf86f1ae8484c53e756e8176ac6e94b2"
   },
   {
     "file": "tests/test_majorlogin_body.py",
@@ -1045,8 +1051,8 @@
   },
   {
     "file": "MANIFEST.json",
-    "lines": 1046,
-    "bytes": 28322,
-    "sha256": "0b618975b541cb0951d30a485d1a6b76b959fad8f2597cc806a3bdcf6fe60905"
+    "lines": 1052,
+    "bytes": 28499,
+    "sha256": "0c07e6ece11bf778b7b03789b875e4aca8babfcd995c276406a54c0c7ba292a8"
   }
 ]
