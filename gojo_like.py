@@ -311,19 +311,12 @@ async def _login_bot(account):
     pw = account.get("pass") or account.get("password")
     if not uid or not pw:
         return name, uid, None, None, "Missing uid or password"
-    # Device rule (user, 2026-12-09): one account, ONE device,
-    # permanent — the same stored identity app.login sends. Resolve
-    # the stable device id / profile / reported IP here; if the
-    # rotation store fails, fall back to the proven HONOR defaults
-    # (all None) rather than failing the like.
-    device_id = device_profile = reported_ip = None
-    try:
-        import app as _app
-        device_id = _app.match_device(account)
-        device_profile = _app.match_profile(account)
-        reported_ip = _app.match_reported_ip(account)
-    except Exception:
-        device_id = device_profile = reported_ip = None
+    # No device profile is sent here (reverted 2026-12-10, phone
+    # proof): sending the stored profile 400d every like login
+    # with BR_AUTH_ABNORMAL_GAME_CLIENT, while the proven HONOR
+    # defaults logged the same accounts in fine. The per-account
+    # profile stays assigned in device_rotation.json for later
+    # use; the payload keeps the HONOR defaults.
     try:
         import br_engine
         import nggl_core
@@ -338,9 +331,7 @@ async def _login_bot(account):
         try:
             full = await nggl_core._complete_major_and_getlogin(
                 access_token, open_id, int(platform or 4), "1.132.21", "hi",
-                "OB55", "https://loginbp.ppmainecoonghj.com", "BD",
-                device_id=device_id, device_profile=device_profile,
-                reported_ip=reported_ip)
+                "OB55", "https://loginbp.ppmainecoonghj.com", "BD")
             if full:
                 jwt, server_url = full[2], full[3]
         except Exception:
@@ -348,8 +339,7 @@ async def _login_bot(account):
         if not jwt:
             major_payload, _login_payload = await nggl_core.get_payload(
                 access_token, open_id, int(platform or 4), "1.132.21", "hi",
-                device_id=device_id, device_profile=device_profile,
-                reported_ip=reported_ip, region="BD",
+                region="BD",
             )
             res_json = await nggl_core.major_login(
                 major_payload, "https://loginbp.ppmainecoonghj.com", "OB55")

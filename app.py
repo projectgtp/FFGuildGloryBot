@@ -445,25 +445,26 @@ async def login(rec, device_id=None, device_profile=None, reported_ip=None, forc
     # win. If the rotation store is unreadable, fall back to the old
     # fresh-device login rather than failing the login.
     # Device rule (user, 2026-12-09): one account, ONE device,
-    # permanent. The profile is picked RANDOMLY once, when the
-    # account is first seen (match_device), and then that same
-    # profile is sent on every login for that account, forever.
-    # Random PER LOGIN is still forbidden — that was the bug class
-    # behind the 400s (a fresh random model/GPU every login). But
-    # "no random devices" as a blanket rule is wrong: four bots
-    # sending the same HONOR model/GPU look like one device, and
-    # the user named that as the problem. The pool profiles were
-    # corrected 2026-12-09 (the 3 wrong GPUs fixed), so the stored
-    # profile is sent again. OS build / renderer strings in the
-    # pool are still unverified — the phone proves them: if
-    # MajorLogin 400s return, revert to profile None (HONOR
-    # defaults) and re-check the pool. If the rotation store is
+    # permanent — assigned once by match_device() and stored in
+    # device_rotation.json. But the profile is NOT sent in the
+    # MajorLogin payload (reverted 2026-12-10, phone proof): the
+    # 2026-12-09 correction sent the stored profile again, and
+    # every login 400d with BR_AUTH_ABNORMAL_GAME_CLIENT — all 4
+    # fresh bots, both the squad path and the like path (likes
+    # 0/4), while the same code with HONOR defaults logged all 4
+    # in at 20:57. The GPU fix was not enough: the pool's OS /
+    # renderer strings are still unverified, and only 8 fields are
+    # overridden while the rest of the payload stays HONOR (a mixed
+    # fingerprint). So: the assignment stays stored per account,
+    # the payload keeps the proven captured HONOR defaults.
+    # Sending a stored profile again needs a pool whose OS /
+    # renderer strings are verified against real captures, field
+    # by field — never a guess. If the rotation store is
     # unreadable, fall back to the old fresh-device login rather
     # than failing the login.
     if device_id is None and device_profile is None and reported_ip is None:
         try:
             device_id = match_device(rec)
-            device_profile = match_profile(rec)
             reported_ip = match_reported_ip(rec)
         except Exception:
             device_id = device_profile = reported_ip = None

@@ -1,21 +1,18 @@
 """Reported match-login profiles based on lobe's declared profiles.
 
-SENT in MajorLogin payloads again (2026-12-09, user rule: one
-account, ONE device, permanent). Each account's profile is picked
-randomly ONCE by match_device() and stored in device_rotation.json;
-every login for that account sends the same profile forever.
-Random PER LOGIN is still forbidden — that was the bug class behind
-BR_AUTH_ABNORMAL_GAME_CLIENT (a fresh random model/GPU every login,
-and 3 of the 5 pool profiles paired a model with a GPU that phone
-never had). The squad login stopped sending profiles entirely in
-the 00cd3784 fix and used the proven HONOR defaults for every bot,
-which unblocked logins but made all four bots look like one phone
-model. The GPU values below were corrected to the evidence
-(in-code device tables in nggl_core/ariyan_br_engine/guest_generator
-+ public specs), so the stored profile is sent again. OS build
-strings and renderer strings remain unverified — the phone proves
-them: if MajorLogin 400s return, revert app.login to profile None
-and re-check this table.
+NOT SENT in MajorLogin payloads (reverted 2026-12-10, phone proof):
+the 2026-12-09 correction sent each account's stored profile again,
+and every login 400d with BR_AUTH_ABNORMAL_GAME_CLIENT — all 4 fresh
+bots, squad path and like path alike — while the same code with the
+proven HONOR defaults logged all 4 in at 20:57. The GPU values below
+were corrected to the evidence (in-code device tables in
+nggl_core/ariyan_br_engine/guest_generator + public specs), but the
+correction was not enough: the OS build strings and renderer strings
+remain unverified, and only 8 payload fields are overridden while the
+rest stays HONOR (a mixed fingerprint). The table is retained as
+rotation-store schema — one profile assigned per account, stored in
+device_rotation.json, kept for later use — and must be verified field
+by field against real captures before any future use in a payload.
 """
 # This is a reported protocol field, not the machine's network address.
 DEFAULT_REPORTED_IP = '27.61.46.111'

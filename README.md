@@ -1997,16 +1997,19 @@ contract (profiles no longer sent).
 account, ONE device, permanent.** The fix above unblocked logins,
 but all four bots then sent the same HONOR model/GPU — four
 logins looking like one phone. The user named that as the problem,
-and he is right: the rule is random ONCE per account, then
-permanent — never re-randomised per login. `app.login()` and the
-like path (`gojo_like._login_bot`) now send the account's stored
-profile from `device_rotation.json` again (the pool GPUs were
-corrected, so the stored profiles are self-consistent). If the
-rotation store fails, both fall back to the HONOR defaults
-(profile `None`) rather than failing the login. OS build /
-renderer strings in the pool are still unverified — the phone
-proves them: if MajorLogin 400s return, revert to profile `None`
-and re-check the pool. See `device_profiles.py`.
+and the stored profile was sent again (pool GPUs corrected).
+**Reverted 2026-12-10 — the phone proved it wrong:** on the
+2026-12-10 00:17 run, all 4 fresh bots 400d again with the same
+`BR_AUTH_ABNORMAL_GAME_CLIENT`, squad path and like path alike
+(likes 0/4), while the same code with HONOR defaults had logged
+all 4 in at 20:57. The GPU fix was not enough — the pool's OS /
+renderer strings are still unverified, and only 8 fields are
+overridden while the rest of the payload stays HONOR. So the
+profile is assigned and stored per account (the rule is kept in
+`device_rotation.json`) but NEVER sent; the payload keeps the
+proven HONOR defaults. Sending a stored profile again needs a
+pool verified field by field against real captures — never a
+guess. See `device_profiles.py`.
 
 **Honest limits — still unproven until a phone run logs in.** The
 payload is now provably the same shape Garena already accepts from
