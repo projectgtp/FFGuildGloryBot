@@ -3935,6 +3935,11 @@ async def slave_loop(acct, holder, match_infos, stop_evt):
                 except Exception:
                     break
                 if not chunk:
+                    # Squad lifecycle (Step 14): a server-closed lobby
+                    # TCP used to die silently here (no log line) — the
+                    # presence hypothesis (server closes the lobby at
+                    # match start) could never be checked. Log it.
+                    print(f"  {tag} Lobby TCP closed by server => {acct.get('name', tag)} (lobby presence lost?)")
                     break
                 buf.extend(chunk)
                 while len(buf) >= 5:
@@ -4017,6 +4022,20 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
         if not barrier.ready():
             print('  A TCP connection dropped; team not created.')
             raise ConnectionError('TCP barrier lost')
+        # Squad lifecycle (Step 14): LOBBY HOLD. All 4 TCPs are up —
+        # the bots ARE in the lobby now. Hold a few seconds so the
+        # server registers them online before the team is created.
+        # (No presence packet exists in this project — see
+        # presence-investigation-2026-12-09.md — so the hold IS the
+        # lobby presence: live, authed TCP sessions + keepalives.)
+        try:
+            import squad_lifecycle as _lifecycle
+            _hold = _lifecycle.lobby_hold_seconds()
+        except Exception:
+            _hold = 5
+        if _hold > 0:
+            print(f'  Lobby hold — all 4 in lobby, holding {_hold}s before team create...')
+            await asyncio.sleep(_hold)
         mode_label = 'BR RANK'
         print(f'  All TCP connections ready; creating {mode_label} team.')
         c = nggl_create_team(key, iv, remote_version, region=region, match_mode=BR_RANK_MODE)
@@ -4060,7 +4079,7 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
             print('  TCP or team response lost; retrying team creation in 5 seconds.')
             holder['team_failed'].set()
             return
-        print(f'  Starting Match...')
+        print(f'  Team 4/4 — all slaves joined; starting Match...')
         s = br_start_squad_pkt(ingame_id, region, key, iv)
         try:
             writer.write(s)
@@ -4077,6 +4096,9 @@ async def master_loop(acct, slave_ids, holder, match_infos, match_mode='BR'):
             except Exception:
                 break
             if not chunk:
+                # Squad lifecycle (Step 14): log a server-closed lobby
+                # TCP instead of dropping it silently — see slave_loop.
+                print(f"  {tag} Lobby TCP closed by server (lobby presence lost?)")
                 break
             buf.extend(chunk)
             while len(buf) >= 5:

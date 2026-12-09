@@ -378,6 +378,11 @@ async def execute_squad_pipeline(task_id: int):
         # reports null. Real measurement needs a server-parsed value
         # that does not exist yet — live behaviour UNVERIFIED.
         match_round = 0
+        # Squad lifecycle (Step 14): last live glory total seen at
+        # the end of a match (before the post-match refresh), so the
+        # next round can say whether the last match credited any
+        # glory. None until the first match ends.
+        last_glory_total = None
 
         cached_authenticated = None
         cached_auth_time = 0
@@ -439,6 +444,10 @@ async def execute_squad_pipeline(task_id: int):
                 break
 
             match_round += 1
+            # Squad lifecycle (Step 14): True once this round's
+            # worker actually ran a match (used for the post-match
+            # lobby dwell at the bottom of the loop).
+            match_ran = False
             if task_id in TELEMETRY["running_tasks"]:
                 TELEMETRY["running_tasks"][task_id]["round"] = match_round
                 TELEMETRY["running_tasks"][task_id]["accounts"] = accounts
@@ -482,6 +491,39 @@ async def execute_squad_pipeline(task_id: int):
                         elif _acc in failed_accs:
                             auth_fail_streak[_uid] = auth_fail_streak.get(_uid, 0) + 1
                     dead = [_a for _a in failed_accs if auth_fail_streak.get(str(_a.get("uid") or ""), 0) >= BAN_FAIL_THRESHOLD or (auth_fail_streak.get(str(_a.get("uid") or ""), 0) >= 1 and _is_ban_error(auth_fail_reason.get(str(_a.get("uid") or ""), "")))]
+                    # Squad lifecycle (Step 14): Team 3/4 — relogin
+                    # the missing bot once, right now, instead of
+                    # waiting for the next round's auth. _auth_one
+                    # already tries a cached login, then a fresh one.
+                    # If it comes back, the team is 4/4 and the match
+                    # starts this round; if it stays down, the failure
+                    # is recorded in safe_mode and the wait / replace
+                    # logic below runs as before.
+                    _restored = False
+                    if not dead and len(authenticated) == 3 and failed_accs:
+                        _missing_acc = failed_accs[0]
+                        _missing_uid = str(_missing_acc.get("uid") or "?")
+                        db.update_squad_task(
+                            task_id, status="running",
+                            log_message=f"[Lobby check] Team 3/4, missing UID {_missing_uid} — relogin...")
+                        _retry = await _auth_one(_missing_acc)
+                        if _retry is not None:
+                            authenticated = authenticated + [_retry]
+                            cached_authenticated = authenticated
+                            cached_auth_time = time.time()
+                            auth_fail_streak.pop(_missing_uid, None)
+                            _restored = True
+                            db.update_squad_task(
+                                task_id, status="running",
+                                log_message="[Lobby check] Team 4/4 — missing bot relogged in, starting next match.")
+                        else:
+                            try:
+                                import safe_mode as _sm
+                                _sm.record_login_failure(
+                                    _missing_uid,
+                                    auth_fail_reason.get(_missing_uid, ""))
+                            except Exception:
+                                pass
                     if dead and replacements_made < MAX_REPLACEMENTS:
                         for dead_acc in dead:
                             dead_uid = str(dead_acc.get("uid") or "?")
@@ -526,20 +568,53 @@ async def execute_squad_pipeline(task_id: int):
                             await asyncio.sleep(0.5)
                         await asyncio.sleep(1.2)
                         continue
-                    if dead:
-                        db.update_squad_task(
-                            task_id,
-                            status="running",
-                            log_message=f"[24/7 Fast-Queue] Round #{match_round}: {len(authenticated)}/4 ready, replacement cap ({MAX_REPLACEMENTS}) reached - stop the run and restart with --fresh if a bot is banned."
-                        )
+                    if _restored:
+                        # Team restored to 4/4 by the relogin above —
+                        # fall through to the match start below, no wait.
+                        pass
                     else:
+                        if dead:
+                            db.update_squad_task(
+                                task_id,
+                                status="running",
+                                log_message=f"[24/7 Fast-Queue] Round #{match_round}: {len(authenticated)}/4 ready, replacement cap ({MAX_REPLACEMENTS}) reached - stop the run and restart with --fresh if a bot is banned."
+                            )
+                        else:
+                            db.update_squad_task(
+                                task_id,
+                                status="running",
+                                log_message=f"[24/7 Fast-Queue] Round #{match_round}: Waiting for full 4-bot team ({len(authenticated)}/4 ready). Fast retry in 1.2s..."
+                            )
+                        await asyncio.sleep(1.2)
+                        continue
+
+                # Squad lifecycle (Step 14): LOBBY CHECK + GLORY
+                # CHECK. The team is 4/4 authenticated, so the next
+                # match starts with a full team. The glory line says
+                # whether the last match credited anything (live
+                # reader total now vs at the last match end) — never
+                # a guessed +X.
+                try:
+                    import squad_lifecycle as _lc
+                    _st = _lc.team_status(
+                        [str(a.get("uid") or "") for a in authenticated],
+                        [str(a.get("uid") or "") for a in accounts])
+                    db.update_squad_task(
+                        task_id, status="running",
+                        log_message="[Lobby check] " + _lc.lobby_check_log(_st))
+                    try:
+                        import glory_live as _gl
+                        _now_total = _gl.get_total()
+                    except Exception:
+                        _now_total = None
+                    if last_glory_total is not None or _now_total is not None:
                         db.update_squad_task(
-                            task_id,
-                            status="running",
-                            log_message=f"[24/7 Fast-Queue] Round #{match_round}: Waiting for full 4-bot team ({len(authenticated)}/4 ready). Fast retry in 1.2s..."
-                        )
-                    await asyncio.sleep(1.2)
-                    continue
+                            task_id, status="running",
+                            log_message=_lc.glory_check_log(
+                                last_glory_total, _now_total))
+                    last_glory_total = _now_total
+                except Exception:
+                    pass
 
                 db.update_squad_task(
                     task_id,
@@ -612,21 +687,40 @@ async def execute_squad_pipeline(task_id: int):
                     break
 
                 rc = await proc.wait()
+                match_ran = True
 
-                # If worker exited with unexpected error code, refresh token cache on next round
-                if rc != 0:
-                    cached_authenticated = None
+                # Squad lifecycle (Step 14): record the live total at
+                # match end (before the refresh below), so the next
+                # round's glory check can say whether this match
+                # credited anything. Also count the finished match
+                # in safe_mode (its daily counter finally has a
+                # real in-process hook — the BR squad path used to
+                # print no "Match done" line at all).
+                try:
+                    import glory_live as _gl2
+                    last_glory_total = _gl2.get_total()
+                except Exception:
+                    pass
+                try:
+                    import safe_mode as _sm2
+                    _sm2.record_match_finished(1)
+                except Exception:
+                    pass
 
                 db.update_squad_task(
                     task_id,
                     status="running",
-                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Live glory refresh triggered — ticker will show the fresh server total. Re-joining online lobby in 1.2s..."
+                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Live glory refresh triggered — ticker will show the fresh server total. Going back to lobby — post-match lobby hold before next round..."
                 )
                 # Glory ticker fix (2026-12-09): the ticker froze at 428
                 # because no refresh was ever triggered on match end.
                 # The match's own glory is still not measured from
                 # worker stdout (audit C7); this refresh reads the
                 # server, and the ticker shows what it returns.
+                # If worker exited with unexpected error code, refresh token cache on next round
+                if rc != 0:
+                    cached_authenticated = None
+
                 _trigger_post_match_glory_refresh(guild_id)
 
             except Exception as e:
@@ -637,8 +731,29 @@ async def execute_squad_pipeline(task_id: int):
                     log_message=f"[24/7 Auto-Recovery] Re-queuing match in 1.2s ({str(e)})..."
                 )
 
-            # Rapid high-speed cooldown between matches (cut from 5s down to 1.2s!)
-            await asyncio.sleep(1.2)
+            # Squad lifecycle (Step 14): POST-MATCH LOBBY DWELL. The
+            # match is over — hold in the lobby before the next round
+            # instead of re-joining in 1.2s. (The worker subprocess is
+            # gone, so this dwell is a pause between matches, not a
+            # live lobby session — the next round re-opens 4 lobby
+            # sessions and holds in the lobby before team create;
+            # see br_engine master_loop.) Rounds that never started
+            # a match keep the old 1.2s.
+            if match_ran:
+                try:
+                    import squad_lifecycle as _lc3
+                    _dwell = _lc3.post_match_lobby_seconds()
+                except Exception:
+                    _dwell = 5
+                if _dwell > 0:
+                    db.update_squad_task(
+                        task_id, status="running",
+                        log_message=f"[Lobby] Match ended — holding in lobby {_dwell}s before next round...")
+                    await asyncio.sleep(_dwell)
+                else:
+                    await asyncio.sleep(1.2)
+            else:
+                await asyncio.sleep(1.2)
 
     except Exception as e:
         logger.exception("Squad runner error")

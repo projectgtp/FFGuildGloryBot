@@ -1391,3 +1391,69 @@ nothing was pushed. Phone test still needed: run a squad, finish a
 match, and watch the ticker — it must show a fresh total (or
 "428 (stale)" if the read failed), not the same number across
 rounds.
+
+## Step 14 — Squad lifecycle rebuild: always online, lobby hold, Team 4/3/2/1 (2026-12-09)
+
+User's words (2026-12-09 17:01): "Need fix. Man. Because when I run
+first time only first time I get Glory. Like a always online. Hold
+for a second in lobby. New match team leader create group invite
+others. 1+3=4. If one player missing. Add custom inviting on guild
+members/uid to random player. Play, match end go to lobby check
+team player. If 4 start. If 3 invite one / create one or missing
+account relogin. If 2/1 you know.. I need really good thing not
+something"
+
+The lifecycle, in order (new `squad_lifecycle.py`, pure logic):
+1. **Always online / lobby hold.** After all 4 lobby TCPs are up,
+   `br_engine.master_loop` holds in the lobby
+   (`GOODX_LOBBY_HOLD_SECONDS`, default 5s, 0–30) BEFORE the leader
+   creates the team. The lobby presence IS the live, authed TCP
+   sessions + keepalives — no presence packet exists in this
+   project (presence-investigation-2026-12-09.md), so nothing is
+   invented.
+2. **Team formation 1+3=4.** Leader creates the group
+   (`nggl_create_team`, field 1: 1), 3 slaves join by team code
+   (`br_join_team_pkt`, field 1: 4). The match only starts when
+   the team is 4/4 — `start_watcher` already refused to start
+   until every slave's team response was seen, and now logs
+   "Team 4/4 — all slaves joined".
+3. **Post-match lobby check.** After a match ends, back to the
+   lobby: a dwell (`GOODX_POST_MATCH_LOBBY_SECONDS`, default 5s)
+   replaces the old 1.2s instant re-join, then the team is
+   counted — 4/4 starts the next match; 3/4 relogins the missing
+   bot once, right now (`squad_runner`, `_auth_one`); 2/4 or 1/4
+   rebuilds (relogin, then the existing ban-replace path). Every
+   step is logged plainly: "Lobby hold", "Lobby check — Team
+   4/4", "Team 3/4, missing UID … — relogin", "rebuilding team".
+4. **Glory after every match.** The live total is read at match
+   end and again at the next round start; `glory_delta()` logs
+   whether it moved ("+704 after last match" or "still 428: last
+   match credited no new glory yet"). No number is ever invented.
+   Finished matches are now also counted in safe_mode
+   (`record_match_finished`) — the BR squad path finally has a
+   real in-process hook for its daily counter.
+5. **Lobby TCP close detection.** `master_loop` / `slave_loop`
+   used to drop a server-closed lobby TCP silently (no log line),
+   so the presence hypothesis could never be checked. A closed
+   lobby TCP is now logged ("Lobby TCP closed by server").
+
+Honest limits: **custom invite to a random guild member UID is
+To build.** `squad_lifecycle.pick_invite_uid()` already picks the
+candidate (missing bot first, then a guild-member UID from the
+saved member list), but sending it needs the leader's live lobby
+TCP inside the worker (`nggl_core.invite_player_in_team` exists
+as a builder only), and the worker's match flow expects all 4
+assignments to be our own bots — a random human in the team would
+break it. The runner therefore only ever invites / relogins our
+own bots. The post-match dwell is a pause between matches, NOT a
+live lobby session (the worker subprocess is gone when a match
+ends); the next round re-opens 4 lobby sessions and holds in the
+lobby before team create, and the log says which is which. Menu
+option 12 now shows the hold/dwell seconds.
+
+Status: **In code, never proven on phone.** Phone test still
+needed: run a squad and watch the log — "Lobby hold — all 4 in
+lobby, holding 5s", "Team 4/4", after a match "Lobby check — Team
+4/4" + "Glory check — …", and whether any "Lobby TCP closed by
+server" line appears (that proves or kills the presence
+hypothesis).

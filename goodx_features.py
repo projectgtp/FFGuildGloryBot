@@ -144,6 +144,39 @@ SECTIONS = [
         ("Join custom team by code", IN_CODE,
          "br_join_team_pkt in br_engine.py — team-code join is how the proven 4-bot squad joins; "
          "standalone launch needs a live session's key/iv, so option 8 explains instead"),
+        ("Always-online lobby hold", IN_CODE,
+         "squad_lifecycle.py (Step 14): after all 4 lobby TCPs are "
+         "up, master_loop holds in the lobby (GOODX_LOBBY_HOLD_"
+         "SECONDS, default 5s) before the leader creates the team. "
+         "The lobby presence IS the live authed TCP sessions + "
+         "keepalives — no presence packet exists in this project "
+         "(presence-investigation-2026-12-09.md), so nothing is "
+         "invented. Never proven live."),
+        ("Post-match lobby check (Team 4/3/2/1)", IN_CODE,
+         "squad_lifecycle.py + squad_runner.py (Step 14): after a "
+         "match ends, back to the lobby — 4/4 starts the next "
+         "match, 3/4 relogins the missing bot once right now, 2/4 "
+         "or 1/4 rebuilds (relogin, then the existing ban-replace "
+         "path). Post-match dwell GOODX_POST_MATCH_LOBBY_SECONDS "
+         "(default 5s) replaces the old 1.2s instant re-join. The "
+         "glory delta vs the live reader is logged every round. "
+         "Never proven live."),
+        ("Lobby TCP close detection", IN_CODE,
+         "br_engine.py master_loop / slave_loop (Step 14): a lobby "
+         "TCP closed by the server is now logged ('Lobby TCP "
+         "closed by server') instead of dying silently — this is "
+         "the phone test for the presence hypothesis (the server "
+         "closes the lobby at match start). Never proven live."),
+        ("Custom invite to a random guild member", TO_BUILD,
+         "No send path yet: inviting a UID needs the leader's live "
+         "lobby TCP inside the worker (nggl_core.invite_player_"
+         "in_team exists as a builder only), and the worker's match "
+         "flow expects all 4 assignments to be our own bots — a "
+         "random human in the team would break it (their assignment "
+         "never arrives through our code). squad_lifecycle.pick_"
+         "invite_uid() already picks the candidate (missing bot "
+         "first, then a guild-member UID); the send is the missing "
+         "piece."),
         ("Match scheduler (run at a set time)", IN_CODE,
          "scheduler.py (Step 11): set a daily time in schedule.json; "
          "--check prints due / next run, --run launches the EXISTING "

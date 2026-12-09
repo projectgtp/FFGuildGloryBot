@@ -919,6 +919,15 @@ def _safe_mode_guild_submenu():
              f"{summary['max_hours_per_run']}h/run — pause "
              f"{summary['pause_between_matches_sec']}s — banned: "
              f"{summary['banned']}", style="dim")
+        # Squad lifecycle (Step 14): show the lobby hold / dwell.
+        try:
+            import squad_lifecycle as _lc_menu
+            _out(f"Lobby: hold {_lc_menu.lobby_hold_seconds()}s in lobby "
+                 f"before team create, {_lc_menu.post_match_lobby_seconds()}s "
+                 f"dwell after a match (env GOODX_LOBBY_HOLD_SECONDS / "
+                 f"GOODX_POST_MATCH_LOBBY_SECONDS)", style="dim")
+        except Exception:
+            pass
         for reason in guard["reasons"]:
             _out(f"  - {reason}", style="yellow")
         _show_menu("Safe Mode & Guild", [
