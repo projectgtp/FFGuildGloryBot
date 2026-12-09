@@ -1043,3 +1043,71 @@ new piece: emote, mark,
 and buff bodies need a live match to prove the server accepts
 them; the player-join decoder only needs a real join packet, which
 a live run produces.
+
+## Step 8 — Fire packet: checked, NOT wired (2026-12-09)
+
+Task: wire the fire packet into the command channel. Result: no
+Fire button was added, because no honest wiring exists. Nothing
+was pushed yet.
+
+### What was checked
+
+- **Live BR squad worker — no fire path at all.**
+  `br_engine.play_game_idle` (run by `br_worker.py` /
+  `squad_runner.py`, the proven squad path) contains no
+  `CMD_START_FIRE`, no `build_start_fire`, no `fire_burst`, no
+  weapon / inventory / ammo state. A "fire" command there would
+  have to invent a weapon, a tick and a send — guessing.
+- **Fire DOES exist, twice, but neither is command-driven:**
+  - `homer_player/toolsudp.py` `ActiveSession.fire_burst`, cmd
+    104/105 — fires automatically from `act()` when the CS solo
+    session is in PHASE_FIGHT and an enemy is in reach
+    (`enemy_in_reach`, `Fire_Reach_Distance`).
+  - `ariyan_br_engine.py` `combat_revive_worker` — auto-fires
+    every 3 s in parallel mode: switch weapon from
+    `state.inventory`, then `game.build_start_fire` /
+    `build_stop_fire`, cmd 104/105. Both fire on their own
+    timers; neither has a command entry point, and neither
+    session is the BR squad worker.
+  - Builders `game.build_start_fire` / `build_stop_fire` are
+    proven by the ariyan call site (same as
+    `tools.build_start_fire` / `build_stop_fire`).
+
+### What changed
+
+- `gojo_commands.py` — "fire" / "shoot" stay OUT of `COMMANDS`;
+  the docstring now records the Step 8 check and the exact
+  reason. The dashboard endpoint already refuses them with 400
+  (unknown command); no endpoint was changed, no Fire button
+  was added to the Hub.
+- `goodx_features.py` — "Kill enemy with a gun (shoot command)"
+  stays To build with the full Step 8 proof; new entry
+  "Auto-fire (parallel mode + CS solo)" is In code (automatic,
+  not a button). The Take over section now says there is no
+  Fire button and why. Features total is now 57 (7 Done, 30 In
+  code, 2 Partial, 18 To build).
+- `tests/test_fire.py` (new) — "fire"/"shoot" rejected by the
+  channel and dropped by the drain; BR worker has no fire path;
+  the two real auto-fire paths exist where claimed; the
+  Features page has no Fire button.
+
+### What would be needed for a real Fire button
+
+A fire-capable BR worker session — weapon state plus a fire
+send inside `play_game_idle`, built on the proven
+`game.build_start_fire` / `build_stop_fire` builders — or a
+command trigger into `toolsudp.ActiveSession` / the ariyan
+combat loop. That is To build, not built here, and it needs a
+phone test before it can be called Done. No aim / target
+selection was added: `fire_burst` already picks its target
+from the latched enemy, and nothing here changes that.
+
+Status: **In code, never proven on phone.** Verified:
+`ast.parse` on `gojo_commands.py`, `goodx_features.py`,
+`tests/test_fire.py` — 0 failures; `pytest
+tests/test_fire.py tests/test_commands.py tests/test_takeover.py
+tests/test_parse.py tests/test_proto.py` — **25 passed**; Flask
+test_client `GET /features` 200 with no Fire button;
+unauthenticated `POST /api/client/task/1/command` 401.
+No live server was run, no match/account code was run, nothing
+was pushed.
