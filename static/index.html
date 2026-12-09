@@ -76,10 +76,11 @@
           <p class="text-sm text-slate-500 mt-1" id="auth-subtitle">Sign in to manage your automated squad glory farm</p>
         </div>
 
-        <!-- Auth Tabs: Sign In vs Create Account -->
+        <!-- Auth: Sign In only. Registration is closed on the server
+             (POST /api/auth/register returns 403 unless
+             ALLOW_PUBLIC_REGISTER=true), so no Create Account tab. -->
         <div class="flex border-b border-slate-200 mb-6">
           <button type="button" onclick="setAuthMode('login')" id="auth-tab-login" class="flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition">Sign In</button>
-          <button type="button" onclick="setAuthMode('register')" id="auth-tab-register" class="flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition">Create Account</button>
         </div>
 
         <form onsubmit="handleAuthSubmit(event)" class="space-y-4">
@@ -97,8 +98,7 @@
         </form>
 
         <div class="mt-6 text-center text-xs text-slate-600">
-          <span id="auth-toggle-prompt">Don't have an account?</span>
-          <button type="button" onclick="toggleAuthMode()" id="auth-toggle-btn" class="font-bold text-indigo-600 hover:underline ml-1">Create an account</button>
+          Registration is closed — only the admin account can sign in.
         </div>
       </div>
     </div>
@@ -540,7 +540,7 @@
 
   <script>
     let currentUser = null;
-    let authMode = 'login'; // 'login' or 'register'
+    let authMode = 'login'; // login only — registration is closed
     let currentTab = 'client';
     let pollInterval = null;
 
@@ -569,32 +569,20 @@
       }
     }
 
+    // Login only. Registration is closed on the server, so there is no
+    // register mode: any call with another mode falls back to login.
     function setAuthMode(mode) {
-      authMode = mode;
-      const isLogin = mode === 'login';
-      document.getElementById('auth-title').innerText = isLogin ? 'Welcome to GOODx OS' : 'Create New Account';
-      document.getElementById('auth-subtitle').innerText = isLogin ? 'Sign in to manage your automated squad glory farm' : 'Register a new account (Instant Access)';
-      document.getElementById('auth-submit-btn').innerText = isLogin ? 'Sign In' : 'Create Account';
-      document.getElementById('auth-toggle-prompt').innerText = isLogin ? "Don't have an account?" : "Already have an account?";
-      document.getElementById('auth-toggle-btn').innerText = isLogin ? "Create an account" : "Sign In";
-
-      const tabLogin = document.getElementById('auth-tab-login');
-      const tabReg = document.getElementById('auth-tab-register');
-      if (tabLogin && tabReg) {
-        tabLogin.className = isLogin ? 'flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition' : 'flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition';
-        tabReg.className = !isLogin ? 'flex-1 pb-3 text-sm font-bold text-indigo-600 border-b-2 border-indigo-600 transition' : 'flex-1 pb-3 text-sm font-bold text-slate-400 hover:text-slate-600 border-b-2 border-transparent transition';
-      }
-    }
-
-    function toggleAuthMode() {
-      setAuthMode(authMode === 'login' ? 'register' : 'login');
+      authMode = 'login';
+      document.getElementById('auth-title').innerText = 'Welcome to GOODx OS';
+      document.getElementById('auth-subtitle').innerText = 'Sign in to manage your automated squad glory farm';
+      document.getElementById('auth-submit-btn').innerText = 'Sign In';
     }
 
     async function handleAuthSubmit(e) {
       e.preventDefault();
       const u = document.getElementById('auth-username').value.trim();
       const p = document.getElementById('auth-password').value.trim();
-      const url = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const url = '/api/auth/login';
 
       if (u.length < 3) {
         alert('Username must be at least 3 characters');
@@ -617,13 +605,8 @@
           currentUser = data.user;
           onLoginSuccess();
         } else {
-          const detail = data.detail || (authMode === 'login' ? 'Login failed' : 'Registration failed');
+          const detail = data.detail || 'Login failed';
           alert(detail);
-          if (authMode === 'login' && detail.toLowerCase().includes('invalid')) {
-            if (confirm("Account not found. Would you like to create an account with this username and password?")) {
-              setAuthMode('register');
-            }
-          }
         }
       } catch (err) {
         alert('Network Error: ' + err.message);
