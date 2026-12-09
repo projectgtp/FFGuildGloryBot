@@ -52,8 +52,16 @@ SECTIONS = [
          "All 4 in ANIMEHUN (3092262952)"),
         ("Live glory read", DONE,
          "704 total, ticker green on phone"),
-        ("Glory history / chart", TO_BUILD,
-         "Only live total, no history saved"),
+        ("Glory history / chart", IN_CODE,
+         "glory_history.py (Step 9): per-day, per-bot snapshots from "
+         "the live reader, in glory_history.json — one entry per date. "
+         "Shown on /api/live. Never proven live; glory.json (the "
+         "ariyan counter) is untouched."),
+        ("Rank tracking", TO_BUILD,
+         "No code — and no rank endpoint in the project: no tier, "
+         "level or XP data comes back from the server, so no rank "
+         "can be tracked honestly. Glory history is the only "
+         "progress tracking that exists."),
         ("Multi-guild support", TO_BUILD,
          "One guild per run"),
         ("Guild members / kicks / invites", TO_BUILD,
@@ -109,8 +117,6 @@ SECTIONS = [
          "standalone launch needs a live session's key/iv, so option 8 explains instead"),
         ("Match scheduler (run at a set time)", TO_BUILD,
          "No code"),
-        ("Rank tracking", TO_BUILD,
-         "No code"),
         ("Craftland / TDM / event modes", TO_BUILD,
          "No code"),
     ]),
@@ -125,14 +131,24 @@ SECTIONS = [
          "No code"),
     ]),
     ("Skills & characters", [
+        ("Character choice (Homer, menu option 9)", IN_CODE,
+         "character_choice.py (Step 9): the only working choice is "
+         "Homer — character 102000037, skill 5506, capture-decoded, "
+         "Homer preset 1 everywhere. The pick is saved to "
+         "character_choice.json; runners already hard-code Homer, "
+         "so nothing is rewired. Never proven live as a choice."),
         ("Homer auto-cast", IN_CODE,
          "Code in homer_player, never proven live"),
         ("Homer auto-equip", IN_CODE,
          "Code there, never proven live"),
         ("Other 64 characters' skills", TO_BUILD,
-         "Only Homer"),
+         "Only Homer. The other SKILL_ID_CANDIDATES are not skills: "
+         "706 and 1250 are message ids (RUDP_TELEPORTDOOR_USE, "
+         "RUDP_S2C_CabinWaitingPassTime), 5505/5507 have no evidence "
+         "anywhere. No character ids or equip packets for them."),
         ("Pet choice", TO_BUILD,
-         "No code"),
+         "No code — no pet id, no equip packet, no select call "
+         "anywhere in the project."),
     ]),
     ("Dress up & social", [
         ("Dress up / loadout", IN_CODE,
@@ -331,6 +347,8 @@ def build_live_snapshot():
         "running_tasks": [],
         "last_run_log": None,
         "video_feed": None,
+        "glory_history": {"days": 0, "first": None, "last": None,
+                          "change": None, "snapshots": []},
         "note": "No live video feed or live game screen exists in this project. "
                 "This is the bot's own status: telemetry, last glory read, and the last run log.",
     }
@@ -374,6 +392,15 @@ def build_live_snapshot():
             "per_bot": glory_live.get_per_bot(),
             "guild": None,
         }
+    except Exception:
+        pass
+
+    # 2b. Glory history — saved per-day snapshots, file read only.
+    # Never triggers a login or a server read; empty until a
+    # snapshot is ever recorded (see glory_history.py).
+    try:
+        import glory_history
+        snapshot["glory_history"] = glory_history.history_summary()
     except Exception:
         pass
 
@@ -567,6 +594,9 @@ async function loadLive(){
     h+='<strong>'+(d.running?'RUNNING':'Not running')+'</strong> - '+d.active_bots+' bots, '+d.active_squads+' squads<br>';
     var g=d.live_glory||{};
     h+='Live guild glory: '+(g.total==null?'not read yet':esc(g.total))+'<br>';
+    var gh=d.glory_history||{};
+    if(gh.days){h+='Glory history: '+gh.days+' day(s), '+esc(gh.first.total)+' ('+esc(gh.first.date)+') to '+esc(gh.last.total)+' ('+esc(gh.last.date)+'), change '+esc(gh.change)+'<br>';}
+    else{h+='Glory history: none recorded yet.<br>';}
     if(d.running_tasks&&d.running_tasks.length){
       d.running_tasks.forEach(function(t){
         h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';

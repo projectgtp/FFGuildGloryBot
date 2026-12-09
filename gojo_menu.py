@@ -16,6 +16,8 @@ Menu:
     7. Lone Wolf (1 bot, mode 43 — solo runner, unproven on phone)
     8. Dress Up & Social (equip workflow, bio — frozen packets,
        unproven on phone)
+    9. Character & Glory (Homer only — other characters and pets
+       have no code; glory history from the live reader)
     0. Exit
 
 Looks: uses Rich (colors, panels, lines) when installed
@@ -354,6 +356,90 @@ def _dressup_submenu():
             _pause()
 
 
+def _character_glory_submenu():
+    """Character & Glory — Step 9. Nothing invented.
+
+    Character: only Homer works (character 102000037, skill 5506,
+    capture-decoded — character_choice.py). The other candidate
+    ids are not skills (706 / 1250 are message ids) or have no
+    evidence (5505 / 5507), and pets have no code at all, so they
+    are shown as To build, never as choices. The pick is saved to
+    character_choice.json; runners already hard-code Homer, so
+    nothing is rewired.
+    Glory history: glory_history.py records today's live total
+    (glory_live cache only — never triggers a login) into
+    glory_history.json, one entry per date. glory.json is the
+    ariyan counter and is never touched; no rank is tracked
+    because no rank endpoint exists in the project.
+    """
+    while True:
+        _clear()
+        _rule("Character & Glory", style="cyan")
+        try:
+            import character_choice
+            import glory_history
+            choice = character_choice.get_choice()
+            summary = glory_history.history_summary()
+        except Exception as e:
+            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _pause()
+            return
+        _out(f"Character now: [bold]{choice['name']}[/bold] "
+             f"(skill {choice['skill_id']})", style="green")
+        hist = f"Glory history: [bold]{summary['days']}[/bold] day(s) recorded"
+        if summary["days"]:
+            hist += (f" — {summary['first']['total']} "
+                     f"({summary['first']['date']}) to "
+                     f"{summary['last']['total']} "
+                     f"({summary['last']['date']}), "
+                     f"change {summary['change']:+d}")
+        else:
+            hist += " — none yet."
+        _out(hist, style="dim")
+        _show_menu("Character & Glory", [
+            ("1", "Choose Homer (only working character)", "skill 5506"),
+            ("2", "Record today's glory snapshot", "live reader cache only"),
+            ("3", "Show glory history", "per day, per bot"),
+            ("0", "Back", ""),
+        ])
+        pick = _pick(["0", "1", "2", "3"])
+        if pick == "0":
+            return
+        if pick == "1":
+            _out("Homer is the only character with code behind it. "
+                 "Other characters (5505/5507 unverified, 706/1250 are "
+                 "message ids, not skills) and all pets are To build.",
+                 style="yellow")
+            saved = character_choice.save_choice("homer")
+            _out(f"Saved: Homer (skill {saved['skill_id']}). "
+                 "Runners already use Homer by default.",
+                 style="green")
+            _pause()
+        elif pick == "2":
+            snap = glory_history.record_snapshot()
+            if snap is None:
+                _out("Nothing recorded: the live reader has no glory "
+                     "number yet (no read has landed). Run a squad or "
+                     "open /api/client/glory first — this does not log "
+                     "in by itself.", style="yellow")
+            else:
+                _out(f"Recorded {snap['date']}: total "
+                     f"[bold]{snap['total']}[/bold] "
+                     f"({len(snap['per_bot'])} bots).",
+                     style="green")
+            _pause()
+        elif pick == "3":
+            for s in summary["snapshots"]:
+                bots = ", ".join(
+                    f"{k}={v}" for k, v in (s.get("per_bot") or {}).items())
+                _out(f"  {s.get('date')}: total {s.get('total')}"
+                     + (f"  [{bots}]" if bots else ""), style="dim")
+            if not summary["snapshots"]:
+                _out("No history yet — record a snapshot (option 2) "
+                     "after a live glory read.", style="yellow")
+            _pause()
+
+
 def _like_submenu():
     while True:
         _clear()
@@ -576,6 +662,8 @@ MENU = [
     ("6", "Clash Squad", "4 bots, mode 15", _clash_squad, False),
     ("7", "Lone Wolf", "1 bot, mode 43", _lone_wolf, False),
     ("8", "Dress Up & Social", "equip, bio", _dressup_submenu, True),
+    ("9", "Character & Glory", "Homer only, glory history",
+     _character_glory_submenu, True),
 ]
 
 
@@ -585,7 +673,7 @@ def main():
         _banner()
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
-        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8"])
+        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
         if choice == "0":
             _out("Bye.", style="green")
             return

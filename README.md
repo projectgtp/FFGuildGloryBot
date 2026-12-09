@@ -1111,3 +1111,56 @@ test_client `GET /features` 200 with no Fire button;
 unauthenticated `POST /api/client/task/1/command` 401.
 No live server was run, no match/account code was run, nothing
 was pushed.
+
+## Step 9 — Character / pet choice + rank tracking + glory history (2026-12-09)
+
+### Character / pet choice — Homer only
+FF has 67 characters (65 with a skill) and 27 pets. This project
+plays one: Homer (character 102000037, skill 5506). Menu option 9
+"Character & Glory" lets the user pick — and the only working pick
+is Homer. `character_choice.py` saves it to `character_choice.json`;
+runners already hard-code Homer (preset 1, `KNOWN_ACTIVE_SKILLS`),
+so nothing is rewired.
+
+Why the others are not choices (checked statically, not guessed):
+- 706 = `RUDP_TELEPORTDOOR_USE`, 1250 = `RUDP_S2C_CabinWaitingPassTime`
+  in `message_ids.py` — message ids, not skills. 706 was the old wrong
+  skill value, fixed to 5506 from a capture decode.
+- 5505 / 5507 — no evidence anywhere: no character id, no equip
+  packet, no capture. Unverified, never offered.
+- Pets — no pet code anywhere in the project (no pet id, no equip
+  packet, no select call). Other 64 characters — no ids or packets.
+  All To build.
+
+### Rank tracking — no rank endpoint, so none is invented
+There is no rank/tier/level/XP endpoint in the project, so no rank
+can be tracked honestly. "Rank tracking" stays To build. Glory
+history is the only progress tracking that exists.
+
+### Glory history — per day, per bot
+`glory_history.py` records today's live total from the
+`glory_live` cache into `glory_history.json` — one entry per date
+(same day re-records, never duplicates). Per-bot keys are account
+UIDs exactly as the reader returns them; no names are invented.
+`record_snapshot()` never triggers a login or a server read: if
+nothing was ever read, it records nothing (a null is not a 0).
+The Hub shows the history on `/api/live` (days, first → last,
+change) and the Live Bot View line.
+
+Do NOT write history into `glory.json`: it is
+`{"glory": int, "updated_at": iso}` — one cumulative counter owned
+by the ariyan engine (`_load_glory` / `_save_glory` / `add_glory`,
++1 per match event). Dated records there would break
+`int(data.get("glory", 0))`. `glory.txt` (manual, from the in-game
+screen) is also untouched.
+
+Status: **In code, never proven on phone.** Verified: `ast.parse`
+on the touched files — 0 failures; `pytest tests/test_step9.py`
+— **8 passed** (33 passed with the takeover / commands / fire /
+parse / proto suites); Flask test_client `GET /features` 200 and
+`GET /api/live` 200 with a `glory_history` key. Menu option 9
+draws under piped input (Homer shown, Back + Exit clean). One
+duplicate found and fixed: "Rank tracking" was listed twice
+(Guild & glory and Matches) — the Matches copy is removed, so
+the total is now 58. No live server was run, no match/account
+code was run, nothing was pushed.
