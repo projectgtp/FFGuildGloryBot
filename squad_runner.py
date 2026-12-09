@@ -508,6 +508,38 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
     )
 
 
+# Stale-squad liveness (2026-12-09): while a pipeline is genuinely
+# alive it refreshes its squad row's heartbeat every 60s (and records
+# its own pid at start). A row whose heartbeat is older than 10
+# minutes (db.STALE_SQUAD_HEARTBEAT_SECONDS) is treated as dead by
+# db.sweep_stale_squads() — which runs before the launch cap count
+# and before startup resume — so a killed worker never blocks a
+# launch or gets re-resumed. The loop is a background task of the
+# pipeline: it runs during CS too, and through every sleep/dwell.
+HEARTBEAT_INTERVAL_SECONDS = 60
+
+
+async def _heartbeat_loop(task_id: int):
+    """Refresh this squad's DB heartbeat until cancelled.
+
+    Cancelled from execute_squad_pipeline's finally block. A
+    heartbeat failure (e.g. DB locked) is logged, never fatal: the
+    pipeline keeps playing, and the worst case is the sweep treats
+    a live squad as stale after 10 silent minutes — the same
+    window a crashed worker needs to be cleared.
+    """
+    try:
+        while True:
+            await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+            try:
+                db.touch_squad_heartbeat(task_id)
+            except Exception:
+                logger.exception(
+                    "Heartbeat update failed for squad task %s", task_id)
+    except asyncio.CancelledError:
+        pass
+
+
 async def execute_squad_pipeline(task_id: int):
     """Full real asynchronous squad workflow."""
     task = db.get_squad_task(task_id)
@@ -566,6 +598,18 @@ async def execute_squad_pipeline(task_id: int):
         "accounts": [],
         "last_log": "Initializing squad..."
     }
+
+    # Stale-squad liveness (2026-12-09): record this process as the
+    # squad's worker and start the 60s heartbeat loop. If this
+    # process dies, the heartbeat stops with it and the sweep marks
+    # the row failed after 10 silent minutes instead of leaving it
+    # active forever.
+    try:
+        db.touch_squad_heartbeat(task_id, pid=os.getpid())
+    except Exception:
+        logger.exception(
+            "Could not record worker heartbeat for squad task %s", task_id)
+    heartbeat_task = asyncio.create_task(_heartbeat_loop(task_id))
 
     try:
         if mode == "CS":
@@ -1139,6 +1183,11 @@ async def execute_squad_pipeline(task_id: int):
             log_message=f"Error: {str(e)} (1 Point Refunded)"
         )
     finally:
+        heartbeat_task.cancel()
+        try:
+            await heartbeat_task
+        except asyncio.CancelledError:
+            pass
         TELEMETRY["active_squads"] = max(0, TELEMETRY["active_squads"] - 1)
         TELEMETRY["active_bots"] = max(0, TELEMETRY["active_bots"] - 4)
         TELEMETRY["running_tasks"].pop(task_id, None)
@@ -1208,6 +1257,23 @@ async def resume_all_active_squads():
     if _RESUME_STARTED:
         return
     _RESUME_STARTED = True
+    # Stale-squad sweep FIRST (2026-12-09): dead rows must never be
+    # re-resumed. Before this, every Hub startup re-started squads
+    # whose worker had died (Ctrl+C, crash, reboot) — the user's old
+    # CS squad auto-resumed today and refused with "needs 4+
+    # accounts". The sweep marks those rows failed (refunding only
+    # early statuses, per db.sweep_stale_squads) so only live or
+    # never-started squads resume below. A sweep failure must never
+    # block startup, so errors are logged and resume proceeds.
+    try:
+        swept = db.sweep_stale_squads()
+        if swept["cleared"]:
+            logger.warning(
+                "Startup stale-squad sweep cleared %s dead squad(s) "
+                "(%s token(s) refunded); they will not resume.",
+                swept["cleared"], swept["refunded"])
+    except Exception:
+        logger.exception("Startup stale-squad sweep failed; resuming anyway")
     active_tasks = db.get_all_active_squad_tasks()
     for task in active_tasks:
         tid = task["id"]

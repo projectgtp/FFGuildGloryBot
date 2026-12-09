@@ -496,6 +496,9 @@
             <button onclick="adminResetSafeModeToday()" title="Clears only today's recorded match count (inflated by the old counting bug that counted crashes as finished matches). Bans, login failures and limits are untouched." class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded-lg border border-amber-200 transition">
               Reset Today's Matches
             </button>
+            <button onclick="adminSweepStaleSquads()" title="Marks squads whose worker died (no heartbeat for 10 minutes) as failed and frees their slots. Only early squads get their token back; a squad that reached running does not. Nothing is deleted." class="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-bold rounded-lg border border-sky-200 transition">
+              Clear Stale Squads
+            </button>
           </div>
         </div>
         
@@ -1499,6 +1502,26 @@
         loadAdminData();
       })
       .catch(err => alert("Reset today's matches failed: " + err.message));
+    }
+
+    function adminSweepStaleSquads() {
+      // Stale-squad cleanup (2026-12-09): marks squads whose worker
+      // died (no heartbeat for 10 minutes, or dead worker pid) as
+      // failed and frees their 3-squad-cap slots. Only early squads
+      // get their token back; a squad that reached running does not.
+      // Rows are never deleted.
+      if (!confirm("Clear stale (dead) squads?\n\nSquads whose worker died — no heartbeat for 10 minutes — are marked failed and their slots freed, so you can launch again. Only early squads get their token back; a squad that reached running does not. Nothing is deleted.")) return;
+      fetch('/api/admin/squads/sweep-stale', {
+        method: 'POST',
+        headers: getTokenHeader()
+      })
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || data.message || ('Sweep failed (' + r.status + ')'));
+        alert(data.message || 'Sweep done');
+        loadAdminData();
+      })
+      .catch(err => alert("Clear stale squads failed: " + err.message));
     }
 
     function adminAdjustTokens(userId, delta) {

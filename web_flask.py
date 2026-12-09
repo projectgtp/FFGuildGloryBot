@@ -450,6 +450,14 @@ def launch_squad():
     fresh_user = db.get_user_by_id(user["id"])
     if fresh_user["tokens"] < 1:
         raise ApiError(400, "Insufficient points! You need at least 1 token per squad.")
+    # Stale-squad sweep (2026-12-09) before the fast-path cap count:
+    # without it this pre-check refused launches on dead rows while
+    # the monitor said "No active squads running". The DB function
+    # sweeps again inside its transaction; this is only the fast path.
+    try:
+        db.sweep_stale_squads()
+    except Exception:
+        pass
     _active_statuses = {"pending", "matching", "generating", "joining", "running"}
     _my_tasks = db.get_user_squad_tasks(user["id"]) or []
     _active = [t for t in _my_tasks if str(t.get("status") or "").lower() in _active_statuses]
@@ -737,6 +745,28 @@ def admin_reset_all_tokens():
     admin = require_admin()
     db.reset_all_non_admin_tokens_to_zero()
     return jsonify({"status": "ok", "message": "All non-admin users reset to 0 tokens"})
+
+
+@app.post("/api/admin/squads/sweep-stale")
+def admin_sweep_stale_squads():
+    # Stale-squad cleanup (2026-12-09), admin-only, on demand: marks
+    # squads whose worker died (no heartbeat for 10 minutes, or dead
+    # worker pid) as failed and frees their 3-squad-cap slots. Same
+    # refund rule as delete_squad: only early statuses get their
+    # token back; a squad that reached "running" does not. Rows are
+    # never deleted. The same sweep also runs automatically before
+    # every launch cap count and at Hub startup before resume.
+    admin = require_admin()
+    result = db.sweep_stale_squads()
+    return jsonify({"status": "ok",
+                    "cleared": result["cleared"],
+                    "refunded": result["refunded"],
+                    "task_ids": result["task_ids"],
+                    "details": result["details"],
+                    "message": (f"Cleared {result['cleared']} stale squad(s)"
+                                f" ({result['refunded']} token(s) refunded)."
+                                if result["cleared"] else
+                                "No stale squads found - all active squads are alive.")})
 
 
 @app.post("/api/admin/safe-mode/reset-today")

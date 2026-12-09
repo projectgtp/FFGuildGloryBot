@@ -312,6 +312,22 @@ SECTIONS = [
          "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
          "terminates the br_worker subprocess, refunds the token if "
          "stopped early. Tested here; phone test still needed."),
+        ("Stale squad cleanup", IN_CODE,
+         "db.sweep_stale_squads() (2026-12-09): a squad row stays "
+         "active forever when its worker dies (Ctrl+C, crash, phone "
+         "reboot, Hub restart), so the 3-squad cap counted dead "
+         "squads while the monitor said none were running. The "
+         "pipeline now records its pid and a heartbeat every 60s "
+         "(db.worker_pid / last_heartbeat); a row with no heartbeat "
+         "for 10 minutes (or a dead pid) is marked failed and its "
+         "slot freed. Same refund rule as delete_squad: only early "
+         "statuses (pending / generating / joining / matching) get "
+         "the token back, never a squad that reached running. Rows "
+         "are never deleted. Runs automatically before the launch "
+         "cap count and at Hub startup before resume, plus on "
+         "demand: menu option 12 item 10 and the Hub admin button "
+         "POST /api/admin/squads/sweep-stale (admin-only, both "
+         "dashboards). Tested here; phone test still needed."),
         ("Command channel into a running match", IN_CODE,
          "Built Step 6: POST /api/client/task/{id}/command writes "
          "commands_squad_<id>.json (gojo_commands.py); the br_worker "

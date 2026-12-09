@@ -187,6 +187,19 @@ def init_db():
         cursor.execute("SELECT mode FROM squad_tasks LIMIT 1")
     except Exception:
         cursor.execute("ALTER TABLE squad_tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'BR'")
+    # Stale-squad liveness columns (2026-12-09): worker_pid is the
+    # OS pid of the process running the squad pipeline, last_heartbeat
+    # is a unix timestamp the pipeline refreshes while it is alive.
+    # Safe migration for existing DBs (incl. the phone's gojo.db):
+    # ADD COLUMN only, no data touched, no rows deleted.
+    for _col, _ddl in (
+        ("worker_pid", "ALTER TABLE squad_tasks ADD COLUMN worker_pid INTEGER"),
+        ("last_heartbeat", "ALTER TABLE squad_tasks ADD COLUMN last_heartbeat REAL"),
+    ):
+        try:
+            cursor.execute(f"SELECT {_col} FROM squad_tasks LIMIT 1")
+        except Exception:
+            cursor.execute(_ddl)
     # Seed default packs once.
     cursor.execute("SELECT COUNT(*) FROM token_packs")
     if cursor.fetchone()[0] == 0:
@@ -343,6 +356,201 @@ def clear_failed_login_db(client_ip):
 MAX_ACTIVE_SQUADS_PER_USER = 3
 _ACTIVE_SQUAD_STATUSES = ("pending", "matching", "generating", "joining", "running")
 
+# Stale-squad cleanup (2026-12-09). The bug it fixes: a squad row
+# stays in an active status forever when its worker process dies
+# (Ctrl+C, crash, phone reboot, Hub restart) — nothing ever flipped
+# it to completed/failed — so the 3-squad cap counted dead squads
+# while the Hub monitor (in-memory TELEMETRY, empty in a fresh
+# process) said "No active squads running".
+#
+# STALE_SQUAD_HEARTBEAT_SECONDS (10 minutes): a squad is stale when
+# its last heartbeat (or, for a row that never heartbeated, its
+# updated_at) is older than this. The pipeline heartbeats every 60s
+# while alive, so 10 minutes is 10 missed beats — far past any
+# scheduling hiccup, far short of blocking a launch for hours.
+# A dead worker_pid is a second stale signal, but only when the
+# heartbeat is also older than 60s: pids get reused by the OS, so a
+# fresh heartbeat must always win over a pid check.
+STALE_SQUAD_HEARTBEAT_SECONDS = 600
+_STALE_SQUAD_PID_GRACE_SECONDS = 60
+# Refund rule — SAME as squad_runner.delete_squad(): a token is
+# refunded only for a squad stopped in an early status (pending /
+# generating / joining / matching). A squad that reached "running"
+# already played, so its token is spent and is NOT refunded.
+# The sweep marks rows failed; it NEVER deletes squad rows,
+# accounts, or any other data.
+STALE_SQUAD_REFUND_STATUSES = ("pending", "generating", "joining", "matching")
+
+
+def _ensure_squad_liveness_columns(cursor):
+    """Add worker_pid / last_heartbeat if a pre-fix DB lacks them.
+
+    init_db() runs the same migration; this is the defensive path
+    for callers (sweep / heartbeat) hitting a DB that was created
+    before the fix and never went through init_db(). ADD COLUMN
+    only — existing rows and data are untouched.
+    """
+    for _col, _ddl in (
+        ("worker_pid", "ALTER TABLE squad_tasks ADD COLUMN worker_pid INTEGER"),
+        ("last_heartbeat", "ALTER TABLE squad_tasks ADD COLUMN last_heartbeat REAL"),
+    ):
+        try:
+            cursor.execute(f"SELECT {_col} FROM squad_tasks LIMIT 1")
+        except Exception:
+            cursor.execute(_ddl)
+
+
+def _pid_alive(pid):
+    """True if pid names a live process. A pid we may not signal
+    (PermissionError) is alive — only a missing pid is dead."""
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (ValueError, OverflowError, OSError):
+        return False
+    return True
+
+
+def _row_last_seen(row, now):
+    """Last sign of life for a squad row, as a unix timestamp.
+
+    Prefers last_heartbeat; a row that never heartbeated (created
+    before the fix, or just launched and not yet picked up by a
+    pipeline) falls back to updated_at, then created_at. A row with
+    no usable timestamp at all returns 0 (treated as stale).
+    """
+    hb = row["last_heartbeat"] if "last_heartbeat" in row.keys() else None
+    if hb:
+        try:
+            return float(hb)
+        except (TypeError, ValueError):
+            pass
+    for _col in ("updated_at", "created_at"):
+        raw = row[_col] if _col in row.keys() else None
+        if raw:
+            try:
+                return datetime.strptime(
+                    str(raw), "%Y-%m-%d %H:%M:%S").replace(
+                        tzinfo=timezone.utc).timestamp()
+            except (ValueError, TypeError):
+                continue
+    return 0.0
+
+
+def touch_squad_heartbeat(task_id, pid=None):
+    """Record that the pipeline for task_id is alive right now.
+
+    Sets last_heartbeat to now (and worker_pid when given) and
+    bumps updated_at. Called once at pipeline start and every 60s
+    while the pipeline runs. Returns True when a row was updated.
+    """
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        _ensure_squad_liveness_columns(cursor)
+        now = time.time()
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if pid is not None:
+            cursor.execute(
+                "UPDATE squad_tasks SET last_heartbeat = ?, worker_pid = ?, "
+                "updated_at = ? WHERE id = ?",
+                (now, int(pid), now_str, task_id))
+        else:
+            cursor.execute(
+                "UPDATE squad_tasks SET last_heartbeat = ?, updated_at = ? "
+                "WHERE id = ?",
+                (now, now_str, task_id))
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def sweep_stale_squads(stale_seconds=STALE_SQUAD_HEARTBEAT_SECONDS, now=None):
+    """Mark dead squads failed and free their 3-squad-cap slots.
+
+    A row in an active status is stale when its last sign of life
+    is older than stale_seconds (default 10 minutes), or its
+    recorded worker_pid is dead and its heartbeat is also older
+    than 60s. Each stale row is marked status='failed' with a plain
+    log message naming the cause; a token is refunded ONLY for the
+    early statuses (see STALE_SQUAD_REFUND_STATUSES) — a squad that
+    reached "running" gets no refund. Rows are never deleted.
+    The whole sweep runs in one BEGIN IMMEDIATE transaction, so a
+    concurrent launch cannot slip between the check and the mark.
+    Returns {"cleared", "refunded", "task_ids", "details"} where
+    details is [{task_id, status, refunded}] per cleared squad.
+    """
+    if now is None:
+        now = time.time()
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        _ensure_squad_liveness_columns(cursor)
+        placeholders = ",".join("?" * len(_ACTIVE_SQUAD_STATUSES))
+        cursor.execute(
+            f"SELECT * FROM squad_tasks WHERE status IN ({placeholders})",
+            _ACTIVE_SQUAD_STATUSES)
+        rows = cursor.fetchall()
+        cleared = []
+        refunded = 0
+        for row in rows:
+            d = dict(row)
+            last_seen = _row_last_seen(row, now)
+            age = now - last_seen
+            pid = d.get("worker_pid")
+            pid_dead = bool(pid) and not _pid_alive(pid)
+            stale = age > stale_seconds or (
+                pid_dead and age > _STALE_SQUAD_PID_GRACE_SECONDS)
+            if not stale:
+                continue
+            status = d["status"]
+            do_refund = status in STALE_SQUAD_REFUND_STATUSES
+            if pid_dead:
+                cause = (f"worker process {pid} is gone and no "
+                         f"heartbeat for {int(age // 60)} min")
+            else:
+                cause = f"no heartbeat for {int(age // 60)} min"
+            if do_refund:
+                cursor.execute(
+                    "UPDATE users SET tokens = tokens + 1 WHERE id = ?",
+                    (d["user_id"],))
+                refunded += 1
+                note = " (1 Point Refunded)"
+            else:
+                note = (" (no refund - squad had reached running, "
+                        "its token was spent)")
+            cursor.execute(
+                "UPDATE squad_tasks SET status = 'failed', "
+                "log_message = ?, updated_at = ? WHERE id = ?",
+                (f"Stopped: {cause}.{note}",
+                 datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                 d["id"]))
+            cleared.append({"task_id": d["id"], "status": status,
+                            "refunded": do_refund})
+            logger.warning(
+                "Stale squad %s (status %s) marked failed: %s%s",
+                d["id"], status, cause, note)
+        cursor.execute("COMMIT")
+        return {"cleared": len(cleared), "refunded": refunded,
+                "task_ids": [c["task_id"] for c in cleared],
+                "details": cleared}
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
 
 def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode="BR"):
     """Create a squad task AND deduct 1 token in a single DB transaction.
@@ -350,6 +558,12 @@ def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode=
     Either both land or neither does. Raises ValueError for a bad guild
     ID, insufficient tokens, or the 3-active-squad cap; any other error
     rolls the transaction back.
+
+    Before the cap is counted, sweep_stale_squads() clears squads
+    whose worker died without flipping their row to failed — a launch
+    is never refused on dead rows (2026-12-09 phone bug: Hub said
+    "No active squads running" while the launch gate refused on 3
+    dead rows). Live squads still count toward the cap, unchanged.
 
     The 3-squad cap is enforced HERE, inside the transaction, not just
     by the web route's pre-check (which two concurrent launches could
@@ -361,6 +575,15 @@ def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode=
     clean_gid = "".join(filter(str.isdigit, str(guild_id)))
     if not clean_gid:
         raise ValueError("Target Guild ID must contain numeric digits")
+    # Stale-squad sweep (2026-12-09): clear dead rows BEFORE the cap
+    # count, so a launch is never refused on squads whose worker
+    # died (Ctrl+C, crash, reboot, Hub restart). A sweep failure
+    # must never break a launch by itself, so errors are logged and
+    # the launch proceeds to the count below.
+    try:
+        sweep_stale_squads()
+    except Exception:
+        logger.exception("Stale-squad sweep failed before launch; continuing")
     conn = get_db()
     # Autocommit + explicit BEGIN IMMEDIATE: the write lock is held
     # from the cap/token checks through the commit.
@@ -637,6 +860,7 @@ def update_squad_task(task_id, **kwargs):
     _ALLOWED_COLUMNS = {
         "status", "log_message", "accounts_json",
         "glory_start", "glory_current", "glory_gained", "guild_name",
+        "worker_pid", "last_heartbeat",
     }
     conn = get_db()
     cursor = conn.cursor()

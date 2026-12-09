@@ -946,8 +946,9 @@ def _safe_mode_guild_submenu():
             ("7", "Change guild", "between runs only"),
             ("8", "Clear a recorded ban", "only when checked in game"),
             ("9", "Reset today's match count", "old counting bug"),
+            ("10", "Clear stale (dead) squads", "frees blocked slots"),
         ])
-        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
+        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
         if pick == "0":
             return
         elif pick == "1":
@@ -1039,6 +1040,24 @@ def _safe_mode_guild_submenu():
                 _out(f"Cleared {result['cleared']} recorded matches "
                      f"for {result['date']}. Matches today: 0. You "
                      f"can launch again.", style="green")
+            _pause()
+        elif pick == "10":
+            # Stale-squad cleanup (2026-12-09): squads whose worker
+            # died (Ctrl+C, crash, phone reboot, Hub restart) stay
+            # in an active status forever and block the 3-squad cap
+            # while the monitor says "No active squads running".
+            # This marks them failed (refunding only early statuses,
+            # same rule as delete_squad) and frees their slots.
+            # Rows are never deleted.
+            import db as _db
+            result = _db.sweep_stale_squads()
+            if result["cleared"]:
+                _out(f"Cleared {result['cleared']} stale squad(s) "
+                     f"({result['refunded']} token(s) refunded). "
+                     f"You can launch again.", style="green")
+            else:
+                _out("No stale squads — all active squads are alive.",
+                     style="green")
             _pause()
 
 

@@ -1767,3 +1767,64 @@ bans, login failures, limits, or any other day.
 Status: **In code, never proven on phone.** Phone test: menu option 12
 item 9 (or the Hub button), confirm, then launch option 1 — the gate
 must let the run start, and bans/limits must be exactly as before.
+
+## Stale squad cleanup (2026-12-09)
+
+User report from the phone, 2026-12-09: the Hub monitor said "No
+active squads running" but the menu launch gate refused with "You
+already have 3 active squads - stop/delete one first to launch
+another." Both were telling the truth about different things: the
+monitor reads in-memory TELEMETRY, which is empty in a fresh
+process, while the cap counts `squad_tasks` rows in an active
+status — and NOTHING ever flipped a row to completed/failed when
+its worker process died (Ctrl+C, crash, phone reboot, Hub
+restart). Dead squads blocked the cap forever. Worse, Hub startup
+re-resumed those dead rows (`resume_all_active_squads()`), which
+is why the user's old CS squad auto-resumed today and refused
+with "needs 4+ accounts".
+
+Fix, DB/lifecycle only — no gameplay, match flow, safe-mode
+limits, token costs, or the 3-squad cap for LIVE squads changed:
+
+- **Liveness tracking.** `squad_tasks` gains two columns
+  (`worker_pid`, `last_heartbeat`), added by a safe migration in
+  `db.init_db()` — ADD COLUMN only, so existing DBs (including
+  the phone's `gojo.db`) keep working with no data touched. The
+  pipeline records its own pid at start
+  (`db.touch_squad_heartbeat(task_id, pid=os.getpid())`) and a
+  background loop refreshes the heartbeat every 60s while it is
+  genuinely alive (`squad_runner._heartbeat_loop`, cancelled in
+  the pipeline's `finally`).
+- **Stale sweep.** `db.sweep_stale_squads()` (threshold 10
+  minutes, `STALE_SQUAD_HEARTBEAT_SECONDS = 600`): a row in an
+  active status is stale when its last heartbeat — or, for a row
+  that never heartbeated, its `updated_at` — is older than 10
+  minutes, or its recorded worker pid is dead and its heartbeat
+  is also older than 60s (the 60s guard is pid-reuse protection:
+  a fresh heartbeat always wins over a pid check). Each stale
+  row is marked `failed` with a plain log message naming the
+  cause. **Refund rule, same as `delete_squad()`:** a token is
+  refunded only for early statuses (pending / generating /
+  joining / matching); a squad that reached "running" already
+  played, so its token is spent and is NOT refunded. The sweep
+  marks rows failed — it NEVER deletes squad rows, accounts, or
+  any other data.
+- **Wiring.** The sweep runs (a) inside
+  `db.create_squad_task_and_deduct()` before the cap count, and
+  in both Hub launch routes before their fast-path count, so a
+  launch is never refused on dead rows — if the cap is genuinely
+  full of LIVE squads the existing refusal message is unchanged;
+  (b) at Hub startup in `squad_runner.resume_all_active_squads()`
+  BEFORE the resume loop, so dead rows are never re-resumed;
+  (c) on demand — menu option 12 (Safe Mode & Guild), item 10
+  "Clear stale (dead) squads", and the Hub Admin button "Clear
+  Stale Squads" calling admin-only
+  `POST /api/admin/squads/sweep-stale` on both dashboards (Flask
+  `web_flask.py`, FastAPI `web_server.py`), which reports how
+  many stale squads were cleared and how many tokens refunded.
+
+Status: **In code, never proven on phone.** Feature list:
+"Stale squad cleanup", In code (total 67, In code 46). Phone
+test: pull, then launch option 1 with 3 dead squads present —
+the launch must go through instead of refusing, and the dead
+rows must show as failed.
