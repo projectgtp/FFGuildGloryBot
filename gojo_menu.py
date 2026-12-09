@@ -13,7 +13,7 @@ Menu:
     4. Make tokens (sub menu: new tokens / refresh from saved)
     5. Advanced (sub menu: bots & pool, check setup, dashboards)
     6. Clash Squad (4 bots, mode 15 — Squad CS Bot, unproven on phone)
-    7. Lone Wolf (1 bot, mode 43 — start packet exists, no runner yet)
+    7. Lone Wolf (1 bot, mode 43 — solo runner, unproven on phone)
     8. Dress Up & Social (equip workflow, bio — frozen packets,
        unproven on phone)
     0. Exit
@@ -222,39 +222,22 @@ def _clash_squad():
 
 
 def _lone_wolf():
-    """Lone Wolf — checks first, launches nothing fake.
+    """Lone Wolf — runs the real solo runner, nothing invented.
 
-    The honest state, checked statically (2026-12-09, step 3):
-    - The start packet EXISTS: homer_player/tools.py lone_wolf_packet()
-      -> ffcore.GenSoloCS43Packet, mode 43 from config.LoneWolf_Mode.
-    - Nothing calls it: lone_wolf_packet is defined but never called
-      anywhere in the project, and bot.py (the mode-select launcher
-      config.py mentions) does not exist.
-    - The Squad CS Bot (homer_player/skilluse.py) is a 4-bot squad
-      runner: br_start_squad_pkt + team code, and the server picks
-      the mode (match_info field 7, default 15 = Clash Squad). It has
-      no --mode flag. Running it as "Lone Wolf" would queue Clash
-      Squad, not Lone Wolf — so it is NOT launched here.
-    - Lone Wolf is 1v1 / 2v2: it needs 1 solo bot (level 3+ per
-      config.LoneWolf_MinLevel), not a 4-bot squad, and a solo runner
-      (login + lone_wolf_packet + toolsudp.run_match with
-      game_mode=43) that does not exist yet.
-    So this option checks the prerequisites and says plainly what is
-    missing, instead of starting a CS match under an LW name.
+    Entry (Step 6, 2026-12-09): homer_player/lone_wolf_runner.py.
+    It logs in 1 account (skilluse.login_new_account), runs the solo
+    TCP matchmaking loop (auth + keep-alive, then tools.lone_wolf_packet
+    -> ffcore.GenSoloCS43Packet, mode 43), waits for match_info, and
+    hands off to toolsudp.run_match with game_mode=43. A mode other
+    than 43 is refused, never played under the LW name.
+    Honest limits: account level is not verifiable locally (min 3 per
+    config.LoneWolf_MinLevel) — the server decides; the UDP join is
+    toolsudp's cmd 447/448, unproven live. Checks first, in plain
+    language, so a missing piece never looks like a silent failure.
     """
     _rule("Lone Wolf", style="green")
-    _out("1 bot, mode 43. Not proven on phone — no runner yet.",
+    _out("Solo runner — 1 bot, mode 43. Not proven on phone yet.",
          style="yellow")
-    tools_py = ROOT / "homer_player" / "tools.py"
-    try:
-        has_packet = "def lone_wolf_packet" in tools_py.read_text()
-    except Exception:
-        has_packet = False
-    if not has_packet:
-        _out("Not ready: homer_player/tools.py has no lone_wolf_packet.",
-             style="red")
-        _pause()
-        return
     lw_accounts = ROOT / "homer_player" / "accounts.json"
     count = 0
     if lw_accounts.exists():
@@ -267,18 +250,29 @@ def _lone_wolf():
         _out("Not ready: homer_player/accounts.json needs 1+ account "
              f"(has {count}).", style="red")
         _out("That file is the runner's own account list — it is not "
-             "account_bd.json. Add an account there first.", style="dim")
-    else:
-        _out(f"Accounts ready: {count} in homer_player/accounts.json.",
-             style="green")
-    _out("Not launchable yet: the Lone Wolf start packet exists "
-         "(tools.lone_wolf_packet -> ffcore.GenSoloCS43Packet, mode 43), "
-         "but no runner calls it.", style="red")
-    _out("The Squad CS Bot is 4-bot Clash Squad only — running it would "
-         "queue CS, not Lone Wolf, so it is not launched.", style="dim")
-    _out("Still to build: a solo runner (login + lone_wolf_packet + "
-         "toolsudp.run_match with game_mode=43).", style="dim")
-    _pause()
+             "account_bd.json. Add an account there first, then try again.",
+             style="dim")
+        _pause()
+        return
+    import importlib.util
+    if importlib.util.find_spec("protobuf_decoder") is None:
+        _out("Not ready: the protobuf_decoder package is missing "
+             "(skilluse.py imports it).", style="red")
+        _pause()
+        return
+    if not (ROOT / "homer_player" / "lone_wolf_runner.py").exists():
+        _out("Not ready: homer_player/lone_wolf_runner.py is missing.",
+             style="red")
+        _pause()
+        return
+    region = _ask("Region", default="BD")
+    matches = _ask("Matches to play", default="1",
+                   hint="1 = one test match, 0 = keep playing")
+    cmd = ["homer_player/lone_wolf_runner.py", "--region", region,
+           "--matches", matches]
+    _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
+         style="bold green")
+    _run(cmd)
 
 
 def _dressup_submenu():

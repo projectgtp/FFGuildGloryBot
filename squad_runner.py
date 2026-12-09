@@ -651,6 +651,14 @@ async def delete_squad(task_id: int):
         except Exception:
             pass
 
+    # Step 6: drop any pending command file — a dead worker never
+    # reads it, and a later squad with the same id must not inherit it.
+    try:
+        import gojo_commands
+        gojo_commands.clear_commands(task_id)
+    except Exception:
+        pass
+
     if task_id in TELEMETRY["running_tasks"]:
         TELEMETRY["active_squads"] = max(0, TELEMETRY["active_squads"] - 1)
         TELEMETRY["active_bots"] = max(0, TELEMETRY["active_bots"] - 4)

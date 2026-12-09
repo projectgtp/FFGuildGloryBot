@@ -110,6 +110,10 @@ class CreatePackRequest(BaseModel):
 class UpdateGuildNameRequest(BaseModel):
     guild_name: str
 
+
+class TaskCommandRequest(BaseModel):
+    command: str
+
 class ConvertPointsRequest(BaseModel):
     points: int
 
@@ -403,6 +407,29 @@ async def delete_task_route(task_id: int, user: dict = Depends(get_current_user)
         raise HTTPException(status_code=403, detail="Unauthorized")
     await squad_runner.delete_squad(task_id)
     return {"status": "ok", "message": f"Squad #{task_id} and its 4 accounts deleted successfully."}
+
+
+@app.post("/api/client/task/{task_id}/command")
+def send_task_command(task_id: int, req: TaskCommandRequest, user: dict = Depends(get_current_user)):
+    """Step 6 command channel — same route, auth and behaviour as the
+    Flask version: writes one command file for the running squad's
+    br_worker to poll (once per second). 409 when the squad is not
+    running; 400 for an unknown command. No shoot command exists."""
+    import gojo_commands
+
+    task = db.get_squad_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task["user_id"] != user["id"] and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    if task_id not in squad_runner.TELEMETRY.get("running_tasks", {}):
+        raise HTTPException(status_code=409, detail="Squad is not running — no live match to command")
+    command = (req.command or "").strip()
+    try:
+        gojo_commands.write_command(task_id, command)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "ok", "task_id": task_id, "command": command}
 
 
 @app.post("/api/client/clear-failed")

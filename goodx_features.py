@@ -73,17 +73,20 @@ SECTIONS = [
          "Dashboard launch-squad accepts mode CS, but squad_runner.py "
          "falls back to BR Ranked — no CS task path yet. Use the menu."),
         ("Lone Wolf start", IN_CODE,
-         "Solo start packet: homer_player/tools.py lone_wolf_packet() -> "
-         "ffcore.GenSoloCS43Packet, mode 43 from config.LoneWolf_Mode. "
-         "Defined but called nowhere — no runner uses it. Never run on phone."),
-        ("Lone Wolf launch from menu", TO_BUILD,
-         "Menu option 7 checks prerequisites and explains: no solo LW "
-         "runner exists. Squad CS Bot (skilluse.py) is 4-bot CS only — "
-         "running it would queue Clash Squad, not Lone Wolf, so it is "
-         "not launched. Needs a solo runner (login + lone_wolf_packet + "
-         "toolsudp.run_match with game_mode=43)."),
+         "Solo runner built Step 6: homer_player/lone_wolf_runner.py — "
+         "login (skilluse.login_new_account), solo TCP matchmaking "
+         "(auth + keep-alive, then tools.lone_wolf_packet() -> "
+         "ffcore.GenSoloCS43Packet, mode 43), match_info wait, then "
+         "toolsudp.run_match with game_mode=43. A mode other than 43 "
+         "is refused. Level 3+ not verifiable locally; UDP join "
+         "unproven live. Never run on phone."),
+        ("Lone Wolf launch from menu", IN_CODE,
+         "Menu option 7 launches homer_player/lone_wolf_runner.py "
+         "(--region BD --matches 1) after checking accounts.json "
+         "(1+ account) and protobuf_decoder. Never run on phone."),
         ("Lone Wolf launch from Hub", TO_BUILD,
-         "No LW runner to launch; the Hub cannot launch what does not exist."),
+         "Runner is menu-only; the dashboard launches BR squads only, "
+         "no LW task path yet."),
         ("Create custom team", IN_CODE,
          "nggl_create_team in br_engine.py — needs a live session's "
          "key/iv, so no standalone menu launch (option 8 explains); "
@@ -165,12 +168,20 @@ SECTIONS = [
          "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
          "terminates the br_worker subprocess, refunds the token if "
          "stopped early. Tested here; phone test still needed."),
+        ("Command channel into a running match", IN_CODE,
+         "Built Step 6: POST /api/client/task/{id}/command writes "
+         "commands_squad_<id>.json (gojo_commands.py); the br_worker "
+         "polls it once per second from its homer loop and deletes it "
+         "after reading. Commands: pause, resume, cast_homer_now, "
+         "follow_leader. Tested here; phone test still needed."),
         ("Kill enemy with a gun (shoot command)", TO_BUILD,
-         "No shoot/fire-weapon packet exists in the project — grep finds "
-         "only the Homer skill attack (cmd 248, br_engine.py) and "
-         "message-id names. The bot cannot be told to shoot a gun. "
-         "Homer skill is cast automatically by the engine when an enemy "
-         "is in range; there is no dashboard button for it yet either."),
+         "No shoot command is wired, by design. A fire packet exists "
+         "in the CS solo session (homer_player/toolsudp.py "
+         "ActiveSession.fire_burst, cmd 104/105), but it is not "
+         "connected to the BR worker or to the command channel. The "
+         "bot's only attack in the BR worker is the Homer skill, cast "
+         "automatically when an enemy is in range; Cast Homer now is "
+         "a Hub button since Step 6."),
         ("Daily report", TO_BUILD,
          "No code"),
         ("Auto backup to GitHub", TO_BUILD,
@@ -188,49 +199,54 @@ NOTES = [
     "homer_player/homer_worker.py run() cannot run: anugl_match_engine.py "
     "was deleted, so the CS worker transport is missing — the Squad CS Bot "
     "(skilluse.py) is the only CS runner.",
-    "Control channel: the dashboard cannot send commands into a running "
-    "match. The match runs in a separate br_worker.py subprocess; its "
-    "stdin pipe is closed after the payload is sent, and "
-    "squad_runner.TELEMETRY stores only the process handle — no skill, "
-    "pause, or follow handle exists. Only terminating the process "
-    "(Stop squad) is reachable from the Hub.",
+    "Control channel: built Step 6 — gojo_commands.py writes one JSON "
+    "command file per squad (commands_squad_<task_id>.json); the "
+    "br_worker polls it once per second from its asyncio homer loop "
+    "(br_engine.play_game_idle) and deletes it after reading. Pause / "
+    "resume / cast_homer_now / follow_leader now reach a running "
+    "match; Stop squad still terminates the process. No shoot command "
+    "exists in this channel by design.",
 ]
 
 # --- Live Bot View: take over ---
 # What the user can do to a running bot from the Hub page.
-# "works" = a real API endpoint exists today (DELETE /api/client/task/{id}).
-# "to_build" = the in-engine code exists, but the dashboard cannot reach
-# it — the match runs in a separate br_worker.py subprocess, its stdin
-# pipe is closed after the payload is sent, and squad_runner.TELEMETRY
-# stores only the process handle. So each is shown as a plain label —
-# never as a working button. Manual play (move / shoot, joystick /
-# touch) is a later step: no code. And there is NO shoot/fire-weapon
-# packet anywhere in the project, so no "kill enemy with a gun" button
-# can be built from existing code at all.
+# "works" = a real API endpoint + a real in-worker path exists today.
+# Step 6 built the command channel: POST
+# /api/client/task/{id}/command writes commands_squad_<id>.json and
+# the br_worker polls it once per second from its homer loop
+# (br_engine.play_game_idle). "to_build" = no code exists yet.
+# Manual play (move / shoot, joystick / touch) is a later step: no
+# code. There is NO shoot/fire-weapon command in this channel, by
+# design — a fire packet does exist in the CS solo session
+# (homer_player/toolsudp.py ActiveSession.fire_burst, cmd 104/105),
+# but it is a different session and it is NOT wired here.
 TAKEOVER_ACTIONS = [
     ("Stop squad", "works",
      "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
      "terminates the br_worker subprocess, refunds the token if the "
      "squad was stopped early. Needs login."),
-    ("Pause run", "to_build",
-     "GameplayGate.pause() in br_lifecycle.py pauses only inside the "
-     "br_worker subprocess — the dashboard has no handle to it and no "
-     "command channel to the worker. Freezing the process (SIGSTOP) "
-     "would drop the bots from the match, so it is not used."),
-    ("Cast Homer skill now", "to_build",
-     "br_engine._send_active_skill() cmd 248 and "
-     "_send_homer_skill_packets() need the live UDP socket, session "
-     "key and enemy position — all inside the br_worker subprocess. "
-     "The dashboard cannot reach them; there is no command channel. "
-     "The engine already casts Homer automatically when an enemy is "
-     "in range."),
-    ("Follow leader", "to_build",
-     "Quick-chat follow is receive-only (br_engine._decode_quick_chat, "
-     "CHAT_FOLLOW_TRIGGERS 1,2 in br_shared.py) — the bot follows when "
-     "the leader sends quick chat. No dashboard send path exists."),
+    ("Pause run", "works",
+     "POST /api/client/task/{id}/command {\"command\": \"pause\"} -> "
+     "gojo_commands.write_command() -> br_worker polls the file and "
+     "calls life.gate.pause() (br_lifecycle.GameplayGate, the same "
+     "gate death/knock already use). Movement + skill sends stop."),
+    ("Cast Homer skill now", "works",
+     "POST /api/client/task/{id}/command {\"command\": "
+     "\"cast_homer_now\"} -> the worker tries a cast at the next "
+     "homer-loop tick under the NORMAL rules (cooldown + enemy in "
+     "range). With no enemy in range nothing is sent. It never "
+     "bypasses the cooldown; the engine already casts automatically."),
+    ("Follow leader", "works",
+     "POST /api/client/task/{id}/command {\"command\": "
+     "\"follow_leader\"} -> the worker clears the forced-roam state "
+     "(brain.force_roam_until = 0, roam_angle = None) so the movement "
+     "planner goes back to following the nearest teammate "
+     "(brain.leader_pos). If no leader position is known yet, "
+     "nothing changes."),
     ("Kill enemy with a gun (shoot)", "to_build",
-     "No shoot/fire-weapon packet exists in the project. The only "
-     "attack is the Homer skill, cast automatically by the engine."),
+     "No shoot command is wired, by design. A fire packet exists in "
+     "the CS solo session (toolsudp.py fire_burst, cmd 104/105), but "
+     "it is not connected to the BR worker or to this channel."),
     ("Play manually (move / shoot)", "to_build",
      "Later step — joystick / touch control, no code yet."),
 ]
@@ -454,13 +470,13 @@ def render_features_html():
     )
     parts.append("<h2>Take over</h2>")
     parts.append(
-        "<p>Only <strong>Stop squad</strong> works now — it calls the real "
-        "stop endpoint. Everything else is labelled To build, never a "
-        "working button. Why only Stop: the match runs in a separate "
-        "worker process (br_worker.py) and the dashboard has no command "
-        "channel into it — it can only kill that process. Manual play "
-        "(move / shoot) is a later step, and there is no shoot/fire-weapon "
-        "packet in the project, so no gun-kill button can be built.</p>"
+        "<p><strong>Stop squad, Pause, Cast Homer now, and Follow leader "
+        "work now</strong> — they call the real endpoints. The match "
+        "runs in a separate worker process (br_worker.py), and since "
+        "Step 6 the dashboard reaches it through a command file "
+        "(gojo_commands.py): the worker polls it once per second and "
+        "acts, then deletes it. Manual play (move / shoot) is a later "
+        "step, and there is no shoot command in this channel, by design.</p>"
     )
     for name, state, proof in TAKEOVER_ACTIONS:
         if state == "works":
@@ -483,6 +499,14 @@ async function stopTask(id,btn){
   await fetch('/api/client/task/'+id,{method:'DELETE',headers:{'Authorization':'Bearer '+t}});
   loadLive();
 }
+async function sendCommand(id,cmd,btn){
+  var t=localStorage.getItem('gojo_token');
+  if(!t){alert('Log in on the dashboard first, then send a command.');return;}
+  btn.disabled=true;var old=btn.textContent;btn.textContent='Sending...';
+  var r=await fetch('/api/client/task/'+id+'/command',{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify({command:cmd})});
+  if(!r.ok){var d={};try{d=await r.json();}catch(e){}alert('Command failed: '+(d.detail||r.status));}
+  btn.disabled=false;btn.textContent=old;loadLive();
+}
 async function loadLive(){
   try{
     var r=await fetch('/api/live');var d=await r.json();var h='';
@@ -492,7 +516,11 @@ async function loadLive(){
     if(d.running_tasks&&d.running_tasks.length){
       d.running_tasks.forEach(function(t){
         h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';
-        h+='<button onclick="stopTask('+t.task_id+',this)" style="padding:8px 14px;font-size:15px">Stop squad</button><br>';
+        h+='<button onclick="stopTask('+t.task_id+',this)" style="padding:8px 14px;font-size:15px">Stop squad</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\'pause\',this)" style="padding:8px 14px;font-size:15px">Pause</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\'resume\',this)" style="padding:8px 14px;font-size:15px">Resume</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\'cast_homer_now\',this)" style="padding:8px 14px;font-size:15px">Cast Homer now</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\'follow_leader\',this)" style="padding:8px 14px;font-size:15px">Follow leader</button><br>';
       });
     } else { h+='No squad is running right now.<br>'; }
     if(d.last_run_log){

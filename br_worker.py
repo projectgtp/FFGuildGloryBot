@@ -55,6 +55,10 @@ async def run(payload):
         if type(squad_no) is not int or not 1 <= squad_no <= 1000000:
             raise ValueError('Invalid squad number')
         br.UDP_LOG_FILE = str(Path(__file__).resolve().parent / f'udp_logs_squad_{squad_no}.txt')
+        # Step 6 command channel: the dashboard writes command files
+        # named by this squad number; the engine polls them from its
+        # homer loop. Without a squad number there is no channel.
+        br.COMMAND_SQUAD_NO = squad_no
     async def nggl_login(rec, cfg, tag):
         return dict(rec, tag=tag)
     br.login_account=nggl_login

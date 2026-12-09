@@ -869,9 +869,12 @@ send a command into a running match. It can only kill the process.
   (`br_engine._decode_quick_chat`, `CHAT_FOLLOW_TRIGGERS` 1,2 in
   `br_shared.py`): the bot follows when the leader sends quick
   chat. No dashboard send path exists.
-- **Kill enemy with a gun (shoot)** — **no code at all.** No
-  shoot/fire-weapon packet exists in the project. A grep finds
-  only the Homer skill attack (cmd 248) and message-id names.
+- **Kill enemy with a gun (shoot)** — **no code at all in the BR
+  worker path.** (Correction, Step 6: a fire packet *does* exist in
+  the CS solo session — `homer_player/toolsudp.py`
+  `ActiveSession.fire_burst`, cmd 104/105 — but it is not connected
+  to the BR worker, and no shoot command is wired anywhere. The
+  bot's only attack in the BR worker is the Homer skill.)
   The bot cannot be told to shoot a gun. This is listed on the
   Features page as To build, with the reason.
 - **Play manually (move / shoot)** — later step, joystick /
@@ -897,3 +900,87 @@ in this step, so no new auth surface exists. No live server was
 run, no match/account code was run, nothing was pushed. Phone
 test still needed: open the Features page while a squad runs
 and try Stop squad.
+
+## Step 6 — Rebuild what was missing (2026-12-09)
+
+User order: "If nothing have found out, rebuilt/make." Two things
+that were only marked To build are now built from the pieces that
+already existed. Nothing was pushed yet.
+
+### 1. Lone Wolf solo runner — built
+
+New file: `homer_player/lone_wolf_runner.py` (1 bot, mode 43).
+Run it from the menu (option 7) or directly:
+`python3 homer_player/lone_wolf_runner.py --region BD --matches 1`
+
+How it works, all reused code:
+- Login: `skilluse.login_new_account()` — the same MajorLogin +
+  GetLoginData login the Squad CS Bot uses.
+- Solo TCP matchmaking: auth packet + keep-alive (same as
+  `skilluse.master_loop`), then `tools.lone_wolf_packet()` ->
+  `ffcore.GenSoloCS43Packet`, mode 43, instead of the squad
+  create/start packets. Then the same 5-byte-frame read loop with
+  `t_decode_packet()` and `_match_info_from_frame()`, 180 s
+  deadline. A mode other than 43 is refused, never played under
+  the LW name.
+- UDP match: `toolsudp.run_match(..., game_mode=43)` — the
+  match_info fields feed it directly ("2" = server, "3" = UDP key,
+  "4" = JWT, "42" = mask, "1" = match id, "6" = map, "8" = match
+  mode, "5" = sleep). Accounts come from
+  `homer_player/accounts.json` (1 account, moved to running/used
+  by skilluse's account store, same as the CS Bot).
+
+Honest gaps: account level is not verifiable locally (min 3 per
+`config.LoneWolf_MinLevel`) — the server decides; if it refuses,
+no match_info arrives and the runner reports that and stops.
+The UDP join is toolsudp's cmd 447/448, **unproven live** — a
+phone test is the only proof. No silent retries after a failed
+matchmaking wait.
+
+### 2. Command channel into a running match — built
+
+New file: `gojo_commands.py`. One JSON file per squad,
+`commands_squad_<task_id>.json` (atomic write, mode 0600),
+written by the dashboard, polled by the worker once per second
+from its asyncio homer loop (`br_engine.play_game_idle`), read
+and deleted after reading — each command delivered at most once.
+`br_worker.py` sets `br.COMMAND_SQUAD_NO` from the squad payload
+(task id); without a squad number there is no channel. The poll
+sits at the top of the homer loop, *before* the gate check, so a
+paused bot still reads its resume command. A missing file costs
+one stat() call; no BR timing changes.
+
+Commands (the only four):
+- `pause` — `life.gate.pause()` (the same gate death/knock use).
+  Movement + skill sends stop. No SIGSTOP — freezing the process
+  would drop the bots.
+- `resume` — `life.gate.resume()`. Death/knock checks in the
+  loops still apply, so resuming a dead bot does not move it.
+- `cast_homer_now` — tries a cast at the next homer-loop tick
+  under the NORMAL rules (cooldown + enemy in range). With no
+  enemy in range nothing is sent and the worker logs that. It
+  never bypasses the cooldown; the engine already casts
+  automatically when an enemy is in range.
+- `follow_leader` — clears the forced-roam state
+  (`brain.force_roam_until = 0`, `roam_angle = None`) so the
+  movement planner goes back to following the nearest teammate
+  (`brain.leader_pos`, already tracked). If no leader position is
+  known yet, nothing changes and the worker logs that.
+
+Dashboard: `POST /api/client/task/{id}/command` (Flask +
+FastAPI, same auth + ownership checks as DELETE, 409 when the
+squad is not running, 400 for an unknown command). The Hub Live
+Bot View now shows Pause / Resume / Cast Homer now / Follow
+leader buttons per running task. `squad_runner.delete_squad()`
+drops any pending command file, so a later squad with the same
+id never inherits a stale command.
+
+**No shoot command, by design.** No fire-weapon command is
+wired to this channel. (A fire packet exists in the CS solo
+session, `toolsudp.py` `fire_burst` cmd 104/105, but it is a
+different session and is not connected here.)
+
+Status: **In code, never proven on phone.** Phone test still
+needed: run a squad, open `/features`, send Pause / Resume /
+Cast Homer now / Follow leader, and check the worker log; and
+run menu option 7 with 1 account for a real Lone Wolf match.

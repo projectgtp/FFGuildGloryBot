@@ -435,6 +435,35 @@ def delete_task_route(task_id):
     return jsonify({"status": "ok", "message": f"Squad #{task_id} and its 4 accounts deleted successfully."})
 
 
+@app.post("/api/client/task/<int:task_id>/command")
+def send_task_command(task_id):
+    """Step 6 command channel: send one command into a running match.
+
+    Body: {"command": "pause" | "resume" | "cast_homer_now" | "follow_leader"}.
+    Same auth + ownership checks as DELETE. The command is written to
+    commands_squad_<task_id>.json; the br_worker polls it once per
+    second from its homer loop and deletes it after reading. If the
+    squad is not running, 409 — a file with no reader would sit
+    unread, so it is refused instead. No shoot command exists here.
+    """
+    import gojo_commands
+
+    user = get_current_user()
+    task = db.get_squad_task(task_id)
+    if not task:
+        raise ApiError(404, "Task not found")
+    if task["user_id"] != user["id"] and user.get("role") != "admin":
+        raise ApiError(403, "Unauthorized")
+    if task_id not in squad_runner.TELEMETRY.get("running_tasks", {}):
+        raise ApiError(409, "Squad is not running — no live match to command")
+    command = (_body().get("command") or "").strip()
+    try:
+        gojo_commands.write_command(task_id, command)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return jsonify({"status": "ok", "task_id": task_id, "command": command})
+
+
 @app.post("/api/client/clear-failed")
 def clear_failed_tasks():
     user = get_current_user()

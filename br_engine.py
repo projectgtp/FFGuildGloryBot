@@ -44,6 +44,14 @@ from br_rank_startup import (
     build_bodies as build_br_rank_bodies, split_token as split_br_rank_token,
 )
 
+# Step 6 command channel: the dashboard writes one JSON command file
+# per squad (gojo_commands.py); the worker polls it from its asyncio
+# homer loop. Set by br_worker.py from the squad payload (task id);
+# None when the engine runs without a worker (no commands possible).
+import gojo_commands
+
+COMMAND_SQUAD_NO = None
+
 import aiohttp
 import requests
 import urllib3
@@ -4216,6 +4224,11 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         ru_layout, nr = await layouts_from_mask(match_code)
         rel_oid = [2]
         skills_sent = 0
+        # Step 6 command channel: cast_now is set by a "cast_homer_now"
+        # command and consumed by the homer loop below; last_cmd_poll
+        # throttles the command-file poll to once per second.
+        cast_now = [False]
+        last_cmd_poll = [0.0]
         await asyncio.sleep(bypass_hello_delay())
         hello = await nggl_build_hello_packet(f"{account_id}_2585", udp_key_b, match_code)
         await loop.sock_sendto(sock, bytes.fromhex(hello), remote)
@@ -4236,6 +4249,31 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                 return
 
             while not stop_event.is_set():
+                # ---- Step 6 command channel (gojo_commands.py) ----
+                # Polled here, BEFORE the gate check, so a paused bot
+                # still reads its resume command. At most once per
+                # second; a missing file costs one stat() call and no
+                # timing in this loop changes. The gate is thread-safe,
+                # so pausing here also gates the movement thread.
+                if (COMMAND_SQUAD_NO is not None
+                        and time.time() - last_cmd_poll[0] >= 1.0):
+                    last_cmd_poll[0] = time.time()
+                    for _cmd in gojo_commands.drain_commands(COMMAND_SQUAD_NO):
+                        if _cmd == "pause":
+                            life.gate.pause()
+                            _log(f"{tag} [CMD] pause — movement/skill gated")
+                        elif _cmd == "resume":
+                            life.gate.resume()
+                            _log(f"{tag} [CMD] resume — movement/skill resumed")
+                        elif _cmd == "cast_homer_now":
+                            cast_now[0] = True
+                            _log(f"{tag} [CMD] cast_homer_now — will try at next tick")
+                        elif _cmd == "follow_leader":
+                            brain.force_roam_until = 0.0
+                            brain.roam_angle = None
+                            _log(f"{tag} [CMD] follow_leader — forced roam cleared"
+                                 + ("; leader known" if brain.leader_pos is not None
+                                    else "; no leader position known yet"))
                 if life.inactive_107 or life.knocked or life.gate.ticket() is None:
                     await asyncio.sleep(0.5)
                     continue
@@ -4294,6 +4332,7 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                                  and brain.my_pos is not None
                                  and (now_t >= brain.fight_started_at + 1.0 or bool(brain.enemies)))
 
+                    best = None
                     if can_skill:
                         own = list(brain.join_skills or [])
                         known = [k for k in KNOWN_ACTIVE_SKILLS if (not own or k in own)]
@@ -4324,6 +4363,16 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                                 print(f"  [HOMER] 🎯 {name or tag} SPAWN #{skills_sent} skill={sk_id} enemy=short{esid} dist={int(_d)}")
                             except Exception as e:
                                 _log(f"{tag} homer err: {e!r}")
+                    # Step 6: consume a pending cast_homer_now command.
+                    # The cast above already ran under the NORMAL rules
+                    # (cooldown + enemy in range) — the command only
+                    # forces an immediate attempt, it never bypasses
+                    # the cooldown. If nothing was cast, say why.
+                    if cast_now[0]:
+                        cast_now[0] = False
+                        if not can_skill or best is None:
+                            _log(f"{tag} [CMD] cast_homer_now: no cast — "
+                                 f"cooldown_ready={can_skill} enemy_in_range={best is not None}")
                 except asyncio.CancelledError:
                     return
                 except Exception as e:
