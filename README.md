@@ -636,3 +636,60 @@ the redacted view — their prefix is the Garena OAuth base.
   encryption, atomic launch, and the new proto round-trips are
   still behaviour-untested without a live run.
 - Free Fire botting ban risk is unchanged.
+
+## Terminal Control Center (2026-12-09)
+
+One terminal menu for the whole game. Plain text, box lines,
+clear screen before every draw, one-line descriptions.
+
+    python3 main.py --control
+    python3 terminal_control.py
+    # or option 6 in the normal menu (python3 main.py)
+
+| Section | What it does | Wired to |
+|---|---|---|
+| 1 Accounts | Create like accounts, create squad bots, list saved bots, health | `like_system.py create`, `generate_accounts.py`, `gojo_storage.load_json_file("account_bd.json")` |
+| 2 Guild | Live guild glory, members + glory per bot | `glory_read.py --guild <id>` (`glory_live.refresh`, `glory_read.parse_guild`) |
+| 3 Matches & Glory | Start BR run (4 bots, join, like, play), glory history, set glory by hand | `termux_runner.py`, `glory_track.py` |
+| 4 Likes | Like a profile, create accounts, refresh tokens, check my likes | `like_system.py like/create/refresh`, `gojo_like.get_like_count` (via `gojo_menu._check_likes`) |
+| 5 Homer | Status, on/off, run equip now | `homer_config.py` (EQUIP_ENABLED / USE_SKILL), `homer_auto_equip.py` |
+| 6 Friends & Profile | Headpic (via Homer equip); the rest not available yet | `homer_auto_equip.py` (`choose_headpic`) |
+| 7 Dashboard | Web dashboard, parallel dashboard | `web_server.py` / `web_flask.py`, `ariyan_parallel_app.py` |
+| 8 Settings | Check setup, show endpoints, storage status | `main.py --check` (`gojo_check.run_check`), `gojo_endpoints`, `gojo_storage` |
+
+The menu itself imports no game engine: every action runs an
+existing script as a subprocess (or reads a file). A broken engine
+cannot break the menu.
+
+Not available yet (shown as such in the menu, never faked):
+- Standalone guild join — joining only happens inside a Glory run
+  (`squad_runner.execute_squad_pipeline` -> `br_engine.join_clan_for_account`,
+  `nggl_core.join_clan`). No safe terminal entry exists.
+- Stop a run as a separate command — Ctrl+C stops a run
+  (`termux_runner._stop_squad` is internal only). Auto-stop is the
+  `--hours` value on start.
+- Like history — nothing records likes anywhere yet.
+- Live account health (login test per bot) — no dedicated function
+  exists; a Glory run is the login test for now.
+- Confirm friend request — `friend_request_api.confirm_friend_request`
+  exists but has no terminal entry (needs account data + target id).
+- Set bio — `gojox_gen.upload_bio` exists but needs a live JWT and
+  has no terminal entry.
+- Guild banner — no game banner function exists in code
+  (`gojox_gen.banner` is only the terminal ASCII art).
+- Token shop in the terminal — web-only
+  (`web_server.shop_packs` / `shop_buy`); use the dashboard (7.1).
+
+Required modules are all present in this folder now:
+`ARIYANFF_pb2`, `infoClan_pb2`, `thunderFF_pb2`, `game.py`,
+`FYTFF_pb2`, `my_message_pb2`, `reqClan_pb2`, `like_pb2`,
+`like_count_pb2` (rebuilt 2026-12-08, reconstructed / unverified
+live — see "Parallel-stack restore" above). If one is missing,
+the action that needs it fails fast with a plain message.
+
+Verified 2026-12-09 (static only): `ast.parse` on
+`terminal_control.py`, `main.py`, `gojo_menu.py` — 0 failures;
+menu exercised under a pty (draw, Homer status, Settings check,
+exit) without importing any game engine. Nothing was pushed.
+Phone test still needed: every live action (run, like, glory read,
+Homer equip, dashboard) is unproven on a real phone from this menu.

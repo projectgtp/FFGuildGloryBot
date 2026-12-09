@@ -1,5 +1,5 @@
 # ============================================================
-# RASIN  X  MEHEDI  —  homor_rudp.py  (ALL BUGS FIXED)
+# RASIN  X  MEHEDI  —  use_homer.py  (ALL BUGS FIXED)
 # TEA-CBC + USE_ACTIVE_SKILL (cmd 248) + role equip
 # ============================================================
 import asyncio

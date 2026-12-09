@@ -5,6 +5,20 @@ frames. Command/subject meanings are inherited from existing handlers and are
 not independently established by the new dump. No network or raw data is kept.
 """
 import math
+import os
+import sys
+
+# Flat imports below (config, ff_match, ff_udp, homer_config, cs_entity)
+# live in homer_player/ and resolve only if it is on sys.path. Insert that
+# folder (plus the project root, for gojo_secrets / gojo_endpoints) so this
+# module also imports standalone — same pattern as homer_player/tools.py
+# (audit H13).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_HOMER_PLAYER = os.path.join(_HERE, "homer_player")
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if _HOMER_PLAYER not in sys.path:
+    sys.path.insert(0, _HOMER_PLAYER)
 
 import config
 import ff_match
