@@ -1305,3 +1305,19 @@ was run, nothing was pushed. Phone test still needed: set a
 time in menu option 10, build a daily report after a live glory
 read, run a backup, and check the Hub shows the report and
 schedule lines.
+
+## Step 12 — Friends list + guild members / kicks / invites + like targets / history (2026-12-09)
+
+Audit first: guild members ARE fetched in code already — `fetch_clan_info_live()` in ariyan_parallel_app.py POSTs the same GuildReq payload to `/GetClanMembers` (probe_clan_glory.py does the same standalone) and saves `member_glory` {uid: weekly} into clan_history.json. Friend-confirm is real (friend_request_api.py, `/ConfirmFriendRequest`, auto-accept in br_engine.py / nggl_core.py) and team invite/accept is real (nggl_core.invite_player_in_team / accept_team_invite, needs a live session's key/iv). What does NOT exist anywhere: a friends-list endpoint, a send-friend-request endpoint, a guild-kick endpoint, or a guild-invite endpoint (only RequestJoinClan, and the GROUP_CMD "KICKOUT" label is a team/group message id, not a guild kick).
+
+### What was built
+- **Guild members list — guild_members.py (new).** Read-only reader over clan_history.json: returns the saved members (uid + weekly glory, best first), the guild's member count and captain UID. Never logs in, never calls the server, never invents a member — empty until a live GetClanMembers read lands. Honest limit: the member fields come from infoClan_pb2, whose field numbers are UNVERIFIED guesses (and the glory wire dump proved the old GuildInfo numbers wrong), so the parse is unproven until a phone test.
+- **Like target list + like history — like_targets.py (new).** Targets in like_targets.json (UID validated digits 6-15, same rule as the friend-confirm check; adding twice updates, never duplicates). History in like_history.json: one entry per like run (date, target, sent/total, like count before/after, delta). like_system.py cmd_like records every run, wrapped so a history failure never breaks a like run; a failed count read is stored as unknown, never as 0. No daily like cap: none exists in the like code, so none is invented.
+- **Menu option 11 "Friends, Guild & Likes" (new submenu).** Shows saved guild members, refreshes them live (runs probe_clan_glory.py, which logs in with a squad bot), manages like targets (add/remove), shows like history. It says plainly that friends list and guild kick/invite are not available and why.
+- **Hub:** goodx_features.py — "Guild members list" is now In code, "Guild kick / invite a member" stays To build, "Like target list" and "Like history" are now In code, "Send a friend request" and "Friends list" stay To build, "Team invite / accept" added as In code (live session needed). /api/live now carries `guild_members`, `like_history` and `like_targets` keys (file reads only, never a login).
+
+### What is NOT built
+- Friends list, send friend request, guild kick, guild invite — no endpoint or packet for any of them exists in the project.
+- No member names — only UIDs and weekly glory are ever returned; no name is invented.
+
+Status: **In code, never proven on phone.** Verified: `ast.parse` on the touched files — 0 failures; `pytest` — **5 new tests passed** (test_step12.py) plus the full suite; Flask test_client `GET /features` 200 and `GET /api/live` 200 (carries `guild_members`, `like_history`, `like_targets` keys); menu option 11 under piped input draws and exits cleanly. No live server was run, no match/account code was run, nothing was pushed. Phone test still needed: run option 11 → refresh guild members live and check the UIDs/weekly numbers match the in-game guild screen; like a profile (option 2) and check the run appears in like history.

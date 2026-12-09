@@ -238,6 +238,13 @@ async def cmd_like(args):
     else:
         print(f"LIKES SENT: {ok}/{len(use)}  (count read failed)",
               flush=True)
+    try:
+        import like_targets
+        like_targets.record_like(args.uid, ok, len(use),
+                                 before=before, after=after,
+                                 region=args.region)
+    except Exception:
+        pass  # history must never break a like run
 
 
 def main():

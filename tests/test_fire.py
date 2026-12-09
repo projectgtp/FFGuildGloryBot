@@ -166,9 +166,9 @@ def test_features_list_fire_as_in_code():
     counts = Counter(s for _t, items in goodx_features.SECTIONS
                      for _n, s, _p in items)
     assert counts["Done"] == 7
-    assert counts["In code"] == 36
-    assert counts["Partial"] == 2
-    assert counts["To build"] == 14
+    assert counts["In code"] == 40  # Step 12: +members, +like target,
+    assert counts["Partial"] == 2   # +like history, +team invite
+    assert counts["To build"] == 13
 
 
 def test_features_page_has_fire_button():
@@ -187,7 +187,7 @@ def test_features_page_has_fire_button():
               for sec in data["sections"] for f in sec["features"]}
     assert status["Auto-fire (parallel mode + CS solo)"] == "In code"
     assert status["Kill enemy with a gun (shoot command)"] == "In code"
-    assert data["total"] == 59
+    assert data["total"] == 62  # Step 12: +3 net entries
 
 
 def test_command_endpoint_still_requires_login():

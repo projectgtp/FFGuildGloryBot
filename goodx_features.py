@@ -64,8 +64,22 @@ SECTIONS = [
          "progress tracking that exists."),
         ("Multi-guild support", TO_BUILD,
          "One guild per run"),
-        ("Guild members / kicks / invites", TO_BUILD,
-         "No code"),
+        ("Guild members list", IN_CODE,
+         "guild_members.py (Step 12): reads clan_history.json, the "
+         "cache fetch_clan_info_live() fills from a live "
+         "/GetClanMembers read (same GuildReq payload, probe_"
+         "clan_glory.py standalone). Menu option 11 shows it and "
+         "can refresh it live. Honest limit: the member fields "
+         "come from infoClan_pb2, whose numbers are UNVERIFIED "
+         "guesses — the parse is unproven until a phone test. "
+         "Never proven live."),
+        ("Guild kick / invite a member", TO_BUILD,
+         "No code — no kick-member or invite-to-guild endpoint or "
+         "packet anywhere in the project. Only RequestJoinClan "
+         "(the join the bots already use) exists, and the "
+         "GROUP_CMD 'KICKOUT' label is a team/group message id, "
+         "not a guild kick. Team invites are different and do "
+         "exist (see below)."),
     ]),
     ("Matches", [
         ("BR match start", DONE,
@@ -132,10 +146,17 @@ SECTIONS = [
          "4/4 sent, HTTP 200 — but count stayed 8121"),
         ("Like count read", PARTIAL,
          "Token expired, could not read it"),
-        ("Like target list / daily likes", TO_BUILD,
-         "No code"),
-        ("Like history", TO_BUILD,
-         "No code"),
+        ("Like target list", IN_CODE,
+         "like_targets.py (Step 12): saved UIDs in like_targets.json "
+         "(digits, 6-15, same rule as the friend-confirm check). "
+         "Menu option 11 manages it. No daily cap: none exists in "
+         "the like code, so none is invented."),
+        ("Like history", IN_CODE,
+         "like_targets.py (Step 12): one entry per like run in "
+         "like_history.json — date, target, sent/total, like count "
+         "before/after and delta. Recorded by like_system.py after "
+         "every like run; a failed count read is stored as unknown, "
+         "never as 0. Menu option 11 shows it. Never proven live."),
     ]),
     ("Skills & characters", [
         ("Character choice (Homer, menu option 9)", IN_CODE,
@@ -200,8 +221,19 @@ SECTIONS = [
          "Quick chat receive only (RUDP_QUICK_CHAT in br_engine.py) — bots follow the leader. No free-text send from Termux."),
         ("Friend request confirm", IN_CODE,
          "friend_request_api.py, never tested live"),
+        ("Send a friend request", TO_BUILD,
+         "No code — only ConfirmFriendRequest (accept an incoming "
+         "request) exists; no send-friend-request endpoint or "
+         "packet in the project."),
+        ("Team invite / accept", IN_CODE,
+         "nggl_core.py invite_player_in_team / accept_team_invite "
+         "(and ariyan_parallel_app.py copies) — real, but needs a "
+         "live session's key/iv, so no standalone launch. This is "
+         "a team invite, not a guild invite."),
         ("Friends list", TO_BUILD,
-         "No code"),
+         "No code — no friends-list endpoint or packet anywhere in "
+         "the project. Only ConfirmFriendRequest (auto-accept an "
+         "incoming request, br_engine.py / nggl_core.py) exists."),
     ]),
     ("Dashboard & control", [
         ("Web dashboard (Flask + FastAPI)", IN_CODE,
@@ -424,6 +456,21 @@ def build_live_snapshot():
     try:
         import glory_history
         snapshot["glory_history"] = glory_history.history_summary()
+    except Exception:
+        pass
+
+    # 2d. Guild members + like history (Step 12) — file reads only.
+    # Members come from the last live GetClanMembers read (see
+    # guild_members.py); like runs are recorded by like_system.py.
+    try:
+        import guild_members
+        snapshot["guild_members"] = guild_members.members_summary()
+    except Exception:
+        pass
+    try:
+        import like_targets
+        snapshot["like_history"] = like_targets.history_summary()
+        snapshot["like_targets"] = like_targets.load_targets()
     except Exception:
         pass
 

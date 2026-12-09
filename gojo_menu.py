@@ -442,6 +442,107 @@ def _character_glory_submenu():
             _pause()
 
 
+def _friends_guild_likes_submenu():
+    """Friends, Guild & Likes — Step 12. Only real pieces.
+
+    Guild members: guild_members.py reads clan_history.json, the
+    cache fetch_clan_info_live() / probe_clan_glory.py fill from a
+    live /GetClanMembers read. Option 2 re-runs that probe (it logs
+    in with a squad bot). The member fields are UNVERIFIED
+    (infoClan_pb2 numbers are guesses), so the list is shown with
+    that warning until a phone test proves the parse.
+    Friends list: no endpoint exists — only ConfirmFriendRequest
+    (auto-accept an incoming request) — so it is shown as To
+    build, never faked. Guild kick / guild invite: no endpoint
+    either. Like targets / history: like_targets.py, recorded by
+    like_system.py after every like run.
+    """
+    import guild_members
+    import like_targets
+
+    while True:
+        _clear()
+        _rule("Friends, Guild & Likes", style="cyan")
+        try:
+            gm = guild_members.members_summary()
+            lh = like_targets.history_summary()
+            targets = like_targets.load_targets()
+        except Exception as e:
+            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _pause()
+            return
+        _out(f"Guild members read: [bold]{gm['read']}[/bold] of "
+             f"{gm['member_count'] or '?'} in ANIMEHUN",
+             style="green")
+        _out(f"Like targets: [bold]{len(targets)}[/bold] saved — "
+             f"like history: [bold]{lh['runs']}[/bold] run(s), "
+             f"[bold]{lh['sent']}[/bold] sent", style="dim")
+        _out("Friends list: not available — no friends-list endpoint "
+             "in the project (only auto-accept of incoming requests). "
+             "Guild kick / invite: not available — no endpoint.",
+             style="yellow")
+        _show_menu("Friends, Guild & Likes", [
+            ("1", "Show guild members", "saved list, from last live read"),
+            ("2", "Refresh guild members live", "probe, logs in with a bot"),
+            ("3", "Manage like targets", "add / remove a profile UID"),
+            ("4", "Show like history", "per run, sent + count delta"),
+            ("0", "Back", ""),
+        ])
+        pick = _pick(["0", "1", "2", "3", "4"])
+        if pick == "0":
+            return
+        if pick == "1":
+            data = guild_members.load_members()
+            if not data["members"]:
+                _out("No members saved yet — run option 2 (live refresh) "
+                     "first. An empty list means no read has landed, "
+                     "not a 0-member guild.", style="yellow")
+            else:
+                for m in data["members"]:
+                    _out(f"  {m['uid']}: weekly glory {m['weekly_glory']}",
+                         style="dim")
+                _out("Warning: member UIDs / weekly numbers come from "
+                     "infoClan_pb2, whose field numbers are UNVERIFIED "
+                     "guesses — a phone test must prove the parse.",
+                     style="yellow")
+            _pause()
+        elif pick == "2":
+            _out("\nStarting: probe_clan_glory.py --guild 3092262952\n",
+                 style="bold green")
+            _run(["probe_clan_glory.py", "--guild", "3092262952"])
+            _pause()
+        elif pick == "3":
+            for t in like_targets.load_targets():
+                _out(f"  {t['uid']} ({t['region']})", style="dim")
+            if not like_targets.load_targets():
+                _out("No targets yet.", style="yellow")
+            action = _ask("Add or remove (a/r, Enter = back)", default="")
+            if action.strip().lower() == "a":
+                uid = _ask("Profile UID to like", default=DEFAULT_UID)
+                got = like_targets.add_target(uid)
+                _out(f"Saved target {got['uid']}."
+                     if got else "Not a valid UID (digits, 6-15).",
+                     style="green" if got else "red")
+            elif action.strip().lower() == "r":
+                uid = _ask("Profile UID to remove", default="")
+                _out("Removed." if like_targets.remove_target(uid)
+                     else "That UID is not in the list.", style="green")
+            _pause()
+        elif pick == "4":
+            for e in lh["entries"]:
+                delta = (f"delta {e.get('delta'):+d}"
+                         if e.get("delta") is not None
+                         else "count read failed")
+                _out(f"  {e.get('date')} {e.get('time')}: {e.get('uid')} — "
+                     f"sent {e.get('sent')}/{e.get('total')} ({delta})",
+                     style="dim")
+            if not lh["entries"]:
+                _out("No like runs recorded yet — like a profile "
+                     "(menu option 2) and it is recorded here.",
+                     style="yellow")
+            _pause()
+
+
 def _schedule_report_submenu():
     """Scheduler, Report & Backup — Step 11. Nothing invented.
 
@@ -793,6 +894,8 @@ MENU = [
      _character_glory_submenu, True),
     ("10", "Scheduler, Report & Backup", "daily run, report, backup",
      _schedule_report_submenu, True),
+    ("11", "Friends, Guild & Likes", "members, targets, history",
+     _friends_guild_likes_submenu, True),
 ]
 
 
@@ -803,7 +906,7 @@ def main():
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
         choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-                        "10"])
+                        "10", "11"])
         if choice == "0":
             _out("Bye.", style="green")
             return
