@@ -34,8 +34,11 @@ EXCLUDE_NAMES = {
     "clan_tracker.json", "like_history.json", "like_pool.json",
     "like_targets.json", "safe_mode.json", "safe_mode_usage.json",
     "running_accounts.json", "used_accounts.json", "cache.json",
+    # Runtime BR diagnostics log (br_engine.py / homer_player/skilluse.py
+    # append to it on every run, so a hash entry can never stay true).
+    "udp_logs.txt",
 }
-EXCLUDE_PREFIXES = ("account_", "accs_recovery")
+EXCLUDE_PREFIXES = ("account_", "accs_recovery", "udp_logs_")
 EXCLUDE_SUFFIXES = (".pyc", ".db", ".db-journal", ".log", ".lock",
                     "_RBC.json")
 EXCLUDE_GLOBS = ("commands_squad_*.json",)

@@ -2690,3 +2690,78 @@ Honest limits — read before running it.
   `ZX MAX: self cmd107 (death) ends this bot's session` and
   `ZX MAX: 22s UDP silence`, and check whether death-ended
   matches still show a positive delta.
+
+## Step 21 — Concurrent match stacking: the trick (2026-12-10)
+
+Why: the user said it — stacking IS the trick to unlock more
+glory. ZX runs the next match while the current one still plays;
+GOODx now has the same shape, rebuilt in its own code (no ZX code
+copied, no ZX engine imported or run).
+
+What was built (`br_engine.py`, `br_worker.py`, `squad_runner.py`,
+`safe_mode.py`, `web_flask.py`, `web_server.py`, `static/index.html`,
+`tests/test_step21_stacking.py`, `step21-stacking-NOTES.md`):
+- Stacking, opt-in via `GOODX_ZX_STACK=1` or the Hub "ZX STACK"
+  checkbox (amber badge). Only with ZX MAX on, never half-on.
+  While a match is live, the next attempt forms and starts (5ms
+  breather, max 2 live matches by default, clamped 1–10).
+- `br_engine.py`: the one-attempt flow split into
+  `_prepare_squad_attempt` (login → team → assignments →
+  startup packets), `_start_match_attempt` (per-match UDP tasks
+  as a `StackedMatch` tracker), `_close_attempt_lobby` (closes
+  lobby TCPs at match start so the next attempt can open fresh
+  ones), `_classify_match_attempt` (per-match outcome), and
+  `run_stacked_squad` (the stacked loop, per-match outcomes via
+  `[STACK-...]` stdout lines). `_run_one_squad` is now a thin
+  wrapper over the same helpers — sequential behaviour identical.
+- `br_worker.py`: payload `"stacked": true` runs
+  `run_stacked_squad`, so the worker stays alive across matches.
+  SIGTERM/SIGINT aborts live matches cleanly (`unconfirmed` /
+  `aborted`, never finished) before exit.
+- `squad_runner.py`: `parse_stack_line` (pure parser),
+  `_run_stacked_br_pipeline` (one long-lived worker per 2400s
+  auth window; per-match glory delta via `_record_match_glory`
+  with chained before/after so overlapping matches never
+  double-count; daily cap checked per match; 45s search timeout
+  only while nothing is live; ban replacement mirrored from the
+  sequential loop; 3 worker lifetimes without a match stop the
+  run). Telemetry gains `zx_stack` / `stack_fallback` /
+  `live_matches` / `stacked_matches`. `br_worker_env` sets
+  `GOODX_ZX_STACK` explicitly.
+- `_validate_launch_request` now returns an 8-tuple (zx_stack
+  last); Step 16/19/20 tests updated to the new shape.
+- Fallback (required): a second formation failing at team /
+  assignment / validation / error while a match is live emits
+  `[STACK-REJECTED]` + `[STACK-FALLBACK]`, latches stacking off
+  for the run, and finishes live matches one at a time. One
+  rejection burns no tokens and never spins the loop. A failure
+  with nothing live is an ordinary failed formation, not a
+  rejection.
+- Tests: `tests/test_step21_stacking.py` (20 new). Full suite:
+  **679 passed, 0 failed**. Features: **82 total — 7 Done, 62 In
+  code, 2 Partial, 11 To build** (+1 In code: concurrent match
+  stacking).
+
+Honest limits — read before running it.
+- NOT phone-tested. Whether the server accepts a second team
+  formation while a match is live is UNPROVEN until a phone run.
+  Landing in sequential fallback on the first run is a correct
+  outcome, not a failure. The server-kick/dedupe risk is still
+  open: if the server kicks BOTH sessions, the live match could
+  die too — the engine reports whatever happens, but nothing
+  here can prevent a server-side kick.
+- No member-drop grace and no 3/4 relogin in the stacked
+  pipeline (deliberate — re-authing mid-window would re-form a
+  second team under live matches). A dropped bot waits for the
+  next auth window / worker respawn.
+- The worker holds one auth payload for its whole life (40-min
+  window); near the window edge, formation failures are normal
+  failed attempts and the runner respawns with fresh auth.
+- Phone test (after push + pull): set `GOODX_ZX_STACK=1` and
+  `GOODX_ZX_MAX=1` (or tick ZX MAX + ZX STACK in the Hub),
+  launch ONE squad, watch 10 minutes. The proof is in the log:
+  `[STACK-MATCH-START] m2 (2 live)` BEFORE `[STACK-MATCH-END]
+  m1` — the overlap. Compare the in-game THIS WEEK before/after
+  against the sum of the per-match deltas. If you see
+  `[STACK-REJECTED]` + `[STACK-FALLBACK]`, note the reason and
+  report it; do not re-enable stacking by hand mid-run.

@@ -15,6 +15,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 *.log
+udp_logs*.txt
 quarantine/
 .env
 # Runtime state written by the runners / Hub / parallel app — never

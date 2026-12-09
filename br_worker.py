@@ -6,6 +6,7 @@ account data, transferred through a private stdin pipe, never via arguments.
 import asyncio
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -64,6 +65,26 @@ async def run(payload):
     async def nggl_login(rec, cfg, tag):
         return dict(rec, tag=tag)
     br.login_account=nggl_login
+    # Step 21: stacked mode (payload 'stacked': True, only spawned
+    # when GOODX_ZX_STACK=1 + ZX MAX) keeps this worker alive across
+    # matches and reports each match on stdout as [STACK-...] lines,
+    # so the runner can record a glory delta per match. SIGTERM /
+    # SIGINT (the runner's stop) sets the engine's stop event instead
+    # of killing the process outright, so live matches are aborted
+    # cleanly and reported before exit. Pace flags are NOT passed
+    # here: play_game_idle resolves None from the env the runner
+    # built (br_worker_env), exactly as the sequential path does.
+    if payload.get('stacked'):
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except (NotImplementedError, ValueError, RuntimeError):
+                pass
+        return await br.run_stacked_squad(
+            batch, match_mode=mode, preauthenticated=True,
+            stop_event=stop_event)
     # The frontend already performed real login/cache validation. Avoid sleeping
     # 1.5 seconds after each local dict-copy adapter call; all team and UDP
     # cleanup/requeue guards remain in run_one_squad.

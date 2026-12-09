@@ -343,5 +343,5 @@ def test_feature_list_has_stale_cleanup():
     assert items["Stale squad cleanup"][0] == "In code"
     assert "10 minutes" in items["Stale squad cleanup"][1]
     summary = goodx_features.features_summary()
-    assert summary["total"] == 81  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
-    assert summary["counts"]["In code"] == 61  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
+    assert summary["total"] == 82  # Step 21 (2026-12-10): +1 In code (concurrent match stacking)
+    assert summary["counts"]["In code"] == 62  # Step 21 (2026-12-10): +1 In code (concurrent match stacking)

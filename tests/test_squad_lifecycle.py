@@ -107,10 +107,10 @@ def test_features_step14_counts():
     assert items["Lobby TCP close detection"][0] == "In code"
     assert items["Custom invite to a random guild member"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 81  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
+    assert summary["total"] == 82  # Step 21 (2026-12-10): +1 In code (concurrent match stacking)
     assert summary["counts"]["Done"] == 7
     # Audit D (2026-12-09): token shop reclassified In code -> Partial —
     # endpoints exist, no dashboard UI calls them. In code 46 -> 45.
-    assert summary["counts"]["In code"] == 61  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
+    assert summary["counts"]["In code"] == 62  # Step 21 (2026-12-10): +1 In code (concurrent match stacking)
     assert summary["counts"]["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert summary["counts"]["To build"] == 11  # Step 15: Hub CS launch left

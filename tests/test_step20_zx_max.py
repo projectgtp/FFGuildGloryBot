@@ -235,8 +235,8 @@ def test_three_squad_cap_unchanged_in_zx_max(
         lambda fast_mode=None, zx_pace=None, zx_max=None: (True, "test"))
     captured = []
 
-    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None):
-        captured.append((task_id, fast_mode, zx_pace, zx_max))
+    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None, zx_stack=None):
+        captured.append((task_id, fast_mode, zx_pace, zx_max, zx_stack))
 
         async def _noop():
             return None
@@ -254,7 +254,7 @@ def test_three_squad_cap_unchanged_in_zx_max(
                         headers=headers)
         assert r.status_code == 200, _body(r)
     assert len(captured) == 3
-    assert all(mx is True for _, _, _, mx in captured)
+    assert all(mx is True for _, _, _, mx, _ in captured)
     r = client.post("/api/client/launch-squad",
                     json={"region": "BD", "guild_id": "3092262952",
                           "mode": "BR", "zx_max": True},
@@ -308,19 +308,20 @@ def test_engine_zx_max_idle_timeout_is_22s():
 
 def test_flask_validate_launch_zx_max_flag():
     base = {"region": "BD", "guild_id": "3092262952", "mode": "BR"}
-    # The tuple is 7 values: fast_mode -3, zx_pace -2, zx_max -1.
-    assert web_flask._validate_launch_request(dict(base))[-1] is None
+    # The tuple is 8 values: fast_mode -4, zx_pace -3, zx_max -2,
+    # zx_stack -1. (Step 20: it was 7 values — zx_max -1.)
+    assert web_flask._validate_launch_request(dict(base))[-2] is None
     assert web_flask._validate_launch_request(
-        dict(base, zx_max=True))[-1] is True
+        dict(base, zx_max=True))[-2] is True
     assert web_flask._validate_launch_request(
-        dict(base, zx_max="true"))[-1] is True
+        dict(base, zx_max="true"))[-2] is True
     assert web_flask._validate_launch_request(
-        dict(base, zx_max=False))[-1] is False
+        dict(base, zx_max=False))[-2] is False
     # The other flags still sit in their own slots.
     assert web_flask._validate_launch_request(
-        dict(base, fast_mode=True, zx_pace=True, zx_max=True))[-3] is True
+        dict(base, fast_mode=True, zx_pace=True, zx_max=True))[-4] is True
     assert web_flask._validate_launch_request(
-        dict(base, fast_mode=True, zx_pace=True, zx_max=True))[-2] is True
+        dict(base, fast_mode=True, zx_pace=True, zx_max=True))[-3] is True
 
 
 def test_fastapi_launch_request_zx_max_flag():
@@ -330,7 +331,7 @@ def test_fastapi_launch_request_zx_max_flag():
     req2 = web_server.LaunchSquadRequest(
         region="BD", guild_id="3092262952", mode="BR", zx_max=True)
     assert req2.zx_max is True
-    assert web_server._validate_launch_request(req2)[-1] is True
+    assert web_server._validate_launch_request(req2)[-2] is True
 
 
 def test_task_telemetry_carries_zx_max():
@@ -362,8 +363,8 @@ def test_launch_route_passes_zx_max_flag(tmp_path, monkeypatch, client):
         lambda fast_mode=None, zx_pace=None, zx_max=None: (True, "test"))
     captured = []
 
-    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None):
-        captured.append((task_id, fast_mode, zx_pace, zx_max))
+    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None, zx_stack=None):
+        captured.append((task_id, fast_mode, zx_pace, zx_max, zx_stack))
 
         async def _noop():
             return None
@@ -379,7 +380,7 @@ def test_launch_route_passes_zx_max_flag(tmp_path, monkeypatch, client):
                           "mode": "BR", "zx_max": True},
                     headers=headers)
     assert r.status_code == 200, _body(r)
-    assert captured == [(captured[0][0], None, None, True)]
+    assert captured == [(captured[0][0], None, None, True, None)]
     assert _body(r)["zx_max"] is True
     assert _body(r)["zx_pace"] is False
     r2 = client.post("/api/client/launch-squad",

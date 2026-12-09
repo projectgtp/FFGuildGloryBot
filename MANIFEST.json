@@ -13,9 +13,9 @@
   },
   {
     "file": ".gitignore",
-    "lines": 66,
-    "bytes": 1601,
-    "sha256": "8e10370676847c7799c0f979b4e7fc1da31c7feac1fff6887c6124c3f030475b"
+    "lines": 67,
+    "bytes": 1615,
+    "sha256": "4d6511c201073181f05b18b1ce8bbbce864a9cfdcc2ae6aa526efeecd6c61def"
   },
   {
     "file": "ARIYANFF_pb2.py",
@@ -49,9 +49,9 @@
   },
   {
     "file": "README.md",
-    "lines": 2692,
-    "bytes": 152940,
-    "sha256": "83aaad544f0cb7171c0b169dc6c94e7b8b2d42eb90974a0bfbafc7feb98674c4"
+    "lines": 2767,
+    "bytes": 157096,
+    "sha256": "86bb1e855c8bafe427e5c718c13531e6c4a86d1ddbf7eded51fc72a986061e23"
   },
   {
     "file": "app.py",
@@ -85,9 +85,9 @@
   },
   {
     "file": "br_engine.py",
-    "lines": 6229,
-    "bytes": 287435,
-    "sha256": "349326c2bbe50a2c3883296665960e6d1f9b62b34ea0449f9f7a96634338de22"
+    "lines": 6609,
+    "bytes": 305147,
+    "sha256": "c0c303a5638b047c40295a7682fac3e0491a7bf1c76eae236693d536ad76e2d2"
   },
   {
     "file": "br_lifecycle.py",
@@ -121,9 +121,9 @@
   },
   {
     "file": "br_worker.py",
-    "lines": 89,
-    "bytes": 4167,
-    "sha256": "d59dfb9458a93e113e2768238a49bf8e41ea7dbdfee9a0ea4e5576a174064973"
+    "lines": 110,
+    "bytes": 5252,
+    "sha256": "0fb3b12dad0ca249c12bfa633cd6f315f3f7c0072e68aafc5df118907a9ba16e"
   },
   {
     "file": "character_choice.py",
@@ -307,9 +307,9 @@
   },
   {
     "file": "goodx_features.py",
-    "lines": 1088,
-    "bytes": 58357,
-    "sha256": "8cb366f44b5a94a066adf2a1e93839308a942c1eb6233f623d369e5ff277e9ed"
+    "lines": 1108,
+    "bytes": 59635,
+    "sha256": "438b2fa269205c08240f7c4067808c1dbdc59cd41bc119040472afadee2ae863"
   },
   {
     "file": "google_dns.py",
@@ -631,9 +631,9 @@
   },
   {
     "file": "regen_manifest.py",
-    "lines": 98,
-    "bytes": 3702,
-    "sha256": "dd27cf6513c066d90893bffdf0971b886147ebe9bfb1f1e4e996d1a49edba1e0"
+    "lines": 101,
+    "bytes": 3880,
+    "sha256": "1b53090a0f3aa732ef7bd95e97c38a3e921be31f7e442878d4e76d3e5b7f8713"
   },
   {
     "file": "reqClan_pb2.py",
@@ -649,9 +649,9 @@
   },
   {
     "file": "safe_mode.py",
-    "lines": 1076,
-    "bytes": 43101,
-    "sha256": "a16761bd6d378626b5068c3cf7e763b61c2d87ba2d729113322badc183a5a725"
+    "lines": 1097,
+    "bytes": 43853,
+    "sha256": "173eda206adfc3cdc47623afebf40a9e27fde20c569bb91d9ab43b3bc1ed6833"
   },
   {
     "file": "scheduler.py",
@@ -679,15 +679,15 @@
   },
   {
     "file": "squad_runner.py",
-    "lines": 1862,
-    "bytes": 87760,
-    "sha256": "95ea778b7d89e80f5834f0bf606b8405ac2b0684c36c58bf89692f2847779d73"
+    "lines": 2444,
+    "bytes": 116642,
+    "sha256": "be341c0d090d3c3bcd1e0a9d428061216da64f8f3a4639e8bced6a843d4503f5"
   },
   {
     "file": "static/index.html",
-    "lines": 1732,
-    "bytes": 91095,
-    "sha256": "8bcfec4e83025afd27b0b83c4ea9144d447d2d78d2575bc586c56f10cbf2f60f"
+    "lines": 1748,
+    "bytes": 92660,
+    "sha256": "9aa1a6f4b493a54674d93090764c72a0aa79b4f0803b8a0e24d0b29f5d2e0445"
   },
   {
     "file": "step19-zx-pace-NOTES.md",
@@ -700,6 +700,12 @@
     "lines": 249,
     "bytes": 12636,
     "sha256": "b4f3dfa6dcca29dd0f38a6f8f1bb498daa985c03b8959f4334b5b0ed07e6aff4"
+  },
+  {
+    "file": "step21-stacking-NOTES.md",
+    "lines": 275,
+    "bytes": 14552,
+    "sha256": "905d771caaa1850e171a8384e1b372820366db669bd82f1ead95cfb6b9397cd3"
   },
   {
     "file": "termux_runner.py",
@@ -806,8 +812,8 @@
   {
     "file": "tests/test_fire.py",
     "lines": 197,
-    "bytes": 8742,
-    "sha256": "a3caaf1e7a0d9060090825c082a0b3ba72aeab5f3f453e328d097bf5254c9e50"
+    "bytes": 8764,
+    "sha256": "04281cfdae3898b76c45ab826269978f0574e5f0dfef08c93cfaec613758c75c"
   },
   {
     "file": "tests/test_game.py",
@@ -920,20 +926,20 @@
   {
     "file": "tests/test_squad_lifecycle.py",
     "lines": 116,
-    "bytes": 5003,
-    "sha256": "ce6524b19a13df3950a583d3b5a85c9626393eb4763da5f747c6816fd9b1137a"
+    "bytes": 5025,
+    "sha256": "193a778b4490461eff24792d4b53cccb6f7e4473c04e16a4bd37a316d86b6ce9"
   },
   {
     "file": "tests/test_stale_squads.py",
     "lines": 347,
-    "bytes": 15359,
-    "sha256": "3f680691609fef117e22a64d3cc2b525e0fd7e59bb8c6496852cf73a6c4c70b3"
+    "bytes": 15381,
+    "sha256": "a1ba44bbf722698308895ad869826dccb248036329cc233f759b10fa7e665e2a"
   },
   {
     "file": "tests/test_step11.py",
     "lines": 200,
-    "bytes": 8889,
-    "sha256": "cbee92efac7bcf72914fe287a376fff643c8174704518fc7bbe7d7d6fbd4d9a1"
+    "bytes": 8911,
+    "sha256": "67e25bff30ec119cab937ef875acbde1b16543da39c0422c386149cac65d7ebc"
   },
   {
     "file": "tests/test_step12.py",
@@ -949,9 +955,9 @@
   },
   {
     "file": "tests/test_step16_fast_cycle.py",
-    "lines": 484,
-    "bytes": 18873,
-    "sha256": "f7578fff35cd1dec476ee3ba2bd71bd655e2947f208b9a43e47babf2f82bb665"
+    "lines": 489,
+    "bytes": 19187,
+    "sha256": "e962ee2a5ef2789336c90cc6d392f96df311d2fef4cca9bc86287c25361e75bf"
   },
   {
     "file": "tests/test_step16_team_a.py",
@@ -973,15 +979,21 @@
   },
   {
     "file": "tests/test_step19_zx_pace.py",
-    "lines": 437,
-    "bytes": 17247,
-    "sha256": "3a33667d47680731041181957ed9be5c2e8c4c37348e0ecf5c0739ff90872036"
+    "lines": 439,
+    "bytes": 17413,
+    "sha256": "152d035a947c0a48cff7184f354936a2ae3a4d605d0c4f0a753cf25b297a976f"
   },
   {
     "file": "tests/test_step20_zx_max.py",
-    "lines": 466,
-    "bytes": 19040,
-    "sha256": "1788d5aef87ab270eaf958fda9bdfe518a37a700965b389aa68f92498099edc4"
+    "lines": 467,
+    "bytes": 19160,
+    "sha256": "185894c8827fa9d807a310d655c6e34208a20a6fb7e236b71e7ca8a037914f2c"
+  },
+  {
+    "file": "tests/test_step21_stacking.py",
+    "lines": 555,
+    "bytes": 22192,
+    "sha256": "dcbb237ac979f2302f1ad78e8ef5e0dd8c5f08b9743dbec1dbc7c3cdcd8805db"
   },
   {
     "file": "tests/test_step9.py",
@@ -1099,20 +1111,20 @@
   },
   {
     "file": "web_flask.py",
-    "lines": 1034,
-    "bytes": 39734,
-    "sha256": "4193b8546d9ca8ca89ba04c251bcd02c1bb6ec7e5e5ad9b81132c10af05554e7"
+    "lines": 1054,
+    "bytes": 40620,
+    "sha256": "e3f5dfe8eadbcbe09bce16e29384ad65de708bef7a73409e53e9607b8c2a3def"
   },
   {
     "file": "web_server.py",
-    "lines": 973,
-    "bytes": 42287,
-    "sha256": "e42537629fbfe40961ea0624c185374027df03b7965d13ea84fee9a74b1679c6"
+    "lines": 986,
+    "bytes": 42987,
+    "sha256": "ee5b71432d2bc28833e7dacccd1740ea3f1f2c974492709643f59757e87a3d5d"
   },
   {
     "file": "MANIFEST.json",
-    "lines": 1112,
-    "bytes": 30192,
-    "sha256": "49880c0bbb0937cc90e5737fb748e7b886310025f8294c76235ed3ff4778a126"
+    "lines": 1124,
+    "bytes": 30536,
+    "sha256": "19ad74f09606e354f08fdf23e94005b451accad38d9d55d77bbe5ed075d23017"
   }
 ]

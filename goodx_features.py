@@ -253,6 +253,26 @@ SECTIONS = [
          "step20-zx-max-NOTES.md); clean volume today is 3 squads "
          "(12 bots). ZX MAX raises ban risk above every other "
          "profile. Never proven live."),
+        ("Concurrent match stacking (ZX stack)", IN_CODE,
+         "br_engine.py + br_worker.py + squad_runner.py + "
+         "safe_mode.py (Step 21): GOODX_ZX_STACK=1 enables "
+         "stacking — the next match forms and starts while the "
+         "current one is still live (5ms breather, max 2 live "
+         "matches by default), the ZX trick rebuilt in GOODx's "
+         "own code. Only with ZX MAX on, never half-on. The "
+         "worker stays alive across matches and reports per-match "
+         "outcomes on stdout; the runner records overlapping "
+         "glory deltas without double-counting and checks the "
+         "daily cap per match. If the server rejects the second "
+         "team formation while a match is live, stacking latches "
+         "off for the run and matches finish one at a time "
+         "(sequential fallback, no tokens burned). Hub launch "
+         "checkbox + amber 'ZX STACK' badge on squad cards. "
+         "Honest limit: NOT phone-tested — whether the server "
+         "accepts a second formation while a match is live is "
+         "unproven; a first run landing in fallback is a correct "
+         "outcome, not a failure. No member-drop grace or 3/4 "
+         "relogin in the stacked pipeline. Never proven live."),
         ("Roster-first team confirmation", IN_CODE,
          "br_engine.py (Step 16): on team invite frames the slave "
          "and master loops parse the server's team roster "

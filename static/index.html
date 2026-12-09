@@ -290,6 +290,20 @@
               <span class="block text-[11px] text-slate-500 mt-0.5">0s between matches, up to 10000 matches/day, death / 22s-idle ends. Run length stays capped at 2h. Highest ban risk.</span>
             </span>
           </label>
+          <!-- Step 21: ZX STACK toggle. Per-launch flag, only with
+               ZX MAX on: while a match is live, the next match
+               starts for the same 4 accounts (max 2 live). Falls
+               back to sequential if the server rejects the second
+               team formation. Same 2h run cap, same 3-squad cap,
+               glory still a real server read — one delta per match
+               end. Highest ban risk of any profile. -->
+          <label class="flex items-start space-x-2.5 bg-amber-50/70 border border-amber-300 rounded-xl p-3 cursor-pointer">
+            <input type="checkbox" id="squad-zx-stack" class="mt-0.5 w-4 h-4 accent-amber-600">
+            <span>
+              <span class="block text-xs font-bold text-slate-800">ZX STACK — next match while one is live</span>
+              <span class="block text-[11px] text-slate-500 mt-0.5">Only with ZX MAX. Starts the next match while the current one still plays (max 2 live); falls back to sequential if the server rejects the second team. Same 2h cap.</span>
+            </span>
+          </label>
             <button type="submit" id="btn-launch-squad" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-100 text-sm transition flex items-center justify-center space-x-2">
               <i data-lucide="play" class="w-4 h-4"></i>
               <span>Verify & Launch Squad</span>
@@ -881,7 +895,7 @@
       fetch('/api/client/launch-squad', {
         method: 'POST',
         headers: getTokenHeader(),
-        body: JSON.stringify({ region, guild_id, guild_name, mode: (document.getElementById('squad-mode')||{value:'BR'}).value, fast_mode: !!(document.getElementById('squad-fast-mode') && document.getElementById('squad-fast-mode').checked), zx_pace: !!(document.getElementById('squad-zx-pace') && document.getElementById('squad-zx-pace').checked), zx_max: !!(document.getElementById('squad-zx-max') && document.getElementById('squad-zx-max').checked) })
+        body: JSON.stringify({ region, guild_id, guild_name, mode: (document.getElementById('squad-mode')||{value:'BR'}).value, fast_mode: !!(document.getElementById('squad-fast-mode') && document.getElementById('squad-fast-mode').checked), zx_pace: !!(document.getElementById('squad-zx-pace') && document.getElementById('squad-zx-pace').checked), zx_max: !!(document.getElementById('squad-zx-max') && document.getElementById('squad-zx-max').checked), zx_stack: !!(document.getElementById('squad-zx-stack') && document.getElementById('squad-zx-stack').checked) })
       })
       .then(r => r.json())
       .then(data => {
@@ -1121,6 +1135,7 @@
                 ${telem.fast_mode ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-amber-100 text-amber-800 border border-amber-200">Fast mode</span>' : ''}
                 ${telem.zx_pace ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200">ZX pace</span>' : ''}
                 ${telem.zx_max ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-rose-100 text-rose-800 border border-rose-200">ZX MAX</span>' : ''}
+                ${telem.zx_stack ? '<span class="px-3 py-1 rounded-full text-xs font-black uppercase bg-amber-100 text-amber-800 border border-amber-300">ZX STACK</span>' : ''}
                 <span class="px-3 py-1 rounded-full text-xs font-black uppercase flex items-center ${
                   t.status === 'completed' ? 'bg-slate-100 text-slate-700' :
                   isLive ? 'bg-emerald-100 text-emerald-800 border border-emerald-200 badge-pulse' :
@@ -1496,6 +1511,7 @@
               ${telem.fast_mode ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase border border-amber-200">Fast mode</span>' : ''}
               ${telem.zx_pace ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-fuchsia-100 text-fuchsia-800 text-[10px] font-black uppercase border border-fuchsia-200">ZX pace</span>' : ''}
               ${telem.zx_max ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-black uppercase border border-rose-200">ZX MAX</span>' : ''}
+              ${telem.zx_stack ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase border border-amber-300">ZX STACK</span>' : ''}
             </td>
             <td class="py-2.5 px-3 font-bold text-indigo-600">Round #${telem.round || 1}</td>
             <td class="py-2.5 px-3 font-extrabold text-emerald-600">${t.glory_gained == null ? '—' : '+'+t.glory_gained}</td>

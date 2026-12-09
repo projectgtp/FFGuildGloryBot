@@ -138,6 +138,12 @@ class LaunchSquadRequest(BaseModel):
     # non-MAX profile; None (omitted) lets the GOODX_ZX_MAX env
     # decide. ZX MAX wins over ZX pace wins over fast mode.
     zx_max: Optional[bool] = None
+    # Step 21: per-launch stacking flag. Same rule: True runs this
+    # squad with concurrent match stacking (next match starts
+    # while one is live); False forces sequential; None (omitted)
+    # lets the GOODX_ZX_STACK env decide. Only meaningful with
+    # ZX MAX on (the runner enforces it).
+    zx_stack: Optional[bool] = None
 
 class BuyRequest(BaseModel):
     pack_id: int
@@ -310,7 +316,9 @@ def _validate_launch_request(req: "LaunchSquadRequest"):
     zx_pace = req.zx_pace
     # Step 20: same rule for the ZX MAX flag.
     zx_max = req.zx_max
-    return region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max
+    # Step 21: same rule for the stacking flag.
+    zx_stack = req.zx_stack
+    return region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max, zx_stack
 
 
 # Cryptographic Session Auth Dependency (Anti-Cracking / Anti-ID Manipulation)
@@ -436,7 +444,7 @@ def client_status(user: dict = Depends(get_current_user)):
 
 @app.post("/api/client/launch-squad")
 async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = Depends(get_current_user)):
-    region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max = _validate_launch_request(req)
+    region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max, zx_stack = _validate_launch_request(req)
     # Step 15: a CS launch is refused HERE, before any task is created
     # or token deducted, when the real CS runner cannot run (fewer
     # than 4 accounts in homer_player/accounts.json, or no
@@ -502,9 +510,11 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
     # The env is never mutated here, so one fast launch cannot
     # flip another squad's profile. Step 19: same rule for the
     # per-launch ZX-pace flag and GOODX_ZX_PACE. Step 20: same
-    # rule for the per-launch ZX MAX flag and GOODX_ZX_MAX.)
+    # rule for the per-launch ZX MAX flag and GOODX_ZX_MAX.
+    # Step 21: same rule for the per-launch stacking flag and
+    # GOODX_ZX_STACK.)
     asyncio.create_task(squad_runner.execute_squad_pipeline(
-        task["id"], fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max))
+        task["id"], fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max, zx_stack=zx_stack))
 
     try:
         import safe_mode as _sm_resp
@@ -514,10 +524,12 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
             else _sm_resp.zx_pace_enabled()
         _effective_mx = bool(zx_max) if zx_max is not None \
             else _sm_resp.zx_max_enabled()
+        _effective_st = _sm_resp.zx_stack_active(zx_stack, _effective_mx)
     except Exception:
         _effective_fast = bool(fast_mode)
         _effective_zx = bool(zx_pace)
         _effective_mx = bool(zx_max)
+        _effective_st = bool(zx_stack) and bool(zx_max)
     return {
         "status": "ok",
         "message": "Squad verified & launched successfully! 1 token deducted.",
@@ -525,6 +537,7 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
         "fast_mode": _effective_fast,
         "zx_pace": _effective_zx,
         "zx_max": _effective_mx,
+        "zx_stack": _effective_st,
     }
 
 

@@ -291,7 +291,23 @@ def _validate_launch_request(body):
             zx_max = bool(raw_mx)
         else:
             zx_max = False
-    return region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max
+    # Step 21: per-launch stacking flag. Same rule as fast_mode:
+    # absent means None and the GOODX_ZX_STACK env decides. Only
+    # meaningful with ZX MAX on (safe_mode.zx_stack_active
+    # enforces it in the runner).
+    if "zx_stack" not in body:
+        zx_stack = None
+    else:
+        raw_st = body.get("zx_stack")
+        if isinstance(raw_st, bool):
+            zx_stack = raw_st
+        elif isinstance(raw_st, str):
+            zx_stack = raw_st.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(raw_st, (int, float)):
+            zx_stack = bool(raw_st)
+        else:
+            zx_stack = False
+    return region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max, zx_stack
 
 
 # --- Auth (same as web_server.py get_current_user / require_admin) ---
@@ -496,7 +512,7 @@ def client_status():
 @app.post("/api/client/launch-squad")
 def launch_squad():
     user = get_current_user()
-    region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max = _validate_launch_request(_body())
+    region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max, zx_stack = _validate_launch_request(_body())
     # Step 15: a CS launch is refused HERE, before any task is created
     # or token deducted, when the real CS runner cannot run (fewer
     # than 4 accounts in homer_player/accounts.json, or no
@@ -547,7 +563,8 @@ def launch_squad():
     schedule(squad_runner.execute_squad_pipeline(task["id"],
                                                  fast_mode=fast_mode,
                                                  zx_pace=zx_pace,
-                                                 zx_max=zx_max))
+                                                 zx_max=zx_max,
+                                                 zx_stack=zx_stack))
     try:
         import safe_mode as _sm_resp
         _effective_fast = bool(fast_mode) if fast_mode is not None \
@@ -556,10 +573,12 @@ def launch_squad():
             else _sm_resp.zx_pace_enabled()
         _effective_mx = bool(zx_max) if zx_max is not None \
             else _sm_resp.zx_max_enabled()
+        _effective_st = _sm_resp.zx_stack_active(zx_stack, _effective_mx)
     except Exception:
         _effective_fast = bool(fast_mode)
         _effective_zx = bool(zx_pace)
         _effective_mx = bool(zx_max)
+        _effective_st = bool(zx_stack) and bool(zx_max)
     return jsonify({
         "status": "ok",
         "message": "Squad verified & launched successfully! 1 token deducted.",
@@ -567,6 +586,7 @@ def launch_squad():
         "fast_mode": _effective_fast,
         "zx_pace": _effective_zx,
         "zx_max": _effective_mx,
+        "zx_stack": _effective_st,
     })
 
 

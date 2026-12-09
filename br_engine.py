@@ -5867,6 +5867,540 @@ async def _drain_squad_attempt(attempt, match_deadline):
     await _await_cleanup_safely(drain())
 
 
+class SquadAttemptHandle:
+    """State for one team-formation + match attempt, from login
+    through startup packets.
+
+    Step 21: _run_one_squad used to own this whole flow inline and
+    awaited the match inside it. Splitting it out lets the stacked
+    runner form a second team while a first match is still live.
+    ok=False means the attempt never started a match; failure_reason
+    names the stage ('empty', 'login', 'br_rank_loading', 'lifecycle',
+    'team', 'assignment', 'validation', 'error'), and nothing is left
+    live — every failure path aborts the lobby loops first."""
+
+    def __init__(self):
+        self.ok = False
+        self.failure_reason = None
+        self.logged_in = []
+        self.holder = None
+        self.match_infos = None
+        self.slave_tasks = []
+        self.master_task = None
+        self.slave_stop = None
+        self.tcp_tasks = []
+        self.squad_done = None
+        self.br_lifecycle = None
+        self.match_deadline = None
+        self.br_startups = []
+        self.expected_tags = []
+        self.squad_ids = []
+
+
+class StackedMatch:
+    """One live match inside a stacked worker run.
+
+    The UDP session tasks ARE the match: when they have all finished
+    (or the match deadline expired), the match is over and its
+    outcome is classified from its own reasons/evidence. A match
+    never shares its tracker with another match — each attempt gets
+    its own squad_done, its own lifecycle, its own deadline."""
+
+    def __init__(self, match_id, expected_tags, udp_tasks, squad_done, tcp_tasks, match_deadline, handle=None):
+        self.match_id = match_id
+        self.expected_tags = list(expected_tags)
+        self.udp_tasks = list(udp_tasks)
+        self.squad_done = squad_done
+        self.tcp_tasks = list(tcp_tasks)
+        self.match_deadline = match_deadline
+        self.handle = handle
+        self.started_at = time.time()
+        self.outcome = None
+        self.reasons = {}
+
+    def done(self):
+        return all(t.done() for t in self.udp_tasks)
+
+
+def _emit_stack_event(event):
+    """Default stacked-event sink: one stdout line per event — the
+    contract the runner parses ([STACK-...] lines). The worker's
+    on_event default is this function; tests inject a recorder."""
+    etype = event.get("type")
+    if etype == "match_start":
+        print(f"[STACK-MATCH-START] {event.get('match_id')} ({event.get('live', 1)} live)", flush=True)
+    elif etype == "match_end":
+        line = f"[STACK-MATCH-END] {event.get('match_id')} {event.get('outcome')}"
+        if event.get("reason"):
+            line += f" {event.get('reason')}"
+        print(line, flush=True)
+    elif etype == "attempt":
+        print(f"[STACK-ATTEMPT] {event.get('match_id')} forming", flush=True)
+    elif etype == "attempt_failed":
+        print(f"[STACK-ATTEMPT-FAILED] {event.get('match_id')} {event.get('reason', 'error')}", flush=True)
+    elif etype == "rejected":
+        print(f"[STACK-REJECTED] {event.get('reason')} — second team formation failed while {event.get('live', 0)} match(es) live", flush=True)
+    elif etype == "fallback":
+        print("[STACK-FALLBACK] sequential — stacking disabled for this run", flush=True)
+
+
+async def _abort_attempt_loops(handle):
+    """Cancel one attempt's lobby loops (slaves + master) and wait for
+    them — the cleanup every pre-match failure path used to do inline
+    in _run_one_squad. Safe to call twice (done tasks are skipped)."""
+    if handle.match_deadline is not None:
+        handle.match_deadline.cleanup_started = True
+    if getattr(handle, 'slave_stop', None) is not None:
+        handle.slave_stop.set()
+    tasks = list(handle.slave_tasks)
+    if handle.master_task is not None:
+        tasks.append(handle.master_task)
+    for task in tasks:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _prepare_squad_attempt(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, match_deadline, zx_pace=None, zx_max=None):
+    """Login, form the team, wait for squad assignments, validate
+    them, and build the UDP startup packets for one match attempt.
+
+    This is the pre-match half of the old _run_one_squad, unchanged
+    in behaviour: the same prints, the same refusal rules, the same
+    abort cleanup on every failure path. It returns a
+    SquadAttemptHandle; ok=False carries failure_reason and leaves
+    nothing live. _start_match_attempt(handle, match_id) then starts
+    the match's UDP sessions. The caller closes the attempt's lobby
+    TCPs at match start (_close_attempt_lobby) in stacked mode, or
+    leaves them for _cleanup_attempt in sequential mode.
+
+    Guarantee: on every exit — ok handle, not-ok handle, or a raised
+    exception — no lobby loop is left live (the startup-packet loop
+    aborts on error before re-raising), so the stacked runner can
+    treat a failed attempt as fully closed."""
+    handle = SquadAttemptHandle()
+    handle.match_deadline = match_deadline
+    if type(preauthenticated) is not bool:
+        raise TypeError('preauthenticated must be a boolean')
+    if not batch:
+        handle.failure_reason = 'empty'
+        return handle
+    try:
+        match_mode = normalize_match_mode(match_mode)
+    except ValueError as exc:
+        print(f'  Invalid match mode: {exc}')
+        handle.failure_reason = 'validation'
+        return handle
+    movement_settings = movement_settings_for_mode(match_mode)
+    expected_game_mode = BR_MODE_ID
+    expected_map_id = BR_MAP_ID
+    if region_hint:
+        cfg = build_region_cfg(region_hint)
+    else:
+        cfg = build_region_cfg(batch[0].get('region', REGION))
+    logged_in = []
+    for i, rec in enumerate(batch):
+        tag = '[M]' if i == 0 else f'[S{i}]'
+        try:
+            acct = await login_account(rec, cfg, tag)
+            acct['tag'] = tag
+            logged_in.append(acct)
+        except Exception as exc:
+            print(f'  {tag} login failed: {type(exc).__name__}')
+        if not preauthenticated:
+            await asyncio.sleep(1.5)
+    handle.logged_in = logged_in
+    if len(logged_in) != len(batch) or len(logged_in) < 2:
+        print('  Not all squad accounts logged in; stopping.')
+        handle.failure_reason = 'login'
+        return handle
+    if any((a.get('br_rank_loading') is not None for a in logged_in)):
+        try:
+            for a in logged_in:
+                loading = a.get('br_rank_loading')
+                if not isinstance(loading, BrRankLoading):
+                    loading = BrRankLoading.from_mapping(loading)
+                loading.require_client(_PLAY_VERSION, '2019118527', a['region'])
+                a['br_rank_loading'] = loading
+        except BrRankStartupError as exc:
+            print(f'  Compact BR startup not configured: {exc}; no team started.')
+            handle.failure_reason = 'br_rank_loading'
+            return handle
+    master = logged_in[0]
+    slaves = logged_in[1:]
+    slave_ids = [int(s['ingame_id']) for s in slaves]
+    squad_ids = [int(a['ingame_id']) for a in logged_in]
+    handle.squad_ids = squad_ids
+    try:
+        br_lifecycle = BrSquadLifecycle(squad_ids)
+    except ValueError as exc:
+        print(f'  Invalid BR lifecycle configuration: {exc}; no team started.')
+        handle.failure_reason = 'lifecycle'
+        return handle
+    handle.br_lifecycle = br_lifecycle
+    print(f"  Team Leader => {master.get('name', '?')}")
+    expected_tags = [a['tag'] for a in logged_in]
+    handle.expected_tags = expected_tags
+    match_deadline.expect(expected_tags)
+    holder = {'group_id': None, 'team_code': None, 'team_code_ready': asyncio.Event(), 'team_failed': asyncio.Event(), 'slave_joined': set(), 'roster_confirmed': set(), 'master_id': None, 'tcp_barrier': TcpSquadBarrier(squad_ids)}
+    handle.holder = holder
+    match_infos = BrMatchAssignments(
+        match_deadline, on_started=lambda message: _log('[BR TIMER] ' + message, console=False))
+    handle.match_infos = match_infos
+    slave_stop = asyncio.Event()
+    handle.slave_stop = slave_stop
+    slave_tasks = [asyncio.create_task(slave_loop(s, holder, match_infos, slave_stop)) for s in slaves]
+    master_task = asyncio.create_task(master_loop(master, slave_ids, holder, match_infos, match_mode=match_mode))
+    handle.slave_tasks = slave_tasks
+    handle.master_task = master_task
+    deadline = time.monotonic() + MATCH_ASSIGNMENT_TIMEOUT
+    try:
+        while time.monotonic() < deadline:
+            if holder['team_failed'].is_set():
+                break
+            if all((t in match_infos for t in expected_tags)):
+                break
+            if master_task.done():
+                try:
+                    master_task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:
+                    print(f'  Leader connection/team error: {type(exc).__name__}: {exc}')
+                break
+            await asyncio.sleep(0.5)
+    except BaseException:
+        await _abort_attempt_loops(handle)
+        raise
+    missing = [t for t in expected_tags if t not in match_infos]
+    if missing:
+        await _abort_attempt_loops(handle)
+        print(f"  Missing match assignments for: {', '.join(missing)}; stopping.")
+        handle.failure_reason = 'team' if holder['team_failed'].is_set() else 'assignment'
+        return handle
+    squad_done = {'event': asyncio.Event(), 'count': 0, 'total': len(logged_in), 'started_at': time.time()}
+    handle.squad_done = squad_done
+    handle.tcp_tasks = slave_tasks + [master_task]
+    def _u(v):
+        return v.get('data') if isinstance(v, dict) else v
+    assignments = [match_infos[a['tag']] for a in logged_in]
+    endpoints = {_u(r['2']) for r in assignments}
+    ids = {str(_u(r.get('1'))) for r in assignments if _u(r.get('1')) not in (None, '', 0)}
+    if len(endpoints) != 1 or len(ids) > 1:
+        await _abort_attempt_loops(handle)
+        print('  Squad assignments disagree; stopping without joining.')
+        handle.failure_reason = 'validation'
+        return handle
+    if not all((is_br_rank_assignment(_u(r.get('7')), _u(r.get('8'))) for r in assignments)):
+        await _abort_attempt_loops(handle)
+        print('  BR RANK requires assigned game_mode=1 and match_mode=2; classic, missing or invalid assignments refused before UDP join.')
+        handle.failure_reason = 'validation'
+        return handle
+    print('  BR RANK assignment modes validated: game_mode=1 match_mode=2.')
+    modes = [_u(r.get('7')) for r in assignments]
+    resolved_modes = [assignment_mode(value, expected_game_mode) for value in modes]
+    if any((value != expected_game_mode for value in resolved_modes)):
+        await _abort_attempt_loops(handle)
+        print(f'  Assignment does not match selected {match_mode}; refusing UDP join.')
+        handle.failure_reason = 'validation'
+        return handle
+    # Audit B: the old "Assignment mode missing; defaulting to ..."
+    # branch lived here. It was unreachable: is_br_rank_assignment
+    # above already refuses any assignment whose mode 7 is missing
+    # (assignment_mode(value, 0) == 1 fails for None/' '/0), so a
+    # missing mode never reaches this point. A missing mode is a
+    # refusal, never a default — do not re-add a default here.
+    try:
+        br_startups = []
+        for a, r5 in zip(logged_in, assignments):
+            server_ip_port = _u(r5['2'])
+            udp_key = _u(r5['3'])
+            join_token = _u(r5['4'])
+            match_code = str(_u(r5['42']))
+            real_match_id = _u(r5.get('1')) or 0
+            real_map_id = _u(r5.get('6')) or expected_map_id
+            real_game_mode = assignment_mode(_u(r5.get('7')), expected_game_mode)
+            real_match_mode = _u(r5.get('8')) or 1
+            real_sleep_ms = _u(r5.get('5')) or 0
+            print(f"  {a['tag']} assignment: mode={real_game_mode} match_mode={real_match_mode} map={real_map_id}")
+            thunder, post_packet = await nggl_build_match_startup_packets(join_token, udp_key, match_code, int(a['ingame_id']), real_match_id, server_ip=server_ip_port, region=a['region'], client_version=_PLAY_VERSION, client_version_code='2019118527', access_token=a['access_token'], mode_id=real_game_mode, map_id=real_map_id, ranked_loading=a.get('br_rank_loading'), match_mode_id=real_match_mode)
+            if a.get('br_rank_loading') is not None:
+                print(f"  {a['tag']} compact BR-rank startup: cmd447 1060-byte split + cmd448; local build only")
+            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline, login_jwt=a.get('jwt', ''), login_base_url=a.get('server_url', ''), zx_pace=zx_pace, zx_max=zx_max)))
+    except Exception:
+        await _abort_attempt_loops(handle)
+        raise
+    handle.br_startups = br_startups
+    handle.ok = True
+    return handle
+
+
+def _start_match_attempt(handle, match_id):
+    """Spawn one attempt's UDP sessions (play_game_idle per account)
+    and wrap them in a StackedMatch tracker. The sessions run as
+    background tasks; nobody awaits them here — the stacked monitor
+    reaps them when they all finish, and the sequential path awaits
+    them directly. Prints '  Match Post' exactly as the old inline
+    code did."""
+    udp_tasks = [asyncio.create_task(play_game_idle(*args, **kwargs)) for args, kwargs in handle.br_startups]
+    print('  Match Post')
+    return StackedMatch(match_id, handle.expected_tags, udp_tasks, handle.squad_done, handle.tcp_tasks, handle.match_deadline, handle=handle)
+
+
+async def _close_attempt_lobby(handle):
+    """Close one attempt's lobby TCPs (ZX closes the lobby writer at
+    match start; the server closes them anyway once the match
+    starts). Stacked mode calls this right after the match starts so
+    the next attempt can open fresh lobby TCPs for the same accounts.
+    Sequential mode never calls it — the old code closed the lobby
+    TCPs in the finally after the match, and _cleanup_attempt still
+    does that. Idempotent: calling it twice (start + cleanup) is
+    harmless because done tasks are skipped."""
+    if getattr(handle, 'slave_stop', None) is not None:
+        handle.slave_stop.set()
+    for task in handle.tcp_tasks:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+    if handle.tcp_tasks:
+        await asyncio.gather(*handle.tcp_tasks, return_exceptions=True)
+
+
+def _classify_match_attempt(live_match, session_results):
+    """Outcome + result bool for one finished match attempt, exactly
+    as the old inline code computed them: exceptions in any session
+    mean the attempt failed (False, outcome 'unconfirmed'); otherwise
+    squad_completion_result over the attempt's OWN reasons/evidence.
+    Sets LAST_SQUAD_OUTCOME on the classified path only — the
+    exception branch leaves it untouched, as the old code did — so
+    the sequential worker's exit code is unchanged. Returns
+    (outcome, result)."""
+    global LAST_SQUAD_OUTCOME
+    reasons = live_match.squad_done.get('reasons', {}) if isinstance(live_match.squad_done, dict) else {}
+    live_match.reasons = dict(reasons)
+    if any(isinstance(x, BaseException) for x in session_results):
+        print(f'  One or more UDP sessions failed; retry required: {reasons}')
+        live_match.outcome = 'unconfirmed'
+        return 'unconfirmed', False
+    outcome = squad_completion_result(live_match.expected_tags, reasons, live_match.squad_done.get('end_evidence', {}))
+    result = outcome != 'unconfirmed'
+    LAST_SQUAD_OUTCOME = outcome
+    live_match.outcome = outcome
+    if outcome == 'local_sessions_ended_unconfirmed':
+        _log('[BR] local sessions ended; server match end remains unconfirmed', console=False)
+        print('  BR local sessions ended without confirmed server end; existing local-completion policy applies.')
+    elif not result:
+        print('  Match start/end unconfirmed; retry required.')
+    else:
+        if all(r == "match_end_103" for r in reasons.values()):
+            _log('[BR] cmd103 received for every local session', console=False)
+        else:
+            _log('[BR] server-confirmed match end (407/3500) for every local session', console=False)
+    return outcome, result
+
+
+async def _cleanup_attempt(handle, live_match=None):
+    """The old _run_one_squad finally block, shared by both paths:
+    cancel remaining live UDP sessions once, then close the lobby
+    TCPs. When live_match is None (prepare failed before any match
+    started) only the lobby loops are closed."""
+    if handle.match_deadline is not None:
+        handle.match_deadline.cleanup_started = True
+    udp_tasks = live_match.udp_tasks if live_match is not None else []
+    closing_tags = {}
+    if live_match is not None and isinstance(live_match.squad_done, dict):
+        closing_tags = live_match.squad_done.get('reasons', {})
+    for account, task in zip(handle.logged_in, udp_tasks):
+        if not task.done() and account['tag'] not in closing_tags and not task.cancelling():
+            task.cancel()
+    if udp_tasks:
+        await asyncio.gather(*udp_tasks, return_exceptions=True)
+    await _close_attempt_lobby(handle)
+
+
+def _stack_event_reason(live_match):
+    """Compact reason string for a [STACK-MATCH-END] line: the
+    distinct per-account end reasons, or 'unconfirmed' when no
+    reason was recorded."""
+    reasons = live_match.reasons or {}
+    if not reasons:
+        return "unconfirmed"
+    return ",".join(sorted(set(str(v) for v in reasons.values())))
+
+
+async def _finish_stacked_match(live, match_id, on_event):
+    """Classify + report one finished live match and remove it from
+    live. Its UDP tasks have all finished, so the gather returns at
+    once. Closes the match's deadline (finish + close, the same two
+    calls run_one_squad makes per attempt)."""
+    live_match = live.pop(match_id)
+    session_results = await asyncio.gather(*live_match.udp_tasks, return_exceptions=True)
+    outcome, _result = _classify_match_attempt(live_match, session_results)
+    if live_match.match_deadline is not None:
+        live_match.match_deadline.finish_attempt()
+        live_match.match_deadline.close()
+    on_event({"type": "match_end", "match_id": match_id, "outcome": outcome,
+              "reason": _stack_event_reason(live_match)})
+    return outcome
+
+
+async def _abort_stacked_match(live_match, on_event, expired=False):
+    """Cut one live match short (worker stopping, or its match-end
+    fallback deadline expired): cancel its remaining UDP sessions,
+    classify from whatever reasons were recorded (an aborted match
+    is unconfirmed — it is never reported as finished), close its
+    deadline, and report it so the runner can record its glory
+    delta. The lobby TCPs were already closed at match start."""
+    if live_match.match_deadline is not None:
+        live_match.match_deadline.cleanup_started = True
+    closing_tags = {}
+    if isinstance(live_match.squad_done, dict):
+        closing_tags = live_match.squad_done.get('reasons', {})
+    handle = live_match.handle
+    logged_in = handle.logged_in if handle is not None else []
+    for account, task in zip(logged_in, live_match.udp_tasks):
+        if not task.done() and account['tag'] not in closing_tags and not task.cancelling():
+            task.cancel()
+    session_results = await asyncio.gather(*live_match.udp_tasks, return_exceptions=True)
+    outcome, _result = _classify_match_attempt(live_match, session_results)
+    if live_match.match_deadline is not None:
+        live_match.match_deadline.finish_attempt()
+        live_match.match_deadline.close()
+    on_event({"type": "match_end", "match_id": live_match.match_id, "outcome": outcome,
+              "reason": "deadline-expired" if expired else "aborted"})
+    return outcome
+
+
+async def _reap_stacked_matches(live, on_event):
+    """Classify + report every live match whose UDP tasks all finished
+    or whose match deadline expired. Non-blocking: returns at once
+    when nothing finished. Returns the number of matches reaped."""
+    reaped = 0
+    for match_id in list(live):
+        live_match = live[match_id]
+        if live_match.done():
+            await _finish_stacked_match(live, match_id, on_event)
+            reaped += 1
+        elif live_match.match_deadline is not None and live_match.match_deadline.expired.done():
+            live.pop(match_id, None)
+            await _abort_stacked_match(live_match, on_event, expired=True)
+            reaped += 1
+    return reaped
+
+
+async def _wait_stacked_completion(live, on_event):
+    """Wait until any live match finishes, any match deadline expires,
+    or 1s passes (the 1s bound keeps the stop check responsive).
+    Reaps whatever finished."""
+    if not live:
+        await asyncio.sleep(0.05)
+        return
+    waitables = []
+    for live_match in live.values():
+        # Only PENDING tasks: a done task in asyncio.wait returns
+        # at once, which would spin the loop while a match's last
+        # session is still running. (After _reap, every live match
+        # still has at least one pending task.)
+        waitables.extend(t for t in live_match.udp_tasks if not t.done())
+        if live_match.match_deadline is not None and not live_match.match_deadline.expired.done():
+            waitables.append(live_match.match_deadline.expired)
+    if not waitables:
+        await asyncio.sleep(0.05)
+        return
+    _done, _pending = await asyncio.wait(waitables, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+    await _reap_stacked_matches(live, on_event)
+
+
+async def run_stacked_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, zx_pace=None, zx_max=None, max_live=2, on_event=None, stop_event=None, prepare_fn=None, start_fn=None):
+    """Run stacked BR matches in one worker process (Step 21).
+
+    While a match is live, the next attempt forms its team and starts
+    its match without waiting for the live one to end — the ZX shape:
+    each match gets its own UDP task set (a background play_game_idle
+    per account), the lobby TCPs are closed at match start, and the
+    next attempt re-forms immediately (a 5ms breather, ZX's
+    NEW_MATCH_DELAY). Per-match outcomes are reported through
+    on_event (default: [STACK-...] stdout lines) so the runner can
+    record a glory delta per match while the worker stays alive.
+
+    max_live caps concurrent live matches (default 2; values outside
+    1..10 are clamped to 2). prepare_fn/start_fn are test seams that
+    replace _prepare_squad_attempt/_start_match_attempt; production
+    callers never pass them.
+
+    FALLBACK: if a second team formation fails at the team /
+    assignment / validation stage while a match is live, the server
+    is rejecting the stacked attempt (already in team/match) or
+    deduping the sessions — the run logs it, stacking is disabled
+    for the rest of the run, and the worker finishes the live
+    matches one at a time (sequential). One rejected attempt never
+    burns tokens (no match started) and never spins the loop (3
+    consecutive failed attempts stop the worker)."""
+    if on_event is None:
+        on_event = _emit_stack_event
+    if stop_event is None:
+        stop_event = asyncio.Event()
+    if not isinstance(max_live, int) or isinstance(max_live, bool) or max_live < 1 or max_live > 10:
+        max_live = 2
+    prepare = prepare_fn or _prepare_squad_attempt
+    start = start_fn or _start_match_attempt
+    live = {}
+    next_match_no = 1
+    stack_disabled = False
+    consecutive_failures = 0
+    while not stop_event.is_set():
+        await _reap_stacked_matches(live, on_event)
+        if live and (stack_disabled or len(live) >= max_live):
+            # Sequential fallback, or at the live cap: wait for a
+            # match to end before starting the next attempt.
+            await _wait_stacked_completion(live, on_event)
+            continue
+        match_id = f"m{next_match_no}"
+        next_match_no += 1
+        on_event({"type": "attempt", "match_id": match_id})
+        match_deadline = BrMatchEndDeadline(BR_MATCH_END_FALLBACK_SECONDS)
+        try:
+            handle = await prepare(batch, region_hint=region_hint, match_mode=match_mode, preauthenticated=preauthenticated, match_deadline=match_deadline, zx_pace=zx_pace, zx_max=zx_max)
+        except asyncio.CancelledError:
+            match_deadline.close()
+            raise
+        except Exception as exc:
+            print(f'  Stacked attempt error: {type(exc).__name__}: {exc}')
+            handle = None
+        if handle is None or not handle.ok:
+            failure = handle.failure_reason if handle is not None else 'error'
+            match_deadline.close()
+            on_event({"type": "attempt_failed", "match_id": match_id, "reason": failure})
+            consecutive_failures += 1
+            if live and failure in ('team', 'assignment', 'validation', 'error') and not stack_disabled:
+                # The server refused the second formation while a
+                # match is live — stop stacking, finish live matches
+                # one at a time.
+                on_event({"type": "rejected", "reason": failure, "live": len(live)})
+                stack_disabled = True
+                on_event({"type": "fallback", "mode": "sequential"})
+            if consecutive_failures >= 3:
+                print('  Stacked run: 3 consecutive failed attempts — stopping the worker (no spin).')
+                break
+            await asyncio.sleep(1.2)
+            continue
+        consecutive_failures = 0
+        live_match = start(handle, match_id)
+        # Close this attempt's lobby TCPs at match start (ZX shape) so
+        # the next attempt can open fresh ones for the same accounts.
+        await _close_attempt_lobby(handle)
+        live[match_id] = live_match
+        on_event({"type": "match_start", "match_id": match_id, "live": len(live)})
+        # No dwell here: the next loop iteration starts the next
+        # attempt immediately (5ms breather, ZX's NEW_MATCH_DELAY).
+        await asyncio.sleep(0.005)
+    # Shutdown: close any live matches (cancel UDP tasks, classify as
+    # unconfirmed — a match cut short by a stop is never a finish).
+    for live_match in list(live.values()):
+        await _abort_stacked_match(live_match, on_event)
+    return consecutive_failures < 3
+
+
 async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, zx_pace=None, zx_max=None):
     """Run one attempt with a monotonic match-found deadline around all phases.
 
@@ -5920,174 +6454,33 @@ async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenti
 
 async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
                          preauthenticated=False, match_deadline, zx_pace=None, zx_max=None):
-    # Only the stdin-bridged worker supplies True: its login adapter just copies
-    # records that the frontend already authenticated. Direct engine callers
-    # retain the old 1.5-second spacing between actual login attempts.
-    if type(preauthenticated) is not bool:
-        raise TypeError('preauthenticated must be a boolean')
-    if not batch:
-        return
+    # Step 21: the pre-match flow (login -> team -> assignments ->
+    # startup packets) now lives in _prepare_squad_attempt and the
+    # match flow in _start_match_attempt / _classify_match_attempt /
+    # _cleanup_attempt, so the stacked runner can reuse them. The
+    # sequential path below is behaviour-identical: one attempt, its
+    # lobby TCPs closed in the finally after the match.
     try:
-        match_mode = normalize_match_mode(match_mode)
-    except ValueError as exc:
-        print(f'  Invalid match mode: {exc}')
-        return False
-    movement_settings = movement_settings_for_mode(match_mode)
-    expected_game_mode = BR_MODE_ID
-    expected_map_id = BR_MAP_ID
-    if region_hint:
-        cfg = build_region_cfg(region_hint)
-    else:
-        cfg = build_region_cfg(batch[0].get('region', REGION))
-    logged_in = []
-    for i, rec in enumerate(batch):
-        tag = '[M]' if i == 0 else f'[S{i}]'
-        try:
-            acct = await login_account(rec, cfg, tag)
-            acct['tag'] = tag
-            logged_in.append(acct)
-        except Exception as exc:
-            print(f'  {tag} login failed: {type(exc).__name__}')
-        if not preauthenticated:
-            await asyncio.sleep(1.5)
-    if len(logged_in) != len(batch) or len(logged_in) < 2:
-        print('  Not all squad accounts logged in; stopping.')
-        return False
-    if any((a.get('br_rank_loading') is not None for a in logged_in)):
-        try:
-            for a in logged_in:
-                loading = a.get('br_rank_loading')
-                if not isinstance(loading, BrRankLoading):
-                    loading = BrRankLoading.from_mapping(loading)
-                loading.require_client(_PLAY_VERSION, '2019118527', a['region'])
-                a['br_rank_loading'] = loading
-        except BrRankStartupError as exc:
-            print(f'  Compact BR startup not configured: {exc}; no team started.')
-            return False
-    master = logged_in[0]
-    slaves = logged_in[1:]
-    slave_ids = [int(s['ingame_id']) for s in slaves]
-    squad_ids = [int(a['ingame_id']) for a in logged_in]
-    try:
-        br_lifecycle = BrSquadLifecycle(squad_ids)
-    except ValueError as exc:
-        print(f'  Invalid BR lifecycle configuration: {exc}; no team started.')
-        return False
-    print(f"  Team Leader => {master.get('name', '?')}")
-    expected_tags = [a['tag'] for a in logged_in]
-    match_deadline.expect(expected_tags)
-    holder = {'group_id': None, 'team_code': None, 'team_code_ready': asyncio.Event(), 'team_failed': asyncio.Event(), 'slave_joined': set(), 'roster_confirmed': set(), 'master_id': None, 'tcp_barrier': TcpSquadBarrier(squad_ids)}
-    match_infos = BrMatchAssignments(
-        match_deadline, on_started=lambda message: _log('[BR TIMER] ' + message, console=False))
-    slave_stop = asyncio.Event()
-    slave_tasks = [asyncio.create_task(slave_loop(s, holder, match_infos, slave_stop)) for s in slaves]
-    master_task = asyncio.create_task(master_loop(master, slave_ids, holder, match_infos, match_mode=match_mode))
-    deadline = time.monotonic() + MATCH_ASSIGNMENT_TIMEOUT
-    try:
-        while time.monotonic() < deadline:
-            if holder['team_failed'].is_set():
-                break
-            if all((t in match_infos for t in expected_tags)):
-                break
-            if master_task.done():
-                try:
-                    master_task.result()
-                except asyncio.CancelledError:
-                    pass
-                except Exception as exc:
-                    print(f'  Leader connection/team error: {type(exc).__name__}: {exc}')
-                break
-            await asyncio.sleep(0.5)
-    except BaseException:
-        match_deadline.cleanup_started = True
-        slave_stop.set()
-        for task in slave_tasks + [master_task]:
-            task.cancel()
-        await asyncio.gather(*slave_tasks + [master_task], return_exceptions=True)
+        handle = await _prepare_squad_attempt(
+            batch, region_hint=region_hint, match_mode=match_mode,
+            preauthenticated=preauthenticated, match_deadline=match_deadline,
+            zx_pace=zx_pace, zx_max=zx_max)
+    except asyncio.CancelledError:
         raise
-    missing = [t for t in expected_tags if t not in match_infos]
-    if missing:
-        match_deadline.cleanup_started = True
-        slave_stop.set()
-        for t in slave_tasks + [master_task]:
-            t.cancel()
-        await asyncio.gather(*slave_tasks + [master_task], return_exceptions=True)
-        print(f"  Missing match assignments for: {', '.join(missing)}; stopping.")
+    except TypeError:
+        raise
+    except Exception as exc:
+        print(f'  Squad run error: {type(exc).__name__}: {exc}')
         return False
-    squad_done = {'event': asyncio.Event(), 'count': 0, 'total': len(logged_in), 'started_at': time.time()}
-    udp_tasks = []
-    tcp_tasks = slave_tasks + [master_task]
-    result = False
+    if not handle.ok:
+        return False
+    live = _start_match_attempt(handle, match_id="m1")
     try:
-
-        def _u(v):
-            return v.get('data') if isinstance(v, dict) else v
-        assignments = [match_infos[a['tag']] for a in logged_in]
-        endpoints = {_u(r['2']) for r in assignments}
-        ids = {str(_u(r.get('1'))) for r in assignments if _u(r.get('1')) not in (None, '', 0)}
-        if len(endpoints) != 1 or len(ids) > 1:
-            print('  Squad assignments disagree; stopping without joining.')
-            return False
-        if not all((is_br_rank_assignment(_u(r.get('7')), _u(r.get('8'))) for r in assignments)):
-            print('  BR RANK requires assigned game_mode=1 and match_mode=2; classic, missing or invalid assignments refused before UDP join.')
-            return False
-        print('  BR RANK assignment modes validated: game_mode=1 match_mode=2.')
-        modes = [_u(r.get('7')) for r in assignments]
-        resolved_modes = [assignment_mode(value, expected_game_mode) for value in modes]
-        if any((value != expected_game_mode for value in resolved_modes)):
-            print(f'  Assignment does not match selected {match_mode}; refusing UDP join.')
-            return False
-        # Audit B: the old "Assignment mode missing; defaulting to ..."
-        # branch lived here. It was unreachable: is_br_rank_assignment
-        # above already refuses any assignment whose mode 7 is missing
-        # (assignment_mode(value, 0) == 1 fails for None/' '/0), so a
-        # missing mode never reaches this point. A missing mode is a
-        # refusal, never a default — do not re-add a default here.
-        br_startups = []
-        for a, r5 in zip(logged_in, assignments):
-            server_ip_port = _u(r5['2'])
-            udp_key = _u(r5['3'])
-            join_token = _u(r5['4'])
-            match_code = str(_u(r5['42']))
-            real_match_id = _u(r5.get('1')) or 0
-            real_map_id = _u(r5.get('6')) or expected_map_id
-            real_game_mode = assignment_mode(_u(r5.get('7')), expected_game_mode)
-            real_match_mode = _u(r5.get('8')) or 1
-            real_sleep_ms = _u(r5.get('5')) or 0
-            print(f"  {a['tag']} assignment: mode={real_game_mode} match_mode={real_match_mode} map={real_map_id}")
-            thunder, post_packet = await nggl_build_match_startup_packets(join_token, udp_key, match_code, int(a['ingame_id']), real_match_id, server_ip=server_ip_port, region=a['region'], client_version=_PLAY_VERSION, client_version_code='2019118527', access_token=a['access_token'], mode_id=real_game_mode, map_id=real_map_id, ranked_loading=a.get('br_rank_loading'), match_mode_id=real_match_mode)
-            if a.get('br_rank_loading') is not None:
-                print(f"  {a['tag']} compact BR-rank startup: cmd447 1060-byte split + cmd448; local build only")
-            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline, login_jwt=a.get('jwt', ''), login_base_url=a.get('server_url', ''), zx_pace=zx_pace, zx_max=zx_max)))
-        for args, kwargs in br_startups:
-            udp_tasks.append(asyncio.create_task(play_game_idle(*args, **kwargs)))
-        print('  Match Post')
         # Shield the sessions from an enclosing deadline cancellation. The
         # cleanup below cancels only sessions that are not already closing.
         session_results = await asyncio.shield(
-            asyncio.gather(*udp_tasks, return_exceptions=True))
-        reasons = squad_done.get('reasons', {})
-        if any((isinstance(x, BaseException) for x in session_results)):
-            print(f'  One or more UDP sessions failed; retry required: {reasons}')
-            return False
-        outcome = squad_completion_result(expected_tags, reasons, squad_done.get('end_evidence', {}))
-        result = outcome != 'unconfirmed'
-        # Reliability audit 2026-12-09: publish the outcome for the
-        # worker's exit code — a local end without server confirmation
-        # must not leave this process as a 0 (success).
-        global LAST_SQUAD_OUTCOME
-        LAST_SQUAD_OUTCOME = outcome
-        if outcome == 'local_sessions_ended_unconfirmed':
-            _log('[BR] local sessions ended; server match end remains unconfirmed', console=False)
-            print('  BR local sessions ended without confirmed server end; existing local-completion policy applies.')
-        elif not result:
-            print('  Match start/end unconfirmed; retry required.')
-        else:
-            if all(r == "match_end_103" for r in reasons.values()):
-                _log('[BR] cmd103 received for every local session', console=False)
-            else:
-                _log('[BR] server-confirmed match end (407/3500) for every '
-                     'local session', console=False)
+            asyncio.gather(*live.udp_tasks, return_exceptions=True))
+        _outcome, result = _classify_match_attempt(live, session_results)
         return result
     except asyncio.CancelledError:
         raise
@@ -6095,20 +6488,7 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
         print(f'  Squad run error: {type(exc).__name__}: {exc}')
         return False
     finally:
-        match_deadline.cleanup_started = True
-        # A receiver records its reason synchronously before its first cleanup
-        # await. Do not cancel it a second time while its socket/thread cleanup
-        # is already underway; cancel remaining live sessions once.
-        closing_tags = squad_done.get('reasons', {})
-        for account, task in zip(logged_in, udp_tasks):
-            if not task.done() and account['tag'] not in closing_tags and not task.cancelling():
-                task.cancel()
-        await asyncio.gather(*udp_tasks, return_exceptions=True)
-        slave_stop.set()
-        for task in tcp_tasks:
-            if not task.done() and not task.cancelling():
-                task.cancel()
-        await asyncio.gather(*tcp_tasks, return_exceptions=True)
+        await _cleanup_attempt(handle, live)
 
 async def run_squad_game(accounts, region_hint=None, retry_failures=False, match_mode='BR'):
     match_mode = normalize_match_mode(match_mode)

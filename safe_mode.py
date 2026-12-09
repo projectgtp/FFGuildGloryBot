@@ -492,6 +492,7 @@ def _resolve_zx_pace(zx_pace):
 # is NOT part of this profile: it needs a restructure of
 # squad_runner/br_worker/br_engine — see step20-zx-max-NOTES.md.
 ZX_MAX_ENV = "GOODX_ZX_MAX"
+ZX_STACK_ENV = "GOODX_ZX_STACK"
 ZX_MAX_PAUSE_ENV = "GOODX_ZX_MAX_PAUSE_S"
 ZX_MAX_CAP_ENV = "GOODX_ZX_MAX_DAILY_CAP"
 ZX_MAX_DEFAULT_PAUSE_S = 0
@@ -602,6 +603,26 @@ def _resolve_zx_max(zx_max):
     if zx_max is not None:
         return bool(zx_max)
     return zx_max_enabled()
+
+
+def zx_stack_enabled():
+    """True only when GOODX_ZX_STACK enables concurrent match stacking."""
+    _ensure_dotenv()
+    return os.environ.get(ZX_STACK_ENV, "").strip().lower() in _FAST_TRUTHY
+
+
+def _resolve_zx_stack(zx_stack):
+    """A per-squad ZX-stack flag wins over env; None means 'read env'."""
+    if zx_stack is not None:
+        return bool(zx_stack)
+    return zx_stack_enabled()
+
+
+def zx_stack_active(zx_stack=None, zx_max=None):
+    """True only when stacking is on AND ZX MAX is on: stacking is a
+    ZX MAX-only mode (it chains matches with 0s pause and fast ends).
+    A per-squad flag uses the env for the other half when None."""
+    return _resolve_zx_stack(zx_stack) and _resolve_zx_max(zx_max)
 
 
 def effective_daily_cap(fast_mode=None, zx_pace=None, zx_max=None):

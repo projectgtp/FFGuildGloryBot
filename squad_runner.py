@@ -107,6 +107,54 @@ def search_timeout_log(elapsed_seconds):
             f"restarting the search cycle (same as a rebuild).")
 
 
+def parse_stack_line(line):
+    """Parse one br_worker [STACK-...] stdout line into an event
+    dict, or None when the line is not a stack event. Pure function
+    (tested). The engine (br_engine._emit_stack_event) prints one
+    line per stacked event; the runner parses them mid-run so it can
+    record a glory delta per match while the worker stays alive.
+    Shapes:
+      [STACK-ATTEMPT] m1 forming
+      [STACK-ATTEMPT-FAILED] m1 assignment
+      [STACK-MATCH-START] m1 (2 live)
+      [STACK-MATCH-END] m1 confirmed_103 match_end_103
+      [STACK-REJECTED] assignment — second team formation failed ...
+      [STACK-FALLBACK] sequential — stacking disabled for this run"""
+    text = str(line or "").strip()
+    if text.startswith("[STACK-ATTEMPT-FAILED]"):
+        parts = text[len("[STACK-ATTEMPT-FAILED]"):].strip().split(None, 1)
+        return {"kind": "attempt_failed",
+                "match_id": parts[0] if parts else None,
+                "reason": parts[1] if len(parts) > 1 else None}
+    if text.startswith("[STACK-ATTEMPT]"):
+        parts = text[len("[STACK-ATTEMPT]"):].strip().split()
+        return {"kind": "attempt",
+                "match_id": parts[0] if parts else None}
+    if text.startswith("[STACK-MATCH-START]"):
+        rest = text[len("[STACK-MATCH-START]"):].strip()
+        parts = rest.split()
+        live = None
+        m = re.search(r"\((\d+) live\)", rest)
+        if m:
+            live = int(m.group(1))
+        return {"kind": "match_start",
+                "match_id": parts[0] if parts else None,
+                "live": live}
+    if text.startswith("[STACK-MATCH-END]"):
+        parts = text[len("[STACK-MATCH-END]"):].strip().split(None, 2)
+        return {"kind": "match_end",
+                "match_id": parts[0] if parts else None,
+                "outcome": parts[1] if len(parts) > 1 else None,
+                "reason": parts[2] if len(parts) > 2 else None}
+    if text.startswith("[STACK-REJECTED]"):
+        rest = text[len("[STACK-REJECTED]"):].strip()
+        return {"kind": "rejected",
+                "reason": rest.split()[0] if rest.split() else None}
+    if text.startswith("[STACK-FALLBACK]"):
+        return {"kind": "fallback"}
+    return None
+
+
 # Fast-queue auth backoff (2026-12-09): the 24/7 loop used to retry
 # a failed parallel session auth every 1.2s forever, hammering the
 # login endpoint while it was rate-limiting us (MajorLogin HTTP 400 /
@@ -189,17 +237,21 @@ def is_cs_match_finished(line):
     return "MATCH #" in line and " finished " in line
 
 
-def br_worker_env(zx_pace, zx_max):
+def br_worker_env(zx_pace, zx_max, zx_stack=False):
     """Env for the br_worker subprocess: the squad's resolved pace
     flags are set explicitly, "1" or "0", never inherited blindly
     — an unchecked Hub box must turn the child's ZX pace / ZX MAX
     off even when the env says on. The engine inside the child
     reads GOODX_ZX_PACE / GOODX_ZX_MAX when its zx_pace / zx_max
     argument is None, which is how the worker gets them
-    (br_worker passes no pace flags)."""
+    (br_worker passes no pace flags). Step 21: same rule for the
+    GOODX_ZX_STACK flag (the runner, not the engine, decides to
+    spawn a stacked worker — the env only keeps the child's view
+    honest)."""
     env = dict(os.environ)
     env["GOODX_ZX_PACE"] = "1" if zx_pace else "0"
     env["GOODX_ZX_MAX"] = "1" if zx_max else "0"
+    env["GOODX_ZX_STACK"] = "1" if zx_stack else "0"
     return env
 
 
@@ -746,7 +798,486 @@ async def _heartbeat_loop(task_id: int):
         pass
 
 
-async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_max=None):
+def _stacked_cap_reached(fast_mode=None, zx_pace=None, zx_max=None):
+    """Daily-cap check for the stacked pipeline, called once per
+    finished match (Step 21): True when safe_mode says the daily
+    match limit is reached. Never raises — a safe_mode error means
+    'not reached' (the run continues; the launch gate and the
+    per-round check are the backstops)."""
+    try:
+        import safe_mode as _sm_cap
+        return bool(_sm_cap.daily_limit_reached(
+            fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max))
+    except Exception:
+        return False
+
+
+async def _auth_one_account(acc, task_id, auth_fail_reason, slot=0):
+    """One account's login for the stacked pipeline (Step 21): the
+    same two-attempt login the sequential loop's _auth_one does
+    (cached, then fresh), staggered 1s per slot, recording the
+    failure reason by UID. Returns bridge_data, or None. The
+    sequential loop keeps its own closure; this is the module-level
+    twin for the stacked pipeline."""
+    if slot:
+        await asyncio.sleep(slot * 1.0)
+    uid_lbl = acc.get("uid", "?")
+    for force in (False, True):
+        try:
+            ad = await app.login(acc, force_fresh=force)
+            return app.bridge_data(ad)
+        except Exception as exc:
+            if not force:
+                continue
+            auth_fail_reason[str(uid_lbl)] = str(exc)
+            db.update_squad_task(
+                task_id,
+                status="running",
+                log_message=f"[Auth] UID {uid_lbl} login failed ({type(exc).__name__}: {exc})"
+            )
+            return None
+
+
+async def _run_stacked_br_pipeline(task_id, region, guild_id, guild_name, squad_deadline, stop_seconds=None, fast_mode=None, zx_pace=None, zx_max=None, accounts=None):
+    """Stacked BR match loop (Step 21): one long-lived br_worker
+    runs stacked matches for this squad; the runner streams its
+    [STACK-...] lines, records a glory delta per match end, and
+    enforces the daily cap per match.
+
+    Auth windows: the worker's accounts are re-authenticated every
+    ~40 min (2400s TTL, the sequential loop's cache window) or
+    whenever the worker exits; a short auth (<4) backs off on the
+    login ladder and, after 10 straight failed rounds, replaces
+    ban-shaped bots — the same rules as the sequential loop, minus
+    the member-drop grace and the 3/4 relogin (a stacked worker
+    holds live matches; re-authing mid-window would re-form a
+    second team under it). The worker holds ONE auth payload for
+    its whole life: after the 40-min window it is restarted when
+    no match is live, and a stale-token formation failure is a
+    normal failed attempt (3 in a row stop the worker; the runner
+    respawns it with fresh auth).
+
+    Search timeout: the 45s clock runs only while NO match is live;
+    a forming attempt that stalls while a match is live is left to
+    the engine's own 180s assignment timeout (which reports the
+    rejection and falls back). The worker is never killed while a
+    match is live.
+
+    Glory: one _record_match_glory per [STACK-MATCH-END] (finished
+    + unconfirmed only — a failed worker exit records nothing).
+    The 'before' is the last known live total; the delta is the
+    server's own read, never a terminal count. A match whose worker
+    is terminated mid-match (auto-stop / delete) gets no delta —
+    its glory, if any, lands in the next recorded match's delta.
+
+    Ends on: delete/cancel, the 2h deadline, the daily cap, or 3
+    worker lifetimes in a row without any match starting (anti-spin).
+    """
+    worker_file = ROOT / "br_worker.py"
+    stop_label = _format_duration(stop_seconds) if stop_seconds else "2h"
+    accounts = list(accounts or [])
+    last_glory_total = None
+    stacked_match_no = 0
+    cached_authenticated = None
+    cached_auth_time = 0
+    auth_fail_streak = {}
+    auth_fail_reason = {}
+    auth_backoff_rounds = 0
+    BAN_FAIL_THRESHOLD = 10
+    BAN_KEYWORDS = ("banned", "suspended", "frozen", "ranking_banned", "protection bypass", "account banned", "403")
+
+    def _is_ban_error(_txt):
+        _t = str(_txt or "").lower()
+        return any(_k in _t for _k in BAN_KEYWORDS)
+
+    replacements_made = 0
+    MAX_REPLACEMENTS = 10
+    worker_exits_without_match = 0
+
+    while True:
+        # Guards (same as the sequential loop): cancelled/deleted,
+        # the 2h deadline, the daily cap.
+        if task_id in CANCELLED_TASKS:
+            break
+        fresh_task = db.get_squad_task(task_id)
+        if not fresh_task or fresh_task.get("status") in ("deleted", "cancelled"):
+            break
+        if fresh_task.get("guild_name"):
+            guild_name = fresh_task["guild_name"]
+        remaining = squad_deadline - time.time()
+        if remaining <= 0:
+            db.update_squad_task(
+                task_id,
+                status="completed",
+                log_message=f"[Auto-Stop] {stop_label} complete — squad apne aap band ho gaya. (Glory: unknown — not measured in this build.)"
+            )
+            break
+        if _stacked_cap_reached(
+                fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max):
+            db.update_squad_task(
+                task_id,
+                status="completed",
+                log_message="[Safe mode] Daily match limit reached — squad stopped. (Glory: unknown — not measured in this build.)"
+            )
+            break
+
+        # ---- Auth window (2400s TTL, same as the sequential loop) ----
+        if not cached_authenticated or (time.time() - cached_auth_time > 2400):
+            db.update_squad_task(
+                task_id,
+                status="running",
+                log_message="[Stack] Parallel session auth for all 4 IDs..."
+            )
+            auth_results = await asyncio.gather(
+                *[_auth_one_account(acc, task_id, auth_fail_reason, slot)
+                  for slot, acc in enumerate(accounts)])
+            authenticated = [a for a in auth_results if a is not None]
+            if len(authenticated) >= 4:
+                cached_authenticated = authenticated
+                cached_auth_time = time.time()
+                auth_backoff_rounds = 0
+            else:
+                cached_authenticated = None
+                failed_accs = []
+                ok_uids = set()
+                try:
+                    for _acc, _res in zip(accounts, auth_results):
+                        if _res is None:
+                            failed_accs.append(_acc)
+                        else:
+                            ok_uids.add(str(_res.get("uid") or _acc.get("uid") or ""))
+                except Exception:
+                    failed_accs = []
+                for _acc in accounts:
+                    _uid = str(_acc.get("uid") or "")
+                    if _uid in ok_uids:
+                        auth_fail_streak[_uid] = 0
+                    elif _acc in failed_accs:
+                        auth_fail_streak[_uid] = auth_fail_streak.get(_uid, 0) + 1
+                dead = [_a for _a in failed_accs if auth_fail_streak.get(str(_a.get("uid") or ""), 0) >= BAN_FAIL_THRESHOLD or (auth_fail_streak.get(str(_a.get("uid") or ""), 0) >= 1 and _is_ban_error(auth_fail_reason.get(str(_a.get("uid") or ""), "")))]
+                _fail_reasons = [
+                    auth_fail_reason.get(str(_a.get("uid") or ""), "")
+                    for _a in failed_accs]
+                if any(is_login_shaped_failure(_r) for _r in _fail_reasons):
+                    auth_backoff_rounds += 1
+                    _auth_wait = auth_backoff_seconds(auth_backoff_rounds)
+                else:
+                    auth_backoff_rounds = 0
+                    _auth_wait = AUTH_BACKOFF_LADDER[0]
+                if dead and replacements_made < MAX_REPLACEMENTS:
+                    for dead_acc in dead:
+                        dead_uid = str(dead_acc.get("uid") or "?")
+                        dead_name = dead_acc.get("name") or dead_uid
+                        _why = "banned (smart detection)" if _is_ban_error(auth_fail_reason.get(dead_uid, "")) else f"failed login {BAN_FAIL_THRESHOLD} rounds in a row"
+                        db.update_squad_task(
+                            task_id,
+                            status="running",
+                            log_message=f"[Stack] [Ban-Replace] {dead_name} (UID {dead_uid}) {_why} - replacing only this bot, keeping the other 3."
+                        )
+                        try:
+                            new_accs = await generate_real_squad_accounts(region, count=1, task_id=task_id)
+                        except Exception as exc:
+                            db.update_squad_task(task_id, log_message=f"[Stack] [Ban-Replace] Replacement generation failed ({exc}) - will retry next round.")
+                            new_accs = []
+                        if new_accs:
+                            repl = new_accs[0]
+                            try:
+                                ok, status, _resp = await skilluse.request_join_clan_via_danger(guild_id, repl.get("uid"), repl.get("password") or repl.get("pass"))
+                                try:
+                                    await br_engine.join_clan_for_account(repl, guild_id)
+                                except Exception:
+                                    pass
+                                db.update_squad_task(task_id, log_message=f"[Stack] [Ban-Replace] Replacement {repl.get('name')} (UID {repl.get('uid')}) join request sent (HTTP {status}).")
+                            except Exception as exc:
+                                db.update_squad_task(task_id, log_message=f"[Stack] [Ban-Replace] Replacement join failed ({exc}) - continuing with it in the squad anyway.")
+                            accounts = [a for a in accounts if str(a.get("uid") or "") != dead_uid]
+                            accounts.append(repl)
+                            for _idx, _a in enumerate(accounts, start=1):
+                                _a["slot"] = _idx
+                                _a["is_leader"] = (_idx == 1)
+                            replacements_made += 1
+                            auth_fail_streak.pop(dead_uid, None)
+                            db.update_squad_task(
+                                task_id,
+                                accounts_json=json.dumps(accounts),
+                                log_message=f"[Stack] [Ban-Replace] Squad restored to 4 bots ({replacements_made}/{MAX_REPLACEMENTS} replacements used).",
+                            )
+                        await asyncio.sleep(0.5)
+                    await asyncio.sleep(_auth_wait)
+                    continue
+                if dead:
+                    db.update_squad_task(
+                        task_id,
+                        status="failed",
+                        log_message=f"[Stack] {len(authenticated)}/4 ready, replacement cap ({MAX_REPLACEMENTS}) reached — stopping the run. Restart with --fresh if a bot is banned."
+                    )
+                    break
+                if _auth_wait > AUTH_BACKOFF_LADDER[0]:
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[Stack] Waiting for full 4-bot team ({len(authenticated)}/4 ready). Backing off {_auth_wait:g}s — {auth_backoff_label(_fail_reasons)}, attempt {auth_backoff_rounds}."
+                    )
+                else:
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[Stack] Waiting for full 4-bot team ({len(authenticated)}/4 ready). Fast retry in 1.2s..."
+                    )
+                await asyncio.sleep(_auth_wait)
+                continue
+        else:
+            authenticated = cached_authenticated
+
+        # Lobby glory check (Step 14/16): the live total at this
+        # worker's start is the 'before' of its first match's delta.
+        try:
+            import glory_live as _gl
+            _now_total = _gl.get_total()
+        except Exception:
+            _now_total = None
+        if _now_total is not None:
+            last_glory_total = _now_total
+        match_before_glory = last_glory_total
+
+        # ---- Spawn the stacked worker (one per auth window) ----
+        _worker_env = br_worker_env(_zx_pace, _zx_max, True)
+        payload = {
+            "accounts": authenticated[:4],
+            "match_mode": "BR",
+            "squad_no": task_id,
+            "stacked": True,
+        }
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-u", str(worker_file),
+            cwd=str(ROOT),
+            env=_worker_env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT
+        )
+        if task_id in TELEMETRY["running_tasks"]:
+            TELEMETRY["running_tasks"][task_id]["proc"] = proc
+
+        proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+
+        db.update_squad_task(
+            task_id,
+            status="running",
+            log_message="[Stack] Stacked worker started — next match starts while one is live; per-match glory deltas recorded below."
+        )
+        auth_window_until = time.monotonic() + 2400
+        live_matches = {}
+        pending_attempts = {}
+        pending_warned = set()
+        last_search_progress_at = time.monotonic()
+        worker_saw_match = False
+        auto_stopped = False
+        cap_reached = False
+        worker_done = False
+
+        while True:
+            remaining = squad_deadline - time.time()
+            if remaining <= 0:
+                auto_stopped = True
+                await _terminate_running_worker(task_id)
+                break
+            if time.monotonic() >= auth_window_until and not live_matches:
+                # Auth window expired and nothing is live: restart
+                # the worker so the next window re-auths (fresh
+                # tokens). A live match is never cut for a token
+                # refresh.
+                await _terminate_running_worker(task_id)
+                break
+            # A forming attempt stuck while a match is live: leave
+            # it to the engine's own 180s assignment timeout — the
+            # runner never kills a worker while a match is live.
+            for _mid, _at in list(pending_attempts.items()):
+                if _mid not in pending_warned and time.monotonic() - _at > SEARCH_TIMEOUT_SECONDS:
+                    pending_warned.add(_mid)
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[Stack] Attempt {_mid} still forming with a match live — leaving it to the engine's own assignment timeout (no worker kill while a match is live)."
+                    )
+            try:
+                line_bytes = await asyncio.wait_for(
+                    proc.stdout.readline(), timeout=min(remaining, 5.0)
+                )
+            except asyncio.TimeoutError:
+                if (not live_matches
+                        and time.monotonic() - last_search_progress_at
+                        > SEARCH_TIMEOUT_SECONDS):
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=search_timeout_log(
+                            time.monotonic() - last_search_progress_at),
+                    )
+                    await _terminate_running_worker(task_id)
+                    break
+                continue
+            if not line_bytes:
+                worker_done = True
+                break
+            line = line_bytes[:8192].decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            event = parse_stack_line(line)
+            if event is not None:
+                kind = event.get("kind")
+                if kind == "attempt":
+                    pending_attempts[event.get("match_id")] = time.monotonic()
+                    last_search_progress_at = time.monotonic()
+                elif kind == "attempt_failed":
+                    pending_attempts.pop(event.get("match_id"), None)
+                    last_search_progress_at = time.monotonic()
+                elif kind == "match_start":
+                    pending_attempts.pop(event.get("match_id"), None)
+                    live_matches[event.get("match_id")] = {"started_at": time.monotonic()}
+                    worker_saw_match = True
+                    worker_exits_without_match = 0
+                    if task_id in TELEMETRY["running_tasks"]:
+                        TELEMETRY["running_tasks"][task_id]["live_matches"] = len(live_matches)
+                    last_search_progress_at = time.monotonic()
+                elif kind == "match_end":
+                    mid = event.get("match_id")
+                    live_matches.pop(mid, None)
+                    if task_id in TELEMETRY["running_tasks"]:
+                        TELEMETRY["running_tasks"][task_id]["live_matches"] = len(live_matches)
+                    outcome = event.get("outcome")
+                    # One glory delta per match end (finished +
+                    # unconfirmed only — a failed worker exit records
+                    # nothing). The 'before' chains from the last
+                    # recorded match's 'after', so overlapping
+                    # matches never double-count: the running total
+                    # is shared, one delta per end.
+                    if outcome == "finished":
+                        try:
+                            import safe_mode as _sm2
+                            _sm2.record_match_finished(1)
+                        except Exception:
+                            pass
+                    if outcome in ("finished", "unconfirmed"):
+                        stacked_match_no += 1
+                        if task_id in TELEMETRY["running_tasks"]:
+                            TELEMETRY["running_tasks"][task_id]["stacked_matches"] = stacked_match_no
+                        entry = await _record_match_glory(
+                            task_id, stacked_match_no, match_before_glory, guild_id)
+                        if entry is not None and entry.get("after") is not None:
+                            match_before_glory = entry["after"]
+                            last_glory_total = entry["after"]
+                        # Daily cap, checked per match (not per worker).
+                        if _stacked_cap_reached(
+                                fast_mode=fast_mode, zx_pace=zx_pace,
+                                zx_max=zx_max):
+                            cap_reached = True
+                        if cap_reached:
+                            db.update_squad_task(
+                                task_id,
+                                status="running",
+                                log_message=f"[Stack] Match {mid} ended ({outcome}) — daily match limit reached, stopping after the live matches finish."
+                            )
+                    last_search_progress_at = time.monotonic()
+                elif kind == "rejected":
+                    db.update_squad_task(
+                        task_id,
+                        status="running",
+                        log_message=f"[Stack] Server rejected the second team formation ({event.get('reason')}) while a match was live — stacking off for this run, finishing live matches one at a time (sequential fallback)."
+                    )
+                    if task_id in TELEMETRY["running_tasks"]:
+                        TELEMETRY["running_tasks"][task_id]["stack_fallback"] = True
+                elif kind == "fallback":
+                    if task_id in TELEMETRY["running_tasks"]:
+                        TELEMETRY["running_tasks"][task_id]["stack_fallback"] = True
+            else:
+                if is_search_progress_line(line):
+                    last_search_progress_at = time.monotonic()
+                if is_match_started_line(line):
+                    # Engine-level match marker (assignment lines);
+                    # the stack line is the authority, this only
+                    # keeps the search clock honest.
+                    last_search_progress_at = time.monotonic()
+            # The 45s search timeout, checked on every line too:
+            # only when nothing is live.
+            if (not live_matches
+                    and time.monotonic() - last_search_progress_at
+                    > SEARCH_TIMEOUT_SECONDS):
+                db.update_squad_task(
+                    task_id,
+                    status="running",
+                    log_message=search_timeout_log(
+                        time.monotonic() - last_search_progress_at),
+                )
+                await _terminate_running_worker(task_id)
+                break
+            db.update_squad_task(
+                task_id,
+                status="running",
+                log_message=f"[Stack] {line}"
+            )
+            if cap_reached and not live_matches:
+                await _terminate_running_worker(task_id)
+                break
+
+        # Worker stream ended / was terminated: reap it.
+        try:
+            rc = await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except Exception:
+            rc = None
+        if task_id in TELEMETRY["running_tasks"]:
+            TELEMETRY["running_tasks"][task_id]["proc"] = None
+            TELEMETRY["running_tasks"][task_id]["live_matches"] = 0
+        if live_matches:
+            # Matches still live when the worker died: their outcomes
+            # are unknown and no delta was recorded for them — the
+            # next recorded match's delta will include any glory
+            # they paid (its 'before' is still the last known total).
+            db.update_squad_task(
+                task_id,
+                status="running",
+                log_message=f"[Stack] Worker ended with {len(live_matches)} match(es) still live ({', '.join(live_matches)}) — outcomes unknown, no delta recorded for them."
+            )
+            live_matches = {}
+        if auto_stopped:
+            db.update_squad_task(
+                task_id,
+                status="completed",
+                log_message=f"[Auto-Stop] {stop_label} complete — running match stop karke squad band kar diya. (Glory: unknown — not measured in this build.)"
+            )
+            break
+        if cap_reached:
+            db.update_squad_task(
+                task_id,
+                status="completed",
+                log_message="[Safe mode] Daily match limit reached — squad stopped. (Glory: unknown — not measured in this build.)"
+            )
+            break
+        # Anti-spin: a worker lifetime that started no match at all
+        # (search timeout, 3 failed formations, window expiry with
+        # nothing live) counts toward the stop; a lifetime that
+        # started a match resets it.
+        if not worker_saw_match:
+            worker_exits_without_match += 1
+            if worker_exits_without_match >= 3:
+                db.update_squad_task(
+                    task_id,
+                    status="failed",
+                    log_message="[Stack] Stacked worker ended 3 times in a row without starting a match — stopping the run instead of spinning. Check the worker log above."
+                )
+                break
+        else:
+            worker_exits_without_match = 0
+        # Auth window expired (or search timeout): loop back, re-auth
+        # if the TTL passed, and spawn a fresh stacked worker.
+        if time.monotonic() >= auth_window_until:
+            cached_authenticated = None
+        await asyncio.sleep(1.2)
+
+
+async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_max=None, zx_stack=None):
     """Full real asynchronous squad workflow.
 
     fast_mode (Step 16): True runs this squad under the fast-cycle
@@ -772,9 +1303,17 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_
     non-MAX profile; None reads GOODX_ZX_MAX from the env. ZX MAX
     wins over ZX pace wins over fast mode. The 2h run-length cap
     and the 3-active-squad cap are unchanged by ZX MAX too.
-    Concurrent stacking (early re-queue) is NOT in this profile:
-    it needs a restructure of squad_runner/br_worker/br_engine —
-    see step20-zx-max-NOTES.md. Sequential MAX is what ships."""
+
+    zx_stack (Step 21): True runs this squad under concurrent
+    match stacking — while a match is live, the next match starts
+    for the same 4 accounts (one long-lived br_worker, per-match
+    glory deltas, daily cap checked per match). Only meaningful
+    with ZX MAX on: stacking without MAX is off, never half-on
+    (safe_mode.zx_stack_active enforces it); None reads
+    GOODX_ZX_STACK from the env. If the server rejects the second
+    team formation, the run falls back to sequential for the rest
+    of the run. The 2h run-length cap and the 3-active-squad cap
+    are unchanged by stacking too."""
     task = db.get_squad_task(task_id)
     if not task:
         return
@@ -862,6 +1401,16 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_
     except Exception:
         _zx_max = bool(zx_max) if zx_max is not None else False
 
+    # Step 21: resolve this squad's stacking profile once, at
+    # launch — same rule (explicit flag wins, else the env), and
+    # only meaningful with ZX MAX on (safe_mode.zx_stack_active
+    # enforces that: stacking without MAX is off, never half-on).
+    try:
+        import safe_mode as _sm_st
+        _zx_stack = _sm_st.zx_stack_active(zx_stack, _zx_max)
+    except Exception:
+        _zx_stack = bool(zx_stack) and bool(_zx_max)
+
     TELEMETRY["running_tasks"][task_id] = {
         "task_id": task_id,
         "region": region,
@@ -883,6 +1432,17 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_
         # (per-launch flag wins, else GOODX_ZX_MAX env). The Hub
         # reads this for the squad card's "ZX MAX" badge.
         "zx_max": bool(_zx_max),
+        # Step 21: the stacking profile resolved once at launch
+        # (per-launch flag wins, else GOODX_ZX_STACK env, only
+        # with ZX MAX). The Hub reads "zx_stack" for the "ZX
+        # STACK" badge; "stack_fallback" flips when the server
+        # rejects the second formation; "live_matches" is the
+        # current concurrent count; "stacked_matches" counts
+        # recorded per-match ends.
+        "zx_stack": bool(_zx_stack),
+        "stack_fallback": False,
+        "live_matches": 0,
+        "stacked_matches": 0,
         "accounts": [],
         "last_log": "Initializing squad..."
     }
@@ -898,16 +1458,28 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_
                 fast_mode=_fast_mode, zx_pace=_zx_pace, zx_max=True)
             _pace_cap = _sm_pace.effective_daily_cap(
                 fast_mode=_fast_mode, zx_pace=_zx_pace, zx_max=True)
-            db.update_squad_task(
-                task_id, status="running",
-                log_message=(
+            if _zx_stack:
+                _pace_msg = (
+                    f"[Stack] Concurrent stacking ON — while a match "
+                    f"is live, the next match starts for the same 4 "
+                    f"accounts (max 2 live); falls back to sequential "
+                    f"if the server rejects the second team formation. "
+                    f"{_pace_pause}s between matches, up to "
+                    f"{_pace_cap} matches/day. Run cap 2h and "
+                    f"3-squad cap unchanged. Glory stays a real server "
+                    f"read, one delta per match end.")
+            else:
+                _pace_msg = (
                     f"[Pace] ZX MAX ON — {_pace_pause}s between matches, "
                     f"up to {_pace_cap} matches/day. Run cap 2h and "
                     "3-squad cap unchanged. Glory stays a real server "
                     "read; a death/22s-idle end counts as played for "
                     "the glory delta, not as finished. Sequential "
                     "matches only — no concurrent stacking in this "
-                    "build (see step20-zx-max-NOTES.md)."))
+                    "launch (see step21-stacking-NOTES.md).")
+            db.update_squad_task(
+                task_id, status="running",
+                log_message=_pace_msg)
         except Exception:
             pass
     elif _zx_pace:
@@ -1064,6 +1636,16 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_
             log_message=f"All {len(accounts)} accounts submitted join requests to Guild {guild_id}."
         )
         await asyncio.sleep(1.0)
+
+        # Step 21: stacked mode — one long-lived br_worker runs
+        # concurrent matches (GOODX_ZX_STACK=1 + ZX MAX); the
+        # sequential STEP 3 loop below never runs for this squad.
+        if _zx_stack:
+            await _run_stacked_br_pipeline(
+                task_id, region, guild_id, guild_name, squad_deadline,
+                stop_seconds=stop_seconds, fast_mode=_fast_mode,
+                zx_pace=_zx_pace, zx_max=_zx_max, accounts=accounts)
+            return
 
         # STEP 3: 24/7 Non-Stop Continuous Match Loop (Runs until Delete Squad)
         # ══════════════════════════════════════════════════════════

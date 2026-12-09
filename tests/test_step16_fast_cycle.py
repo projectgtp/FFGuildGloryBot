@@ -372,15 +372,17 @@ def test_flask_validate_launch_fast_flag():
     base = {"region": "BD", "guild_id": "3092262952", "mode": "BR"}
     # Step 19: the tuple grew to 6 values — fast_mode is now
     # index -2, zx_pace is -1. Step 20: it grew to 7 values —
-    # fast_mode is -3, zx_pace is -2, zx_max is -1.
+    # fast_mode is -3, zx_pace is -2, zx_max is -1. Step 21: it
+    # grew to 8 values — fast_mode is -4, zx_pace is -3, zx_max
+    # is -2, zx_stack is -1.
+    assert web_flask._validate_launch_request(dict(base))[-4] is None
     assert web_flask._validate_launch_request(dict(base))[-3] is None
-    assert web_flask._validate_launch_request(dict(base))[-2] is None
     assert web_flask._validate_launch_request(
-        dict(base, fast_mode=True))[-3] is True
+        dict(base, fast_mode=True))[-4] is True
     assert web_flask._validate_launch_request(
-        dict(base, fast_mode="true"))[-3] is True
+        dict(base, fast_mode="true"))[-4] is True
     assert web_flask._validate_launch_request(
-        dict(base, fast_mode=False))[-3] is False
+        dict(base, fast_mode=False))[-4] is False
 
 
 def test_fastapi_launch_request_fast_flag():
@@ -392,9 +394,11 @@ def test_fastapi_launch_request_fast_flag():
     assert req2.fast_mode is True
     # Step 19: the tuple grew to 6 values — fast_mode is now
     # index -2, zx_pace is -1. Step 20: it grew to 7 values —
-    # fast_mode is -3, zx_pace is -2, zx_max is -1.
-    assert web_server._validate_launch_request(req2)[-3] is True
-    assert web_server._validate_launch_request(req2)[-2] is None
+    # fast_mode is -3, zx_pace is -2, zx_max is -1. Step 21: it
+    # grew to 8 values — fast_mode is -4, zx_pace is -3, zx_max
+    # is -2, zx_stack is -1.
+    assert web_server._validate_launch_request(req2)[-4] is True
+    assert web_server._validate_launch_request(req2)[-3] is None
 
 
 def test_task_telemetry_carries_fast_mode():
@@ -416,13 +420,13 @@ def test_launch_route_passes_fast_flag(tmp_path, monkeypatch, client):
     _use_tmp_db(tmp_path, monkeypatch)
     # Step 19: the launch route now also passes zx_pace to the gate
     # and the pipeline, so the fakes accept it. Step 20: same for
-    # zx_max.
+    # zx_max. Step 21: same for zx_stack.
     monkeypatch.setattr(safe_mode, "can_start",
                         lambda fast_mode=None, zx_pace=None, zx_max=None: (True, "test"))
     captured = []
 
-    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None):
-        captured.append((task_id, fast_mode, zx_pace, zx_max))
+    def _fake_pipeline(task_id, fast_mode=None, zx_pace=None, zx_max=None, zx_stack=None):
+        captured.append((task_id, fast_mode, zx_pace, zx_max, zx_stack))
 
         async def _noop():
             return None
@@ -438,10 +442,11 @@ def test_launch_route_passes_fast_flag(tmp_path, monkeypatch, client):
                           "mode": "BR", "fast_mode": True},
                     headers=headers)
     assert r.status_code == 200, _body(r)
-    assert captured == [(captured[0][0], True, None, None)]
+    assert captured == [(captured[0][0], True, None, None, None)]
     assert _body(r)["fast_mode"] is True
     assert _body(r)["zx_pace"] is False
     assert _body(r)["zx_max"] is False
+    assert _body(r)["zx_stack"] is False
     r2 = client.post("/api/client/launch-squad",
                      json={"region": "BD", "guild_id": "3092262952",
                            "mode": "BR"},
