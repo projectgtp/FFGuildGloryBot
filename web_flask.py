@@ -695,16 +695,7 @@ def admin_bulk_coupons():
 def admin_telemetry():
     admin = require_admin()
     active_tasks = db.get_all_active_squad_tasks()
-    if psutil is not None:
-        mem = psutil.virtual_memory()
-        _mem_used = round(mem.used / (1024 * 1024), 1)
-        _mem_total = round(mem.total / (1024 * 1024), 1)
-        _mem_pct = mem.percent
-        _cpu_pct = psutil.cpu_percent(interval=None)
-    else:
-        # psutil missing (e.g. Termux) - telemetry shows 0, everything else works
-        _mem_used, _mem_total, _mem_pct, _cpu_pct = 0.0, 0.0, 0.0, 0.0
-
+    _mem_used, _mem_total, _mem_pct, _cpu_pct, _stats_note = _system_stats()
     guild_stats = {}
     for t in active_tasks:
         gid = t["guild_id"]
@@ -740,8 +731,31 @@ def admin_telemetry():
             "percent": _mem_pct,
         },
         "system_cpu_percent": _cpu_pct,
+        "system_stats_note": _stats_note,
         "active_tasks": enriched_active_tasks,
     })
+
+
+def _system_stats():
+    """CPU/RAM from psutil, or 0s + a note when the device blocks it.
+
+    Termux on Android cannot read /proc/stat (PermissionError), so
+    psutil.cpu_percent() raises even though psutil IS installed. The
+    admin telemetry endpoint must never 500 over that: it returns the
+    rest of the data with the system fields at 0 and a plain note.
+    """
+    if psutil is None:
+        # psutil missing (e.g. Termux) - telemetry shows 0, everything else works
+        return 0.0, 0.0, 0.0, 0.0, "System stats unavailable: psutil is not installed on this device."
+    try:
+        mem = psutil.virtual_memory()
+        return (round(mem.used / (1024 * 1024), 1),
+                round(mem.total / (1024 * 1024), 1),
+                mem.percent,
+                psutil.cpu_percent(interval=None),
+                None)
+    except Exception:
+        return 0.0, 0.0, 0.0, 0.0, "System stats unavailable on this device (cannot read /proc/stat)."
 
 
 # --- Startup (db init at import; resume only when actually serving) ---
