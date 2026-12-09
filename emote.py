@@ -91,6 +91,12 @@ def decode_emote(body: bytes) -> dict:
         out["CreateTime"], p = _rd_varint(body, p)
         raw_len, p = _rd_varint(body, p)
         n = _zag(raw_len)
+        if n < 0:
+            # Correctness sweep 2026-12-09: a negative zigzag length
+            # used to slice backwards (body[p:p+n]) and walk p back,
+            # mis-decoding the rest instead of failing. A negative
+            # length is not a valid emote body.
+            return {}
         out["NickName"] = body[p:p + n].decode("utf-8", "replace")
         p += n
         out["NeedCheck"] = bool(body[p])

@@ -166,8 +166,9 @@ def test_features_list_fire_as_in_code():
     counts = Counter(s for _t, items in goodx_features.SECTIONS
                      for _n, s, _p in items)
     assert counts["Done"] == 7
-    assert counts["In code"] == 46  # Step 15: Hub CS launch moved here from To build
-    assert counts["Partial"] == 2   # (both moved from To build)
+    # Audit D (2026-12-09): token shop reclassified In code -> Partial.
+    assert counts["In code"] == 47  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)  # Stale squad cleanup (2026-12-09): +1 In code
+    assert counts["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert counts["To build"] == 11  # Step 15: Hub CS launch left To build
 
 
@@ -187,7 +188,7 @@ def test_features_page_has_fire_button():
               for sec in data["sections"] for f in sec["features"]}
     assert status["Auto-fire (parallel mode + CS solo)"] == "In code"
     assert status["Kill enemy with a gun (shoot command)"] == "In code"
-    assert data["total"] == 66  # Step 14: +3 In code, +1 To build
+    assert data["total"] == 67  # Stale squad cleanup (2026-12-09): +1 In code
 
 
 def test_command_endpoint_still_requires_login():

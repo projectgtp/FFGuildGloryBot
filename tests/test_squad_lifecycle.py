@@ -107,8 +107,10 @@ def test_features_step14_counts():
     assert items["Lobby TCP close detection"][0] == "In code"
     assert items["Custom invite to a random guild member"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 66  # Step 14: +3 In code, +1 To build
+    assert summary["total"] == 67  # Stale squad cleanup (2026-12-09): +1 In code
     assert summary["counts"]["Done"] == 7
-    assert summary["counts"]["In code"] == 46  # Step 15: Hub CS launch
-    assert summary["counts"]["Partial"] == 2
+    # Audit D (2026-12-09): token shop reclassified In code -> Partial —
+    # endpoints exist, no dashboard UI calls them. In code 46 -> 45.
+    assert summary["counts"]["In code"] == 47  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)  # Stale squad cleanup: +1 In code
+    assert summary["counts"]["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert summary["counts"]["To build"] == 11  # Step 15: Hub CS launch left

@@ -37,11 +37,20 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
-    line = line.strip()
-    if line and not line.startswith("#") and "=" in line:
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k, v)
+# Correctness sweep 2026-12-09: importing this module used to crash
+# outright when .env was missing (bare open()). A missing .env is a
+# configuration problem, not an import-time fatal — skip it and let
+# the calls that need the keys fail with their own errors.
+try:
+    _env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(_env_path):
+        for line in open(_env_path):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k, v)
+except Exception:
+    pass
 
 import aiohttp
 import warnings
@@ -200,6 +209,27 @@ async def cmd_refresh(args):
     print(f"DONE: {ok}/{len(pool)} tokens refreshed", flush=True)
 
 
+async def _read_like_count(accounts, uid, region):
+    """Read the target's like count with the first pool account whose
+    token still works.
+
+    Correctness sweep 2026-12-09: cmd_like used only the FIRST pool
+    account's token for the before/after reads — one dead token made
+    both reads fail ("count read failed") even when the other
+    accounts' tokens were fine and the delta was measurable. Try
+    each account in turn; returns the first successful read or None.
+    """
+    for acc in accounts:
+        jwt = (acc or {}).get("token")
+        if not jwt:
+            continue
+        got = await gojo_like.get_like_count(
+            jwt, uid, region, base_url=(acc or {}).get("server_url"))
+        if got:
+            return got
+    return None
+
+
 async def cmd_like(args):
     pool = load_pool(args.pool)
     if not pool:
@@ -208,10 +238,7 @@ async def cmd_like(args):
     use = pool[: args.count] if args.count else pool
     print(f"liking {args.uid} ({args.region}) with {len(use)} accounts",
           flush=True)
-    base = None
-    jwt0 = use[0].get("token")
-    before = await gojo_like.get_like_count(jwt0, args.uid, args.region,
-                                            base_url=base)
+    before = await _read_like_count(use, args.uid, args.region)
     print("BEFORE:", before, flush=True)
     ok = 0
     for i, acc in enumerate(use, start=1):
@@ -233,8 +260,7 @@ async def cmd_like(args):
               f"status={status} {'OK' if good else 'FAIL'}", flush=True)
         await asyncio.sleep(0.5)
     await asyncio.sleep(20)
-    after = await gojo_like.get_like_count(jwt0, args.uid, args.region,
-                                           base_url=base)
+    after = await _read_like_count(use, args.uid, args.region)
     print("AFTER:", after, flush=True)
     if before and after:
         print(f"LIKES SENT: {ok}/{len(use)}  COUNT DELTA: "

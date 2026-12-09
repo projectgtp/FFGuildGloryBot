@@ -88,6 +88,12 @@ def set_schedule(time_str, days="daily", hours=DEFAULT_HOURS,
     input — nothing is saved then."""
     when = parse_time(time_str)
     if days != "daily":
+        # Correctness sweep 2026-12-09: a single weekday string
+        # ("Mon") used to be iterated character by character
+        # (['M', 'o', 'n']) and rejected with a confusing error.
+        # One string is one day.
+        if isinstance(days, str):
+            days = [days]
         days = [str(d).strip().title()[:3] for d in days]
         bad = [d for d in days if d not in WEEKDAYS]
         if not days or bad:
@@ -183,10 +189,13 @@ def launch_command(schedule=None):
 def check_and_launch(launch=False):
     """Check the schedule. With launch=False (default) nothing
     is started — it only reports. With launch=True and due, it
-    marks today as run and starts the runner in the foreground
-    (the runner still asks its 'Reuse saved bots?' question).
+    starts the runner in the foreground (the runner still asks its
+    'Reuse saved bots?' question) and marks today as run once the
+    runner process actually started; a launch that fails to start
+    leaves the day due and reports the error.
     Returns {"due": bool, "next_run": iso|None,
-             "launched": bool, "command": [...]}."""
+             "launched": bool, "command": [...],
+             "error": str (only when the launch failed to start)}."""
     schedule = load_schedule()
     due = is_due()
     nxt = next_run()
@@ -195,9 +204,21 @@ def check_and_launch(launch=False):
               "launched": False, "command": launch_command(schedule)}
     if not (launch and due):
         return result
+    # Correctness sweep 2026-12-09: the day used to be marked as run
+    # BEFORE the runner started, so a launch that failed to start at
+    # all (missing main.py, bad interpreter) still consumed the day
+    # and is_due() stayed False until tomorrow. Mark the day only
+    # once the runner process actually started (subprocess.run
+    # returned without raising); a start failure leaves the day due
+    # and says so instead of silently eating it.
+    try:
+        subprocess.run(result["command"])
+    except Exception as exc:
+        result["launched"] = False
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
     mark_run()
     result["launched"] = True
-    subprocess.run(result["command"])
     return result
 
 

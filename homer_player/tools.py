@@ -24,7 +24,6 @@ encrypt_packet = ffcore.encrypt_packet
 get_available_room = ffcore.get_available_room
 live_client_version = ffcore.live_client_version
 live_release_version = ffcore.live_release_version
-GenSoloStartPacket = ffcore.GenSoloStartPacket
 GenSoloCS43Packet = ffcore.GenSoloCS43Packet
 GenSoloStopPacket = ffcore.GenSoloStopPacket
 _with_header = ffcore._with_header
@@ -172,20 +171,6 @@ def region_idc(region=None):
     table = {"BD": "IDC3", "ME": "IDC2", "SG": "IDC1",
              "IND": "IDC2", "EUROPE": "IDC1", "US": "IDC1"}
     return table.get(str(region).upper(), "IDC3")
-
-
-def clash_start_packet(key, iv, region=None, idc=None, version=None):
-    if region is None:
-        region = config.LIVE.get_region()
-    if idc is None:
-        idc = region_idc(region)
-    if version is None:
-        version = config.LIVE.client_version
-    return GenSoloStartPacket(key, iv,
-                              int(getattr(config, "Clash_Mode", 15)),
-                              region,
-                              version=version,
-                              idc=idc)
 
 
 def lone_wolf_packet(key, iv, region=None, idc=None, version=None):

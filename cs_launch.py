@@ -11,9 +11,13 @@ with a plain message naming the missing prerequisite.
 The runner is skilluse.py main() — "Squad CS Bot — FINAL v3". It reads
 its OWN account file (homer_player/accounts.json, NOT account_bd.json),
 pops 4 accounts, joins them to the clan itself, logs in, and plays
-Clash Squad (game_mode 15 via clash_start_packet in homer_player/
-tools.py, team-code squad join, play_game over UDP). No CS packet or
-mode number is invented here — mode 15 is already proven in tools.py.
+Clash Squad: the master creates the squad with
+skilluse.br_create_squad_pkt (field 3 = 15, the CS game mode) and the
+slaves join by team code. No CS packet or mode number is invented here
+— mode 15 is already proven in skilluse.py. (Correctness sweep
+2026-12-09: this docstring used to credit tools.clash_start_packet
+for the mode-15 start — that builder has no callers anywhere; the
+real mechanism is br_create_squad_pkt. The dead builder was removed.)
 
 Honest limits, carried from the menu launcher (gojo_menu.py option 6):
 - The CS runner stops by itself after 8h (its RUN_TIME_LIMIT in

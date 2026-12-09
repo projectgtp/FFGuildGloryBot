@@ -65,6 +65,79 @@ def classify_worker_exit(rc):
     return "failed"
 
 
+# Fast-queue auth backoff (2026-12-09): the 24/7 loop used to retry
+# a failed parallel session auth every 1.2s forever, hammering the
+# login endpoint while it was rate-limiting us (MajorLogin HTTP 400 /
+# guest-token grant HTTP 429). The wait now grows with consecutive
+# failed-auth rounds: 1.2 -> 5 -> 15 -> 30 -> 60s (cap). The first
+# retry is still 1.2s (happy path unchanged); a full 4/4 login
+# resets the streak to zero.
+AUTH_BACKOFF_LADDER = (1.2, 5.0, 15.0, 30.0, 60.0)
+
+
+def auth_backoff_seconds(consecutive_failures):
+    """Wait before the next fast-queue auth retry after this many
+    consecutive failed-auth rounds. Pure function (tested):
+    1 -> 1.2s, 2 -> 5s, 3 -> 15s, 4 -> 30s, 5+ -> 60s (cap)."""
+    try:
+        n = int(consecutive_failures)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return AUTH_BACKOFF_LADDER[0]
+    return AUTH_BACKOFF_LADDER[min(n - 1, len(AUTH_BACKOFF_LADDER) - 1)]
+
+
+def classify_auth_rate_limit(reason):
+    """Plain label when a login-failure reason names a rate-limit /
+    MajorLogin-400 cause, else None.
+
+    The login layer (nggl_core) prints the HTTP status but raises
+    only a generic LoginFailure, so a 400/429 usually arrives here
+    as the generic 'NGGL login failed...' text — that text is
+    login-shaped (see is_login_shaped_failure), not labelled here;
+    this only labels reasons that actually name the cause."""
+    text = str(reason or "").lower()
+    if "429" in text or "rate limit" in text or "too many requests" in text:
+        return "guest token grant rate-limited (429)"
+    if "400" in text or "majorlogin" in text:
+        return "MajorLogin rejected (HTTP 400)"
+    return None
+
+
+def is_login_shaped_failure(reason):
+    """True when a failure reason looks like a login-endpoint
+    refusal (rate-limit / MajorLogin / guest-token) rather than a
+    ban: ban-shaped reasons go to the replacement path at full
+    speed, everything login-shaped backs off. The generic NGGL
+    failure text counts — it is the observable form of a 400/429
+    here, because nggl_core returns None on both and app.login
+    raises the same generic LoginFailure for either."""
+    text = str(reason or "").lower()
+    if not text:
+        return False
+    if any(k in text for k in ("banned", "suspended", "frozen",
+                               "ranking_banned", "protection bypass",
+                               "account banned")):
+        return False
+    return ("nggl login failed" in text or "login failed" in text
+            or "majorlogin" in text or "guest token" in text
+            or "429" in text or "400" in text
+            or "rate limit" in text or "too many requests" in text)
+
+
+def auth_backoff_label(reasons):
+    """One plain label for this round's failures: the exact cause
+    when a reason names 400/429, else the honest generic wording
+    (the login layer reports only a generic failure for those)."""
+    for reason in (reasons or []):
+        label = classify_auth_rate_limit(reason)
+        if label:
+            return label
+    return ("login failing — MajorLogin 400 / guest-token 429 "
+            "are the usual causes")
+
+
 def is_cs_match_finished(line):
     """True only for the CS runner's real success line,
     "═══ MATCH #N finished ═══". A failed match prints
@@ -560,6 +633,21 @@ async def execute_squad_pipeline(task_id: int):
             task_id)
         return
 
+    # Sweep 2026-12-09: DB-level claim. The guard above is per-process
+    # only; the Hub and Termux are different processes and could both
+    # start this task. The claim is atomic: only the first process
+    # owns the row, the second refuses and does nothing.
+    try:
+        if not db.claim_squad_task(task_id, os.getpid()):
+            logger.warning(
+                "Squad task %s is already claimed by another process; "
+                "refusing a second pipeline.", task_id)
+            return
+    except Exception:
+        logger.exception(
+            "Squad task %s: claim failed; refusing to start.", task_id)
+        return
+
     region = task["region"]
     mode = str(task.get("mode") or "BR").strip().upper()
     # Step 15: NO CS fallback any more. A CS launch either runs the
@@ -629,6 +717,9 @@ async def execute_squad_pipeline(task_id: int):
         # STEP 1: Real Account Generation (GOJOXGEN)
         # ══════════════════════════════════════════════════════════
         existing_accs = json.loads(task["accounts_json"]) if task.get("accounts_json") else []
+        # Fix-all 2026-12-09: the like step must know (and say) whether
+        # these are fresh or saved bots — like_squad cannot infer it.
+        account_source = "saved"
         if existing_accs and len(existing_accs) >= 4:
             accounts = existing_accs
             db.update_squad_task(
@@ -646,6 +737,7 @@ async def execute_squad_pipeline(task_id: int):
             accounts = await generate_real_squad_accounts(region, count=4, task_id=task_id)
             if len(accounts) < 4:
                 raise RuntimeError(f"Squad requires strictly 4 bots. Got {len(accounts)}. Retrying...")
+            account_source = "fresh"
 
             for idx, acc in enumerate(accounts, start=1):
                 acc["slot"] = idx
@@ -655,13 +747,6 @@ async def execute_squad_pipeline(task_id: int):
                 task_id,
                 accounts_json=json.dumps(accounts),
                 log_message=f"Successfully generated all 4 real Garena accounts: " + ", ".join(f"UID:{a.get('uid')}" for a in accounts)
-            )
-            await asyncio.sleep(1.0)
-
-            db.update_squad_task(
-                task_id,
-                accounts_json=json.dumps(accounts),
-                log_message=f"Successfully generated {len(accounts)} real Garena accounts: " + ", ".join(f"UID:{a.get('uid')}" for a in accounts)
             )
             await asyncio.sleep(1.0)
 
@@ -681,12 +766,17 @@ async def execute_squad_pipeline(task_id: int):
                     status="generating",
                     log_message=f"Liking profile {gojo_like.TARGET_UID} ({gojo_like.TARGET_REGION}) with {len(accounts)} bots..."
                 )
-                like_results = await gojo_like.like_squad(accounts)
-                liked = sum(1 for r in like_results if r.get("ok"))
+                like_results = await gojo_like.like_squad(
+                    accounts, account_source=account_source)
+                # Fix-all 2026-12-09: the DB line quotes the same honest
+                # summary as the live log (who liked + measured count
+                # delta), not just "4/4 OK" — a 200 never proves a like
+                # landed (profile moved only 8121 -> 8122 for 4 OKs).
                 db.update_squad_task(
                     task_id,
-                    log_message=f"[Like] {liked}/{len(like_results)} bots liked profile {gojo_like.TARGET_UID}: " +
-                    ", ".join(f"{r.get('name')}={'OK' if r.get('ok') else 'FAIL:' + str(r.get('detail'))[:60]}" for r in like_results)
+                    log_message=gojo_like.format_like_summary(
+                        like_results, gojo_like.LAST_LIKE_SUMMARY,
+                        gojo_like.TARGET_UID)
                 )
             except Exception as e:
                 db.update_squad_task(
@@ -758,6 +848,10 @@ async def execute_squad_pipeline(task_id: int):
         # creating accounts forever.
         auth_fail_streak = {}
         auth_fail_reason = {}
+        # Fast-queue backoff (2026-12-09): consecutive rounds that
+        # ended short of a 4-bot team because logins failed. Reset
+        # to 0 on any full 4/4 login (fresh auth or 3/4 relogin).
+        auth_backoff_rounds = 0
         # v6: ordinary login failures need 10 straight failed rounds before
         # replacement (was 3). A failure that itself says banned/suspended/
         # frozen/403/RANKING_BANNED replaces immediately - that IS the smart
@@ -771,7 +865,14 @@ async def execute_squad_pipeline(task_id: int):
         replacements_made = 0
         MAX_REPLACEMENTS = 10
 
-        async def _auth_one(acc):
+        async def _auth_one(acc, slot=0):
+            # Device-identity fix (2026-12-09): the four logins used to
+            # fire in the same second via asyncio.gather, on top of a
+            # shared reported IP and likely-shared profile — one device
+            # to Garena. Stagger 1s per slot so each login lands in its
+            # own second, like four separate phones would.
+            if slot:
+                await asyncio.sleep(slot * 1.0)
             uid_lbl = acc.get("uid", "?")
             for force in (False, True):
                 try:
@@ -842,11 +943,13 @@ async def execute_squad_pipeline(task_id: int):
                         status="running",
                         log_message=f"[24/7 Fast-Queue] Round #{match_round}: Parallel session auth for all 4 IDs..."
                     )
-                    auth_results = await asyncio.gather(*[_auth_one(acc) for acc in accounts])
+                    auth_results = await asyncio.gather(*[_auth_one(acc, slot) for slot, acc in enumerate(accounts)])
                     authenticated = [a for a in auth_results if a is not None]
                     if len(authenticated) >= 4:
                         cached_authenticated = authenticated
                         cached_auth_time = time.time()
+                        # Full 4/4 login: the backoff streak resets.
+                        auth_backoff_rounds = 0
                 else:
                     # Instant zero-delay session reuse
                     authenticated = cached_authenticated
@@ -895,6 +998,8 @@ async def execute_squad_pipeline(task_id: int):
                             cached_authenticated = authenticated
                             cached_auth_time = time.time()
                             auth_fail_streak.pop(_missing_uid, None)
+                            # Team back to 4/4: the backoff streak resets.
+                            auth_backoff_rounds = 0
                             _restored = True
                             db.update_squad_task(
                                 task_id, status="running",
@@ -907,6 +1012,28 @@ async def execute_squad_pipeline(task_id: int):
                                     auth_fail_reason.get(_missing_uid, ""))
                             except Exception:
                                 pass
+                    # Fast-queue backoff (2026-12-09): this round
+                    # ended short of a 4-bot team. When the failures
+                    # are login-shaped (rate-limit / MajorLogin /
+                    # guest-token — ban-shaped ones go to replacement
+                    # at full speed), grow the retry wait 1.2 -> 5 ->
+                    # 15 -> 30 -> 60s instead of hammering the
+                    # endpoint at 1.2s forever. A restored 4/4 team
+                    # never waits at all (falls through below), so
+                    # its streak was already reset above.
+                    _fail_reasons = [
+                        auth_fail_reason.get(str(_a.get("uid") or ""), "")
+                        for _a in failed_accs]
+                    if _restored:
+                        _auth_wait = AUTH_BACKOFF_LADDER[0]
+                    elif any(is_login_shaped_failure(_r)
+                             for _r in _fail_reasons):
+                        auth_backoff_rounds += 1
+                        _auth_wait = auth_backoff_seconds(
+                            auth_backoff_rounds)
+                    else:
+                        auth_backoff_rounds = 0
+                        _auth_wait = AUTH_BACKOFF_LADDER[0]
                     if dead and replacements_made < MAX_REPLACEMENTS:
                         for dead_acc in dead:
                             dead_uid = str(dead_acc.get("uid") or "?")
@@ -949,7 +1076,7 @@ async def execute_squad_pipeline(task_id: int):
                                     log_message=f"[Ban-Replace] Squad restored to 4 bots ({replacements_made}/{MAX_REPLACEMENTS} replacements used).",
                                 )
                             await asyncio.sleep(0.5)
-                        await asyncio.sleep(1.2)
+                        await asyncio.sleep(_auth_wait)
                         continue
                     if _restored:
                         # Team restored to 4/4 by the relogin above —
@@ -957,10 +1084,24 @@ async def execute_squad_pipeline(task_id: int):
                         pass
                     else:
                         if dead:
+                            # Correctness sweep 2026-12-09: the old code
+                            # logged "replacement cap reached - stop the
+                            # run" and then slept 1.2s and CONTINUED the
+                            # loop forever — a dead squad spinning on
+                            # login failures with no way out. The run
+                            # really stops here: failed, so the user
+                            # restarts with --fresh.
+                            db.update_squad_task(
+                                task_id,
+                                status="failed",
+                                log_message=f"[24/7 Fast-Queue] Round #{match_round}: {len(authenticated)}/4 ready, replacement cap ({MAX_REPLACEMENTS}) reached — stopping the run. Restart with --fresh if a bot is banned."
+                            )
+                            break
+                        elif _auth_wait > AUTH_BACKOFF_LADDER[0]:
                             db.update_squad_task(
                                 task_id,
                                 status="running",
-                                log_message=f"[24/7 Fast-Queue] Round #{match_round}: {len(authenticated)}/4 ready, replacement cap ({MAX_REPLACEMENTS}) reached - stop the run and restart with --fresh if a bot is banned."
+                                log_message=f"[24/7 Fast-Queue] Round #{match_round}: Waiting for full 4-bot team ({len(authenticated)}/4 ready). Backing off {_auth_wait:g}s — {auth_backoff_label(_fail_reasons)}, attempt {auth_backoff_rounds}."
                             )
                         else:
                             db.update_squad_task(
@@ -968,7 +1109,7 @@ async def execute_squad_pipeline(task_id: int):
                                 status="running",
                                 log_message=f"[24/7 Fast-Queue] Round #{match_round}: Waiting for full 4-bot team ({len(authenticated)}/4 ready). Fast retry in 1.2s..."
                             )
-                        await asyncio.sleep(1.2)
+                        await asyncio.sleep(_auth_wait)
                         continue
 
                 # Squad lifecycle (Step 14): LOBBY CHECK + GLORY
@@ -1160,27 +1301,25 @@ async def execute_squad_pipeline(task_id: int):
     except Exception as e:
         logger.exception("Squad runner error")
         # Refund token on failure so points are never wasted!
-        # Reliability audit 2026-12-09: refund only when the task
-        # row still exists. delete_squad() refunds early-status
-        # tasks and then deletes the row; if the pipeline raises
-        # after that delete, the old unconditional refund paid the
-        # token a second time. A missing row means the token was
-        # already handled (or the task is gone) — do not pay again.
-        # Residual micro-race, documented: if delete_squad's refund
-        # lands after this check but before its row delete, both
-        # refunds can still fire. That window is one DB round-trip
-        # wide; closing it needs a refund marker column (To build).
+        # Sweep 2026-12-09: refund_squad_token_once() pays at most
+        # once per task (token_refunded marker, one transaction), so
+        # the old one-round-trip double-refund window with
+        # delete_squad()'s refund is closed. A missing row means the
+        # token was already handled (or the task is gone).
         user_id = task.get("user_id")
+        refunded = False
         if user_id and db.get_squad_task(task_id) is not None:
             try:
-                db.update_user_tokens(user_id, 1)
+                refunded = db.refund_squad_token_once(task_id, user_id)
             except Exception:
                 pass
 
         db.update_squad_task(
             task_id,
             status="failed",
-            log_message=f"Error: {str(e)} (1 Point Refunded)"
+            log_message=f"Error: {str(e)}"
+                        + (" (1 Point Refunded)" if refunded else
+                           " (token refund failed — ask the admin)")
         )
     finally:
         heartbeat_task.cancel()
@@ -1188,9 +1327,15 @@ async def execute_squad_pipeline(task_id: int):
             await heartbeat_task
         except asyncio.CancelledError:
             pass
-        TELEMETRY["active_squads"] = max(0, TELEMETRY["active_squads"] - 1)
-        TELEMETRY["active_bots"] = max(0, TELEMETRY["active_bots"] - 4)
-        TELEMETRY["running_tasks"].pop(task_id, None)
+        # Correctness sweep 2026-12-09: only decrement the counters
+        # when THIS pipeline still owns the running_tasks entry.
+        # delete_squad() pops the entry and decrements first; the old
+        # unconditional decrement here then counted the same squad
+        # twice, so with two squads running a delete left
+        # active_squads one short (the other live squad uncounted).
+        if TELEMETRY["running_tasks"].pop(task_id, None) is not None:
+            TELEMETRY["active_squads"] = max(0, TELEMETRY["active_squads"] - 1)
+            TELEMETRY["active_bots"] = max(0, TELEMETRY["active_bots"] - 4)
 
 
 async def delete_squad(task_id: int):
@@ -1203,7 +1348,10 @@ async def delete_squad(task_id: int):
             user_id = task.get("user_id")
             if user_id:
                 try:
-                    db.update_user_tokens(user_id, 1)
+                    # Sweep 2026-12-09: at-most-once refund via the
+                    # token_refunded marker — a concurrent pipeline
+                    # failure refund can no longer double-pay.
+                    db.refund_squad_token_once(task_id, user_id)
                 except Exception:
                     pass
 
@@ -1282,12 +1430,25 @@ async def resume_all_active_squads():
 
 
 def get_telemetry_snapshot():
-    """Returns a JSON-serializable snapshot of global telemetry."""
+    """Returns a JSON-serializable snapshot of global telemetry.
+
+    Correctness sweep 2026-12-09: running_tasks entries carry the
+    live worker subprocess ("proc"), which is not JSON-serializable
+    — the old docstring promised serializable and lied. Entries are
+    copied here with "proc" dropped (and "accounts" kept: plain
+    JSON data from the task row).
+    """
+    tasks = {}
+    for tid, info in (TELEMETRY.get("running_tasks") or {}).items():
+        if isinstance(info, dict):
+            tasks[tid] = {k: v for k, v in info.items() if k != "proc"}
+        else:
+            tasks[tid] = info
     return {
         "active_bots": TELEMETRY.get("active_bots", 0),
         "active_squads": TELEMETRY.get("active_squads", 0),
         "guilds_boosted": list(TELEMETRY.get("guilds_boosted", set())),
         "total_glory_farmed": TELEMETRY.get("total_glory_farmed"),
-        "running_tasks": TELEMETRY.get("running_tasks", {})
+        "running_tasks": tasks,
     }
 

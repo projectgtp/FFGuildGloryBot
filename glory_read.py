@@ -200,6 +200,13 @@ async def main():
     print()
     print(f"Events read: {len(events)} "
           f"(type 1 = match glory, summed per bot)")
+    if not events:
+        # A total of 0 with no events does NOT mean the guild has no
+        # glory this week — it means the server's recent-events list
+        # was empty, so nothing was summed. Say so, or the 0 reads
+        # as a measured total.
+        print("No glory events in the server's recent list — total 0 "
+              "means no events seen, not necessarily no glory.")
     print("Check the numbers against the guild screen in the game.")
     return 0
 

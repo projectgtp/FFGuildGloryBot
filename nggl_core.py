@@ -34,7 +34,7 @@ from Crypto.Util.Padding import pad
 from friend_request_api import confirm_friend_request
 from protobuf_decoder.protobuf_decoder import Parser
 from message_ids import MESSAGE_ID_TO_NAME
-from device_profiles import DEFAULT_REPORTED_IP
+from device_profiles import reported_ip_for_key
 import major_login_profile
 import tempfile
 import token_cache_policy
@@ -625,11 +625,18 @@ def cache_set(uid, data):
     cache[str(uid)] = e; _save_token_cache(cache)
 
 
-def _cached_login_compatible(entry, region, *, uid=None, password=None, access_token=None):
+def _cached_login_compatible(entry, region, *, uid=None, password=None, access_token=None,
+                             client_version=None):
+    # The expected version is the LIVE version-config value when the
+    # caller knows it (fresh logins follow live since 2026-12-09), else
+    # the pin. Comparing against the pin alone would reject every
+    # session minted under a newer live version and silently kill the
+    # cache the first time the server moves on.
     if not token_cache_policy.valid_session(entry, time.time(), TOKEN_CACHE_TTL):
         return False
     return token_cache_policy.matches_login(
-        entry, region=str(region or "IND"), client_version=FORCED_CLIENT_VERSION,
+        entry, region=str(region or "IND"),
+        client_version=client_version or FORCED_CLIENT_VERSION,
         ind_profile=major_login_profile.PROFILE_ID, ind_release=major_login_profile.RELEASE_VERSION,
         uid=uid, password=password, access_token=access_token)
 
@@ -668,13 +675,71 @@ def get_app_version():
     try: return play_scraper('com.dts.freefireth').get('version')
     except Exception: return "1.134.14"
 
+# Version-config memo (2026-12-09): version_config() is called before
+# the token-cache check (the cache decision must be made against the
+# version that will actually be sent), so it runs on cache hits too.
+# The live version changes rarely; memoise a successful live read per
+# region for 10 minutes so the hot path does not re-scrape Play Store
+# and re-GET the version endpoint on every bot, every round. Only
+# successful live reads are memoised — a fallback answer is never
+# stored, so a later live read is not masked by an earlier outage.
+_VERSION_CONFIG_TTL = 600.0
+_VERSION_CONFIG_CACHE = {}  # region -> {"at": float, "value": tuple}
+
+
+def _looks_like_version(text):
+    """"2.133.21"-shaped version string, or False.
+
+    Exactly three dot-separated numeric parts — the shape of every
+    real version in this codebase (2.133.21, 1.132.21, 1.134.14).
+    The Play Store app version ("1.134.14") also matches this shape
+    but is a DIFFERENT version scheme (regular Free Fire, not Max)
+    and must never be used as the MajorLogin client version — only
+    the version endpoint's remote_version, or the pinned fallback.
+    """
+    return isinstance(text, str) and bool(
+        re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}', text))
+
+
 async def version_config(region="IND"):
+    """Live version config: (release, client_version, server_url, gop, app).
+
+    The client_version sent to MajorLogin (field 7) is the version
+    endpoint's live remote_version. FORCED_CLIENT_VERSION ("2.133.21")
+    is only the fallback when the live value is missing or malformed,
+    or the endpoint cannot be reached.
+
+    Why live-first (code evidence, 2026-12-09): the old code was
+    `remote = FORCED_CLIENT_VERSION or j.get("remote_version") ...`,
+    so the fetched live value was NEVER used — the pin always won.
+    homer_player/autoupdate already proved the failure mode in-code:
+    "the login packet then sent a version the server had already
+    moved past", and its _merge takes the live/Play value over the
+    fallback. ariyan_br_engine.version_config and
+    ariyan_parallel_app._get_version_config_cached do the same
+    (live remote_version, hardcoded fallback). The like path
+    (gojo_like) sends "1.132.21" and still logs in — that is the
+    regular-Free-Fire version scheme for a different endpoint, NOT
+    evidence the 2.133.21 Max pin is still accepted by MajorLogin.
+
+    What the phone must show: MajorLogin prints "MajorLogin server
+    says: <body>" when the body is provably safe (29 bytes,
+    text/plain, on the phone runs). If that body reads "Client
+    version not supported." then the sent version is the cause and
+    this live-follow is the fix. If it reads anything else, the
+    version is exonerated and the body text is the next lead — the
+    version was never the diagnosis until the body is read.
+    """
+    region_key = str(region or "IND").upper()
     fallback_ver = FORCED_CLIENT_VERSION or "2.133.21"
+    memo = _VERSION_CONFIG_CACHE.get(region_key)
+    if memo and (time.time() - memo["at"]) < _VERSION_CONFIG_TTL:
+        return memo["value"]
     app_version = await get_playstore_version()
-    lang = REGION_LANG.get(str(region).upper(), "en")
+    lang = REGION_LANG.get(region_key, "en")
     url = (_endpoints.VERSION_URL
            + f"?version={app_version}&lang={lang}&device=android&channel=android"
-           f"&appstore=googleplay&region={str(region).upper()}"
+           f"&appstore=googleplay&region={region_key}"
            "&whitelist_version=1.3.0&whitelist_sp_version=1.0.0")
     try:
         r = await client.get(url); r.raise_for_status()
@@ -683,8 +748,27 @@ async def version_config(region="IND"):
         lr = j.get("latest_release_version") or "OB55"
         gops = [u.strip() for u in j.get("gop_url", "").split(";") if u.strip()]
         gop_1 = gops[0] if gops else "https://ffmconnect.live.gop.garenanow.com"
-        remote = FORCED_CLIENT_VERSION or j.get("remote_version") or app_version or fallback_ver
-        return lr, remote, su, gop_1, app_version
+        live = j.get("remote_version")
+        if _looks_like_version(live) and live != app_version:
+            remote = live
+            if remote != fallback_ver:
+                print_info(f"[LOGIN] Live client version {remote} "
+                           f"(pinned was {fallback_ver}) — following live")
+        else:
+            # Missing/malformed live value: fall back to the pin, never
+            # to app_version (1.134.14 is the wrong version scheme here)
+            # and never to an unvalidated string from the server. A
+            # live value equal to the queried app_version is also
+            # rejected: remote_version is the Max client version, so
+            # echoing the regular-app query version back is not a
+            # real remote value.
+            print_warning("[LOGIN] Version config: live remote_version "
+                          f"missing/invalid ({live!r}), using pinned "
+                          f"{fallback_ver}")
+            remote = fallback_ver
+        value = (lr, remote, su, gop_1, app_version)
+        _VERSION_CONFIG_CACHE[region_key] = {"at": time.time(), "value": value}
+        return value
     except Exception as exc:
         print_warning(f"[LOGIN] Version config fallback ({type(exc).__name__})")
         return ("OB55", fallback_ver, _endpoints.LOGINBP_BASE_SLASH,
@@ -1131,6 +1215,20 @@ async def major_register(release_v, access_token, open_id, name, game_version,
                 return None
     except Exception: return None
 
+def _default_reported_ip(open_id):
+    """Reported IP when the caller passes none.
+
+    Derived deterministically from the account's open ID, so each
+    account reports its own IP and the same account keeps it. The old
+    code fell back to one literal IP for every account
+    (103.200.36.133 non-IND, 27.61.46.111 IND), so all four squad
+    logins carried the same field 20 even when the caller forgot the
+    per-account value. Callers that pass a real per-account IP
+    (app.login via match_reported_ip) are unaffected.
+    """
+    return reported_ip_for_key(f"open_id:{open_id}")
+
+
 async def get_payload(access_token, open_id, platform, version, lang_code="en", device_id=None, device_profile=None, reported_ip=None, region="IND"):
     reg_upper = str(region or "IND").upper()
     device_id = device_id or f"Google|{uuid.uuid4()}"
@@ -1149,7 +1247,7 @@ async def get_payload(access_token, open_id, platform, version, lang_code="en", 
             "15": "ARM64 FP ASIMD AES | 5606 | 8", "16": 7659,
             "17": "Adreno (TM) 610",
             "18": "OpenGL ES 3.2 V@0615.98 (GIT@0c393b63cf, I94e2bd5684, 1746191168) (Date:05/02/25)",
-            "19": device_id, "20": reported_ip or "103.200.36.133", "21": lang_code,
+            "19": device_id, "20": reported_ip or _default_reported_ip(open_id), "21": lang_code,
             "22": f"{open_id}", "23": plat_str, "24": "Handheld",
             "25": "HONOR LGN-LX2", "26": reg_upper, "29": f"{access_token}",
             "30": 1, "41": "WIFI", "42": "WIFI",
@@ -1194,7 +1292,7 @@ async def get_payload(access_token, open_id, platform, version, lang_code="en", 
         "12": 2340, "13": 1080, "14": "295",
         "15": "ARM64 FP ASIMD AES | 2200 | 8", "16": 5586,
         "17": "Mali-G57 MC2", "18": "OpenGL ES 3.2 v1.r38p1",
-        "19": device_id, "20": reported_ip or "27.61.46.111", "21": lang_code,
+        "19": device_id, "20": reported_ip or _default_reported_ip(open_id), "21": lang_code,
         "22": f"{open_id}", "23": plat_str, "24": "Handheld",
         "25": "samsung SM-A146B", "26": "IND", "29": f"{access_token}",
         "30": 1, "41": "airtel", "42": "4G",
@@ -1228,10 +1326,18 @@ async def get_payload(access_token, open_id, platform, version, lang_code="en", 
     send_getlogin["91"] = "TN"
     send_getlogin["99"] = plat_str
     send_getlogin["103"] = 1
+    # The IND MajorLogin payload follows the caller-supplied client
+    # version (live version-config value, pinned fallback) — field 7
+    # used to be hardcoded to 2.133.21 inside major_login_profile, so
+    # the live value never reached the packet even when version_config
+    # returned it. The GetLoginData payload below keeps the reference
+    # profile's version: GetLoginData is not the call failing with
+    # HTTP 400, and its reference fields are left exactly as proven.
     major_fields = major_login_profile.build_fields(
         open_id, access_token, device_id=device_id,
-        reported_ip=reported_ip or DEFAULT_REPORTED_IP, platform=plat_str,
-        device_profile=device_profile, event_time=legacy_login["3"])
+        reported_ip=reported_ip or _default_reported_ip(open_id), platform=plat_str,
+        device_profile=device_profile, event_time=legacy_login["3"],
+        client_version=client_ver)
     p1 = major_login_profile.serialize(major_fields).hex()
     p2 = create_proto(send_getlogin).hex()
     return bytes.fromhex(encrypt_aes(p1)), bytes.fromhex(encrypt_aes(p2))
@@ -3028,7 +3134,14 @@ async def _complete_major_and_getlogin(access_token, open_id, platform, client_v
         device_id=device_id, device_profile=device_profile, reported_ip=reported_ip, region=region)
     res_json = await major_login(major_payload, server_url, release_version, reference_profile=(region == "IND"))
     if not res_json:
-        print_error("[LOGIN] Stopped at MajorLogin")
+        # The version actually sent is the diagnosis anchor: the phone
+        # log line above ("MajorLogin server says: ...") names the
+        # server's reason, this line names what we sent. If the server
+        # said "Client version not supported.", this client_version is
+        # the rejected one — check it against the live version-config
+        # value before changing anything else.
+        print_error(f"[LOGIN] Stopped at MajorLogin (client_version={client_version} "
+                    f"release={release_version} region={region})")
         return None
 
     acc_id_raw, region_raw, jwt_token, server_url_raw, server_time, aes_ak, iv_i = _extract_major_fields(res_json, region)
@@ -3097,9 +3210,22 @@ def _log_cache_hit_once(text, token=None):
 
 async def process_account_uid_pass(uid, password, region_override=None, device_id=None, device_profile=None, reported_ip=None, force_fresh=False):
     uid = str(uid)
+    region = (region_override or "IND").upper()
+    # Version config FIRST (2026-12-09): the cache decision must be made
+    # against the version that will actually be sent. Checking the cache
+    # against the pin while fresh logins follow live would reject every
+    # session minted under a newer live version and silently kill the
+    # cache the first time the server moves on. version_config is
+    # memoised (10 min) and never raises, so this costs nothing on the
+    # cache-hit path after the first call.
+    vc = await version_config(region)
+    if not vc:
+        print_error("[LOGIN] Stopped at version configuration")
+        return None
+    release_version, client_version, server_url, gop_1, app_version = vc
     # A device-specific match login must not reuse a payload from an old identity.
     cached = None if force_fresh or device_id is not None or device_profile is not None or reported_ip is not None else cache_get(uid)
-    if cached and not _cached_login_compatible(cached, region_override, uid=uid, password=password):
+    if cached and not _cached_login_compatible(cached, region_override, uid=uid, password=password, client_version=client_version):
         cached = None
     if cached:
         cached = dict(cached)  # Runtime marker must not be persisted in the memo/file.
@@ -3116,12 +3242,6 @@ async def process_account_uid_pass(uid, password, region_override=None, device_i
     print_info(f"[LOGIN] UID {uid}...")
     try:
         async with _LOGIN_SEMAPHORE:
-            region = (region_override or "IND").upper()
-            vc = await version_config(region)
-            if not vc:
-                print_error("[LOGIN] Stopped at version configuration")
-                return None
-            release_version, client_version, server_url, gop_1, app_version = vc
             lang = REGION_LANG.get(region, "en")
 
             tg = await get_access_token(uid, password)
@@ -3176,8 +3296,15 @@ async def process_account_uid_pass(uid, password, region_override=None, device_i
 
 async def process_account_token(access_token, region_override=None, device_id=None, device_profile=None, reported_ip=None, force_fresh=False):
     cache_key = f"tok_{access_token[:20]}"
+    region = (region_override or "IND").upper()
+    # Version config first, same reason as process_account_uid_pass:
+    # the cache decision is made against the version actually sent.
+    vc = await version_config(region)
+    if not vc:
+        return None
+    release_version, client_version, server_url, gop_1, app_version = vc
     cached = None if force_fresh or device_id is not None or device_profile is not None or reported_ip is not None else cache_get(cache_key)
-    if cached and not _cached_login_compatible(cached, region_override, access_token=access_token):
+    if cached and not _cached_login_compatible(cached, region_override, access_token=access_token, client_version=client_version):
         cached = None
     if cached:
         cached = dict(cached)  # Runtime marker must not be persisted in the memo/file.
@@ -3194,10 +3321,6 @@ async def process_account_token(access_token, region_override=None, device_id=No
     print_info("[LOGIN] Token...")
     try:
         async with _LOGIN_SEMAPHORE:
-            region = (region_override or "IND").upper()
-            vc = await version_config(region)
-            if not vc: return None
-            release_version, client_version, server_url, gop_1, app_version = vc
             lang = REGION_LANG.get(region, "en")
 
             url = f"https://100067.connect.garena.com/oauth/token/inspect?token={access_token}"

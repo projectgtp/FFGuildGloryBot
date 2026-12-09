@@ -34,6 +34,7 @@ partial backup is refused, never half-restored.
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import datetime
@@ -94,8 +95,20 @@ def backup_now():
     Returns {"dir": name, "files": [...], "missing": [...],
     "manifest": path}."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Sweep S11: backups hold account/token files (encrypted, but
+    # still credential-adjacent). Keep the backup tree owner-only
+    # instead of the default umask-readable mode.
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(BACKUP_ROOT, 0o700)
+    except OSError:
+        pass
     dest = BACKUP_ROOT / f"backup-{stamp}"
     dest.mkdir(parents=True, exist_ok=False)
+    try:
+        os.chmod(dest, 0o700)
+    except OSError:
+        pass
     manifest = {"created_at": datetime.now().isoformat(),
                 "files": {}}
     copied, missing = [], []
@@ -168,6 +181,13 @@ def restore_backup(name, confirm=False):
         raise ValueError(f"no valid manifest in backup {name!r} — "
                          "refusing to restore")
     for rel, info in manifest["files"].items():
+        # Sweep S12: a manifest entry that is not a dict (e.g. a
+        # bare string) used to raise AttributeError on info.get()
+        # instead of the intended ValueError refusal. Malformed
+        # entries are refused, same as a bad checksum.
+        if not isinstance(info, dict) or not isinstance(info.get("sha256"), str):
+            raise ValueError(f"backup manifest entry {rel!r} is malformed — "
+                             "refusing to restore")
         if Path(rel).name in REFUSED or rel in REFUSED:
             raise ValueError(f"backup lists a refused file {rel!r} — "
                              "refusing to restore")

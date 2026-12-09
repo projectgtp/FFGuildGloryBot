@@ -27,7 +27,7 @@ def _reset_cache():
     saved_auth = dict(glory_live._AUTH)
     glory_live._CACHE.update({"ts": 0.0, "total": None, "per_bot": {},
                               "guild": None, "last_attempt_ts": 0.0,
-                              "last_error": None})
+                              "last_error": None, "match_played": False})
     glory_live._AUTH.update({"jwt": None, "base_url": None})
     yield
     glory_live._CACHE.clear()
@@ -50,7 +50,9 @@ def test_refresh_success_updates_cache_and_clears_error(monkeypatch):
     assert glory_live.get_per_bot()["8543680430"] == 413
     assert glory_live.get_status()["stale"] is False
     assert glory_live.get_status()["last_error"] is None
-    assert glory_live.format_total() == "1132"
+    # No match has run yet in this process: the fresh total is shown
+    # only as a labelled last-known number, never as live glory.
+    assert glory_live.format_total() == "no match yet (last known 1132)"
 
 
 def test_refresh_failure_keeps_old_total_and_marks_stale(monkeypatch):
@@ -71,7 +73,8 @@ def test_refresh_failure_keeps_old_total_and_marks_stale(monkeypatch):
     status = glory_live.get_status()
     assert status["stale"] is True
     assert status["last_error"] is not None
-    assert glory_live.format_total() == "428 (stale)"
+    # Still no match played: stale is folded into the no-match text.
+    assert glory_live.format_total() == "no match yet (last known 428)"
 
 
 def test_refresh_timeout_releases_lock(monkeypatch):
@@ -98,7 +101,7 @@ def test_refresh_timeout_releases_lock(monkeypatch):
 
 def test_format_total_never_read():
     assert glory_live.get_total() is None
-    assert glory_live.format_total() == "--"
+    assert glory_live.format_total() == "no match yet"
     assert glory_live.get_status()["stale"] is True
 
 
@@ -108,10 +111,14 @@ def test_old_total_is_stale(monkeypatch):
 
     monkeypatch.setattr(glory_live, "_fetch", fake_fetch_ok)
     _run(glory_live.refresh("3092262952"))
-    assert glory_live.format_total() == "428"
-    # Age the cache past STALE_AFTER: same number, now stale.
+    assert glory_live.format_total() == "no match yet (last known 428)"
+    # Age the cache past STALE_AFTER: same number, now stale — but
+    # still no match played, so the no-match text stays.
     glory_live._CACHE["ts"] = time.time() - (glory_live.STALE_AFTER + 60)
     assert glory_live.get_status()["stale"] is True
+    assert glory_live.format_total() == "no match yet (last known 428)"
+    # Once a match has played, the stale marker returns.
+    glory_live.note_match_played()
     assert glory_live.format_total() == "428 (stale)"
 
 

@@ -457,14 +457,13 @@ def _save_glory(n: int) -> None:
         logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
 
-async def add_glory(n: int = 1) -> int:
-    cur = _load_glory()
-    new_val = cur + n
-    _save_glory(new_val)
-    bot_state.log(f"🎖️ Glory Updated: {cur} → {new_val} (+{n})", "success")
-    return new_val
-
-
+# NOTE (correctness sweep 2026-12-09): the old add_glory() here was
+# deleted — it had no callers anywhere (the only add_glory call in
+# the project is ariyan_br_engine.py's own, at its match-finish
+# path), it wrote without a lock (a concurrent call could lose an
+# increment), and it logged a "+N glory" line for a counter that
+# counts finished matches, not server glory. _load_glory /
+# _save_glory stay: api_stats reads the counter file.
 # ==================== MATCH COUNTERS ====================
 async def _inc_match(uid: str) -> int:
     async with _global_match_lock:
@@ -2196,7 +2195,12 @@ async def api_stats(request):
         "total_matches_started": bot_state.matches_started,
         "total_active_matches": active_matches,
         "total_gained_exp": bot_state.total_exp_gained,
-        "total_glory": _load_glory(),
+        # Sweep 2026-12-09: _load_glory() is a finished-matches
+        # counter (add_glory +1 per finished match), NOT glory —
+        # the old "total_glory" key lied. Glory is not measured
+        # here; the counter is reported honestly and glory is null.
+        "total_matches_finished": _load_glory(),
+        "total_glory": None,
         "uptime": uptime,
         "exp_per_hour": int(bot_state.total_exp_gained / uptime_h),
         "matches_per_hour": int(bot_state.matches_started / uptime_h),
@@ -2626,13 +2630,28 @@ async def api_teams(request):
             "initial_weekly_glory": init_w,
             "total_gained": max(0, cur_t - init_t),
             "weekly_gained": max(0, cur_w - init_w),
+            # Correctness sweep 2026-12-09: the totals are the
+            # type-1 event-window sum (fetch_clan_info_live), not a
+            # lifetime total. The source label says so; absent when
+            # no live read has ever landed.
+            "glory_source": c_data.get("glory_source"),
             "history": ch_rec.get("history", [])[-40:],
         }
 
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
-        t_copy["group_glory"] = group_member_glory if group_member_glory > 0 else (total_exp_gained + matches_played * 40)
-        t_copy["group_glory_gained"] = group_member_gained
+        # Correctness sweep 2026-12-09: group_glory used to fall back
+        # to (total_exp_gained + matches_played * 40) when no member
+        # glory had ever been read — an invented number (40 glory per
+        # match is made up) served as if measured. With no live member
+        # glory read, group glory is UNKNOWN (None), never a formula.
+        # member_glory_map non-empty means a live read landed (bots
+        # with no events in the window honestly sum to 0).
+        has_member_glory = bool(member_glory_map)
+        t_copy["group_glory"] = (group_member_glory
+                                 if has_member_glory else None)
+        t_copy["group_glory_gained"] = (group_member_gained
+                                        if has_member_glory else None)
         t_copy["bots_live"] = bots_live
         t_copy["alive_bots"] = alive
         t_copy["active_matches"] = active_matches
@@ -2829,6 +2848,34 @@ def _pick_clan_auth(region: str = "BD") -> Tuple[str, str]:
     return "", default_url
 
 
+def _parse_guild_events(raw):
+    """(info, events) from a GetClanMainPageInfo response, via the
+    wire-direct reader (glory_read.parse_guild) — the proven parse
+    (live wire dump 2026-12-09). Falls back to the corrected
+    infoClan_pb2 events field (same proven numbers) if glory_read
+    cannot be imported. Never raises: a parse failure is ([], [])
+    and the caller falls back to cached info.
+    """
+    try:
+        import glory_read
+        return glory_read.parse_guild(raw)
+    except Exception:
+        pass
+    try:
+        resp_pb = infoClan_pb2.GuildInfoResponse()
+        resp_pb.ParseFromString(raw)
+        events = [{"uid": str(e.uid), "amount": int(e.amount),
+                   "type": int(e.type), "time": int(e.timestamp)}
+                  for e in resp_pb.events]
+        gi = resp_pb.guildInfo
+        info = {"clan_id": int(gi.clanId or 0),
+                "clan_name": str(gi.clanName or ""),
+                "member_num": int(gi.memberNum or 0)}
+        return info, events
+    except Exception:
+        return {}, []
+
+
 async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = False) -> dict:
     if infoClan_pb2 is None:
         raise RuntimeError("infoClan_pb2 is missing: restore the original infoClan_pb2.py to enable live clan info.")
@@ -2877,32 +2924,54 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
                     resp_pb = infoClan_pb2.GuildInfoResponse()
                     resp_pb.ParseFromString(r.content)
                     gi = resp_pb.guildInfo
+                    # Glory + per-member glory come from the WIRE-DIRECT
+                    # event parse (glory_read.parse_guild), NOT from
+                    # gi.totalActivity / gi.weeklyActivity: those field
+                    # numbers were sequential guesses and are proven
+                    # wrong (proto/infoClan.proto) — reading them served
+                    # 0 glory and misread every guild field on live
+                    # responses. The type-1 activity events are the
+                    # only proven glory source (same source the ticker
+                    # uses); their sum is a bounded recent window, not
+                    # a lifetime total, and the response says so.
+                    _info2, events = _parse_guild_events(r.content)
+                    per_bot = {}
+                    for ev in events:
+                        if ev.get("type", 1) != 1:
+                            continue
+                        uid = ev.get("uid")
+                        if uid is None:
+                            continue
+                        per_bot[str(uid)] = (per_bot.get(str(uid), 0)
+                                             + int(ev.get("amount", 0)))
+                    member_glory_map = per_bot
+                    event_total = sum(per_bot.values())
                     if gi and (gi.clanName or gi.clanId):
                         info_res = {
                             "clan_id": str(gi.clanId or cid),
                             "clan_name": str(gi.clanName or f"Guild {cid}"),
                             "captain_uid": int(gi.captainUid or 0),
                             "level": int(gi.clanLevel or 1),
-                            "capacity": int(gi.capacity or 55),
+                            "capacity": int(gi.capacity or 0),
                             "member_count": int(gi.memberNum or 0),
-                            "slogan": str(gi.slogan or gi.description or ""),
+                            "slogan": str(gi.slogan or ""),
                             "region": str(gi.region or region or "BD"),
-                            "honor_points": int(gi.honorPoints or 0),
-                            "total_glory": int(gi.totalActivity or 0),
-                            "weekly_glory": int(gi.weeklyActivity or 0),
+                            "total_glory": event_total,
+                            "weekly_glory": event_total,
+                            "glory_source": "events_window",
                             "next_reward_at": int(resp_pb.nextRewardAt or 0),
                         }
-                try:
-                    rm = await hc.post(f"{base_url}/GetClanMembers", headers=hdrs, content=payload)
-                    if rm.status_code == 200 and rm.content and len(rm.content) >= 10:
-                        m_pb = infoClan_pb2.GuildInfoResponse()
-                        m_pb.ParseFromString(rm.content)
-                        for m in m_pb.members:
-                            muid = str(getattr(m.basicInfo, "uid", 0) or 0)
-                            if muid and muid != "0":
-                                member_glory_map[muid] = int(getattr(m, "weeklyActivity", 0) or getattr(m, "contribution", 0) or 0)
-                except Exception as _exc:
-                    logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
+                    # GetClanMembers is NOT parsed here any more: its
+                    # response layout is unproven, and the old code
+                    # parsed it into GuildInfoResponse.members (field
+                    # 3) — but field 3 of the MainPageInfo response is
+                    # the activity-events list, not members, so the
+                    # "members" it returned were mis-parsed events
+                    # (weekly = event amount, contribution = event
+                    # type). Per-member glory above already comes from
+                    # those same events. A real member list stays To
+                    # build until a GetClanMembers response is decoded
+                    # by hand.
         except Exception as _exc:
             logger.debug("Suppressed error in ariyan_parallel_app.py: %s", _exc)
 
@@ -2912,11 +2981,10 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
         info_res.setdefault("clan_name", f"Guild {cid}")
         info_res.setdefault("captain_uid", 0)
         info_res.setdefault("level", 1)
-        info_res.setdefault("capacity", 55)
+        info_res.setdefault("capacity", 0)
         info_res.setdefault("member_count", 0)
         info_res.setdefault("slogan", "")
         info_res.setdefault("region", str(region or "BD").upper())
-        info_res.setdefault("honor_points", 0)
         info_res.setdefault("total_glory", 0)
         info_res.setdefault("weekly_glory", 0)
         info_res.setdefault("next_reward_at", 0)
@@ -3106,7 +3174,10 @@ async def api_admin_stats(request):
         "total_credits": sum(int(u.get("credits", 0)) for u in users.values()),
         "total_coupons": len(coupons),
         "total_coupon_credits": sum(int(c.get("credits", 0)) for c in coupons.values()),
-        "total_glory": _load_glory(),
+        # Sweep 2026-12-09: _load_glory() counts finished matches,
+        # not glory — same lie as the stats dict above.
+        "total_matches_finished": _load_glory(),
+        "total_glory": None,
         "total_matches": bot_state.total_matches,
     })
 
@@ -3851,12 +3922,22 @@ def _mini_register_one(region="BD", vc=None):
 
 
 async def _mini_join_async(uid, password, clan_id, region="BD"):
+    # Security fix 2026-12-09: the join call used to send uid +
+    # password as URL query params over a GET with TLS verification
+    # disabled (ssl=False) — credentials in the URL are logged by
+    # proxies/servers, and unverified TLS lets anyone in the middle
+    # read them. It now POSTs the same fields as a form body over
+    # default verified TLS (no ssl= argument). The endpoint is a
+    # third-party Vercel app (ariyan-join-a9x.vercel.app), so its
+    # POST support is UNPROVEN until a phone test confirms a join
+    # still lands — if it 404s/405s, the join service must be fixed
+    # server-side, never by going back to GET + ssl=False.
     for attempt in range(5):
-        params = {"uid": str(uid), "pass": str(password),
-                  "clan_id": str(clan_id), "region": str(region).upper()}
+        form = {"uid": str(uid), "pass": str(password),
+                "clan_id": str(clan_id), "region": str(region).upper()}
         try:
             async with aiohttp.ClientSession() as s:
-                async with s.get(_MINI_CLAN_JOIN_API, params=params, ssl=False,
+                async with s.post(_MINI_CLAN_JOIN_API, data=form,
                                  timeout=aiohttp.ClientTimeout(total=45)) as r:
                     if r.status != 200:
                         continue

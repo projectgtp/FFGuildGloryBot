@@ -173,8 +173,12 @@ def test_features_list_step11():
     assert items["Auto backup (local)"][0] == "In code"
     assert items["Backup upload to GitHub"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 66  # Step 15: no new feature, one moved To build -> In code
-    assert summary["counts"]["In code"] == 46  # Step 15: Hub CS launch
+    assert summary["total"] == 67  # Stale squad cleanup (2026-12-09): +1 In code
+    # Audit D (2026-12-09): token shop reclassified In code -> Partial —
+    # its endpoints exist but no dashboard UI calls them, so it is not
+    # a working dashboard feature. In code 46 -> 45, Partial 2 -> 3.
+    assert summary["counts"]["In code"] == 47  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)  # Stale squad cleanup: +1 In code
+    assert summary["counts"]["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert summary["counts"]["To build"] == 11  # (Hub CS launch left To build)
 
 

@@ -19,9 +19,13 @@ def load_dotenv(path=None):
         mode = p.stat().st_mode
     except OSError:
         mode = None
-    if mode is not None and mode & 0o004:
+    # Sweep S9: the old check warned only when .env was
+    # WORLD-readable (0o004) — group-readable (0o040) also leaks
+    # the protocol secrets to every other local user, and warned
+    # about nothing. Warn on any group/other permission bit.
+    if mode is not None and mode & 0o077:
         print(
-            f"WARNING: {p} is world-readable (mode {oct(mode & 0o777)}). "
+            f"WARNING: {p} is readable by group/others (mode {oct(mode & 0o777)}). "
             "It holds secrets — run: chmod 600 " + str(p)
         )
     loaded = []

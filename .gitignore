@@ -54,5 +54,13 @@ MAJOR_LOGIN_RBC.json
 *_RBC.json
 accs_recovery.txt
 account_*.lock
+# Sweep 2026-12-09: key material and atomic-write leftovers — never commit.
+*.pem
+*.key
+*.p12
+.accs-*
+.commands_squad_*.tmp
+.token_cache.json.tmp
+*.lock
 # Captured packet samples embedded in code are follow-ups, not files:
 # homer_player/protodecoder.py:157, homer_player/protoencoder.py:84-85.

@@ -6,10 +6,24 @@ from datetime import datetime
 
 import gojo_endpoints as _endpoints
 
+import re as _re
+
 PROFILE_ID = 'major-py-ind-ob55-2.133.21'
 CLIENT_VERSION = '2.133.21'
 RELEASE_VERSION = 'OB55'
 MAJOR_LOGIN_URL = _endpoints.LOGINBP_BASE + '/MajorLogin'
+
+# A client version is "2.133.21"-shaped: exactly three dot-separated
+# numeric parts. Same family as homer_player/autoupdate
+# .looks_like_version, tightened to the three-part shape every real
+# version in this codebase has (2.133.21, 1.132.21, 1.134.14). A live
+# version-config value that does not match is never sent: the caller
+# falls back to CLIENT_VERSION instead of guessing a packet field.
+_VERSION_RE = _re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
+
+
+def looks_like_version(text):
+    return isinstance(text, str) and bool(_VERSION_RE.match(text))
 
 
 def major_login_headers():
@@ -34,8 +48,23 @@ def _required_text(value, label):
 
 
 def build_fields(open_id, access_token, *, device_id, reported_ip, platform='4',
-                 device_profile=None, event_time=None):
-    """Build the 60 reference IND scalar fields with account-specific inputs."""
+                 device_profile=None, event_time=None, client_version=None):
+    """Build the 60 reference IND scalar fields with account-specific inputs.
+
+    client_version overrides field 7 (the MajorLogin client version)
+    when given: the squad login follows the live version-config value
+    (nggl_core.version_config) and only falls back to the pinned
+    CLIENT_VERSION when the live value is missing/invalid. Callers
+    that pass nothing get the reference 2.133.21 profile unchanged.
+    A malformed override raises instead of sending a guessed version.
+    """
+    if client_version is not None:
+        if not looks_like_version(client_version):
+            raise ValueError('client_version must look like 2.133.21, '
+                             f'got {client_version!r}')
+        client_version = str(client_version)
+    else:
+        client_version = CLIENT_VERSION
     open_id = _required_text(open_id, 'open ID')
     access_token = _required_text(access_token, 'access token')
     device_id = _required_text(device_id, 'device ID')
@@ -51,7 +80,7 @@ def build_fields(open_id, access_token, *, device_id, reported_ip, platform='4',
         3: stamp,
         4: 'free fire',
         5: 1,
-        7: CLIENT_VERSION,
+        7: client_version,
         8: 'Android OS 15 / API-35 (V2UUIS35.39-21-7-5-1-5/319a58-a9271)',
         9: 'Handheld',
         10: 'airtel',

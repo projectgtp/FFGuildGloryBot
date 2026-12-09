@@ -682,13 +682,16 @@ GLORY_COUNT = _load_glory()
 _glory_lock = asyncio.Lock()
 
 async def add_glory(n: int = 1) -> int:
+    # Sweep 2026-12-09: this counts FINISHED MATCHES, not glory —
+    # the old "GLORY +N => TOTAL" log line lied. Renamed honestly;
+    # the counter file and call sites are unchanged.
     global GLORY_COUNT
     async with _glory_lock:
         cur = max(GLORY_COUNT, _load_glory())
         GLORY_COUNT = cur + n
         _save_glory(GLORY_COUNT)
         total = GLORY_COUNT
-    print_success(f"GLORY +{n} => TOTAL: {total}")
+    print_success(f"MATCH FINISHED +{n} => TOTAL FINISHED MATCHES: {total}")
     return total
 
 # ============================== DEVICE (LEVEL-UP-OUT 1-ID = 1-Device) ==============================

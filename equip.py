@@ -17,13 +17,23 @@ def print_colored(text, color=Colors.WHITE):
     except Exception:
         print(text)
 
-async def send_debug_request_async(client, url, jwt_token, hex_body, step_name, hide_response=False):
+async def send_debug_request_async(client, url, jwt_token, hex_body, step_name, hide_response=False, host=None):
+    """One equip step. Returns True only on HTTP 200.
+
+    Correctness sweep 2026-12-09: this used to print "executed
+    successfully" for ANY HTTP status (a 400/500 still read as
+    success) and the workflow's final line claimed all tasks
+    completed no matter what. A non-200 is a failed step now, said
+    plainly. The Host header follows the URL's host instead of the
+    hardcoded IND host (a BD server_url used to get an IND Host
+    header).
+    """
     headers = {
         "Accept": "*/*",
         "Accept-Encoding": "deflate, gzip",
         "Authorization": f"Bearer {jwt_token}",
         "Content-Type": "application/x-www-form-urlencoded",
-        "Host": "client.ind.freefiremobile.com",
+        "Host": host or "client.ind.freefiremobile.com",
         "ReleaseVersion": "OB55",
         "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
         "X-GA": "v1 1",
@@ -33,14 +43,21 @@ async def send_debug_request_async(client, url, jwt_token, hex_body, step_name, 
     try:
         body_bytes = bytes.fromhex(hex_body.replace(" ", ""))
         response = await client.post(url, headers=headers, content=body_bytes)
-        if not hide_response:
-            print_colored(f"[+] [EQUIP] Step '{step_name}' executed successfully (Status: {response.status_code})", Colors.GREEN)
+        if response.status_code == 200:
+            if not hide_response:
+                print_colored(f"[+] [EQUIP] Step '{step_name}' executed successfully (Status: 200)", Colors.GREEN)
+            return True
+        print_colored(f"[-] [EQUIP] Step '{step_name}' failed (Status: {response.status_code})", Colors.FAIL)
+        return False
     except Exception as e:
         print_colored(f"[-] [EQUIP] Step '{step_name}' failed: {e}", Colors.FAIL)
+        return False
 
 async def run_equip_workflow(jwt_token: str, server_url: str = "https://client.ind.freefiremobile.com"):
+    """Run all 9 equip steps. Returns [(step_name, ok)] — ok is True
+    only when the server answered HTTP 200 for that step."""
     print_colored("[i] [EQUIP] Starting automated equip & reward claims...", Colors.CYAN)
-    
+    results = []
     host_domain = "client.ind.freefiremobile.com"
     if server_url:
         try:
@@ -68,7 +85,19 @@ async def run_equip_workflow(jwt_token: str, server_url: str = "https://client.i
         
         for step_name, hex_body, hide in tasks:
             target_url = f"https://{host_domain}/{step_name}"
-            await send_debug_request_async(client, target_url, jwt_token, hex_body, step_name, hide_response=hide)
+            ok = await send_debug_request_async(
+                client, target_url, jwt_token, hex_body, step_name,
+                hide_response=hide, host=host_domain)
+            results.append((step_name, ok))
             await asyncio.sleep(0.3)
-            
-    print_colored("[+] [EQUIP] All equip tasks completed successfully!", Colors.GREEN)
+
+    done = sum(1 for _, ok in results if ok)
+    failed = [name for name, ok in results if not ok]
+    if failed:
+        print_colored(f"[!] [EQUIP] {done}/{len(results)} steps ok — "
+                      f"failed: {', '.join(failed)}. Check the account "
+                      f"in game; nothing is claimed as done that the "
+                      f"server did not answer 200 to.", Colors.WARNING)
+    else:
+        print_colored("[+] [EQUIP] All equip tasks completed successfully!", Colors.GREEN)
+    return results

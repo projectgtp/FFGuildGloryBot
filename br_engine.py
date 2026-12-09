@@ -5311,8 +5311,24 @@ async def login_account(rec, cfg, tag):
     for reg in attempts:
         try:
             acct = await _try_login_with_region(rec, reg, tag)
-            if reg != account_region:
-                rec["region"] = reg
+            # The login itself may redirect to the account's
+            # lock_region (see _try_login_with_region): the region
+            # actually logged in as is the returned account's, not
+            # necessarily the attempted one.
+            actual = str(acct.get("region") or reg).upper()
+            if actual != account_region:
+                # Correctness sweep 2026-12-09: this used to silently
+                # substitute a different region (a BD bot could come
+                # back logged in as IND with nothing in the log saying
+                # so) — and rec["region"] was even set to the
+                # ATTEMPTED region, not the one actually logged in
+                # as. A fallback login is real and allowed, but it is
+                # LOUD now, and rec carries the actual region.
+                _log(f"{tag} REGION FALLBACK: login as {account_region} "
+                     f"failed; logged in as {actual} instead "
+                     f"(lock_region or region retry). Squad plays as "
+                     f"{actual}.")
+                rec["region"] = actual
             return acct
         except Exception as e:
             last_err = e

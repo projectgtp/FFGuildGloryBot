@@ -42,7 +42,13 @@ def _glory_part(history):
     if not snaps:
         return {"total": None, "change": None, "previous": None,
                 "previous_date": None, "days": 0}
-    today = _date.today().isoformat()
+    # Correctness sweep 2026-12-09: snapshots are dated in UTC
+    # (glory_history.record_snapshot uses datetime.now(timezone.utc)),
+    # but this used the phone's LOCAL date to find "today's" snapshot
+    # — near midnight (Dhaka is UTC+6) it missed today's snapshot and
+    # reported the previous day as if it were today. Match on the UTC
+    # date, the same basis the snapshot was written on.
+    today = datetime.now(timezone.utc).date().isoformat()
     today_snap = next((s for s in snaps if s.get("date") == today),
                       None)
     if today_snap is None:

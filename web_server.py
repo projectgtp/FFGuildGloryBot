@@ -63,7 +63,13 @@ async def lifespan(app: FastAPI):
     yield
     logger.info("[SHUTDOWN] Web server shutting down gracefully...")
 
-app = FastAPI(title="GOJO SQUAD OS", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="GOJO SQUAD OS", version="1.0.0", lifespan=lifespan,
+              # Sweep S10: the auto-generated /docs, /redoc and
+              # /openapi.json used to publish the full API schema
+              # (every route + model) to anyone who could reach the
+              # Hub. Disabled — this is a single-operator panel, not
+              # a public API.
+              docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
     CORSMiddleware,
@@ -90,13 +96,24 @@ def favicon():
 
 
 # Pydantic Request Models
+# Sweep S5: length bounds on auth/shop inputs. Usernames are capped
+# at 64 chars (db.create_user enforces the same); passwords at 256
+# (db.hash_password's PBKDF2 DoS bound — a megabyte password at
+# login would burn CPU in 200k HMACs). txn_id at 128 (db also
+# enforces it). Without these, pydantic accepted unbounded strings.
 class RegisterRequest(BaseModel):
-    username: str
-    password: str
+    # Minima (username 3+, password 8+) are enforced in the route,
+    # AFTER the registration gate — pydantic runs before the route,
+    # so a min_length here would turn a closed-registration probe
+    # with a short username into 422 instead of the 403 the gate
+    # owes (test_hub_audit_d.test_register_still_closed posts "x").
+    # Maxima stay here: they bound input size before any handling.
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=256)
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., max_length=64)
+    password: str = Field(..., max_length=256)
 
 class LaunchSquadRequest(BaseModel):
     region: str
@@ -107,7 +124,7 @@ class LaunchSquadRequest(BaseModel):
 class BuyRequest(BaseModel):
     pack_id: int
     method: Optional[str] = "bkash"
-    txn_id: str
+    txn_id: str = Field(..., min_length=1, max_length=128)
 
 class DecidePurchaseRequest(BaseModel):
     approve: bool
@@ -138,7 +155,7 @@ class SetTokensRequest(BaseModel):
     tokens: int = Field(..., ge=0, le=1000000)
 
 class ResetPasswordRequest(BaseModel):
-    new_password: str
+    new_password: str = Field(..., min_length=8, max_length=256)
 
 class BulkCouponRequest(BaseModel):
     # Audit A8: count was unbounded — one admin call could mint
@@ -185,6 +202,14 @@ _ACTION_RATE_LIMITS = {}  # (client_ip, action_key) -> [epoch timestamps]
 def _check_action_rate_limit(client_ip: str, action_key: str,
                              max_calls: int, window_seconds: int):
     now = time.time()
+    # Sweep S7: this dict used to grow one (IP, action) entry forever
+    # — entries were never evicted. Prune keys with no hit inside
+    # the longest window in use (3600s) once the table gets big.
+    if len(_ACTION_RATE_LIMITS) > 1000:
+        _cutoff = now - 3600
+        for _k in [k for k, v in _ACTION_RATE_LIMITS.items()
+                   if not v or max(v) < _cutoff]:
+            del _ACTION_RATE_LIMITS[_k]
     key = (str(client_ip), action_key)
     hits = [t for t in _ACTION_RATE_LIMITS.get(key, []) if now - t < window_seconds]
     if len(hits) >= max_calls:
@@ -296,12 +321,18 @@ def register(req: RegisterRequest, request: Request):
 # v7 multi-user: open signup can be closed with ALLOW_PUBLIC_REGISTER=false.
     # Default is CLOSED (audit H6): open registration let anyone claim
     # the free signup token. Set ALLOW_PUBLIC_REGISTER=true to re-open.
-    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() in ("false", "0", "no"):
+    # Sweep S8: fail CLOSED on any value that is not an explicit yes —
+    # the old denylist ("false"/"0"/"no") opened registration on a
+    # typo such as "flase" or "off".
+    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() not in ("true", "1", "yes", "on"):
         raise HTTPException(status_code=403, detail="Registration is closed - ask the admin to create your account")
     client_ip = _client_ip(request)
     check_login_rate_limit(client_ip)
-    if len(req.username.strip()) < 3 or len(req.password.strip()) < 8:
-        raise HTTPException(status_code=400, detail="Username min 3 chars, password min 8 chars")
+    # Sweep S5: length minima live here (after the gate), not in the
+    # pydantic model — see RegisterRequest. Same bounds as Flask.
+    if len(req.username.strip()) < 3 or len(req.username.strip()) > 64 \
+            or len(req.password.strip()) < 8 or len(req.password.strip()) > 256:
+        raise HTTPException(status_code=400, detail="Username 3-64 chars, password 8-256 chars")
     # v7: 1 free token on signup, so a new user can launch 1 squad immediately.
     user = db.create_user(req.username, req.password, role="client", initial_tokens=1)
     if not user:
@@ -421,7 +452,8 @@ async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = D
     _my_tasks = db.get_user_squad_tasks(user["id"]) or []
     _active = [t for t in _my_tasks if str(t.get("status") or "").lower() in _active_statuses]
     if len(_active) >= 3:
-        raise HTTPException(status_code=400, detail="You already have 3 active squads - stop/delete one first to launch another.")
+        raise HTTPException(status_code=400, detail=db.format_squad_cap_message(
+            user.get("username"), _active))
 
     # Task creation + 1-token deduction in ONE DB transaction
     # (db.create_squad_task_and_deduct): either both land or neither does.
@@ -475,7 +507,7 @@ async def delete_task_route(task_id: int, user: dict = Depends(get_current_user)
     if task["user_id"] != user["id"] and user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized")
     await squad_runner.delete_squad(task_id)
-    return {"status": "ok", "message": f"Squad #{task_id} and its 4 accounts deleted successfully."}
+    return {"status": "ok", "message": f"Squad #{task_id} stopped and deleted. The bot accounts stay saved."}
 
 
 @app.post("/api/client/task/{task_id}/command")

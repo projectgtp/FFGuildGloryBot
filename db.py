@@ -77,6 +77,13 @@ def get_db():
 
 def hash_password(password: str, salt: str = None) -> str:
     # PBKDF2-HMAC-SHA256, 200k iterations. Format: pbkdf2$200000$salt$hex
+    # Sweep S5 (2026-12-09): bound the password length. PBKDF2 runs
+    # 200k HMACs and HMAC re-hashes an over-long key on every call, so
+    # a megabyte password at login is a CPU DoS (hashing ~400 GB).
+    # 256 chars is far above any real password; longer input is
+    # refused here instead of hashed.
+    if not isinstance(password, str) or not 8 <= len(password) <= 256:
+        raise ValueError("hash_password: password must be a string of 8-256 characters")
     if not salt:
         salt = secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200000)
@@ -85,6 +92,11 @@ def hash_password(password: str, salt: str = None) -> str:
 
 def verify_password(password: str, stored_hash: str) -> bool:
     if not stored_hash:
+        return False
+    # Sweep S5: never hash a giant candidate password (see
+    # hash_password) — a login attempt with a megabyte password
+    # must fail fast instead of burning CPU in PBKDF2.
+    if not isinstance(password, str) or len(password) > 256:
         return False
     if stored_hash.startswith("pbkdf2$"):
         try:
@@ -195,6 +207,9 @@ def init_db():
     for _col, _ddl in (
         ("worker_pid", "ALTER TABLE squad_tasks ADD COLUMN worker_pid INTEGER"),
         ("last_heartbeat", "ALTER TABLE squad_tasks ADD COLUMN last_heartbeat REAL"),
+        # Refund marker (sweep 2026-12-09): 1 once the task's token has
+        # been refunded, so two refund paths can never pay twice.
+        ("token_refunded", "ALTER TABLE squad_tasks ADD COLUMN token_refunded INTEGER NOT NULL DEFAULT 0"),
     ):
         try:
             cursor.execute(f"SELECT {_col} FROM squad_tasks LIMIT 1")
@@ -207,6 +222,19 @@ def init_db():
             "INSERT INTO token_packs (name, tokens, price_bdt) VALUES (?, ?, ?)",
             [("Starter", 5, 100), ("Pro", 10, 180), ("Squad Master", 30, 500)],
         )
+
+    # Ensure session columns exist BEFORE the admin block below:
+    # the admin seeding revokes the admin's session when its password
+    # actually changes (sweep S1), and that UPDATE touches these
+    # columns — on a fresh DB they would not exist yet.
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN session_token TEXT")
+    except Exception:
+        pass
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN session_expires_at TIMESTAMP")
+    except Exception:
+        pass
 
     # Admin account: NO hardcoded default.
     # Set GOJO_ADMIN_USER / GOJO_ADMIN_PASSWORD in the environment before
@@ -222,33 +250,44 @@ def init_db():
         cursor.execute("SELECT * FROM users WHERE username = ?", (admin_user,))
         admin_row = cursor.fetchone()
         if admin_row:
-            cursor.execute(
-                "UPDATE users SET password_hash = ?, role = 'admin' WHERE id = ?",
-                (admin_pass, admin_row["id"])
-            )
+            # Sweep S1: init_db() used to rewrite the admin hash (and
+            # leave the session token untouched) on EVERY boot, so a
+            # changed admin password never logged out an existing
+            # session. Now the hash is only rewritten when the new
+            # password does NOT verify against the stored one, and
+            # then the admin's session is revoked with it. An
+            # unchanged password keeps both hash and session.
+            if verify_password(admin_pass_plain, admin_row["password_hash"]):
+                cursor.execute(
+                    "UPDATE users SET role = 'admin' WHERE id = ?",
+                    (admin_row["id"],)
+                )
+            else:
+                cursor.execute(
+                    "UPDATE users SET password_hash = ?, role = 'admin', "
+                    "session_token = NULL, session_expires_at = NULL WHERE id = ?",
+                    (admin_pass, admin_row["id"])
+                )
         else:
             cursor.execute("SELECT * FROM users WHERE username = 'CODEXBHAI'")
             legacy_admin = cursor.fetchone()
             if legacy_admin:
-                cursor.execute(
-                    "UPDATE users SET username = ?, password_hash = ?, role = 'admin' WHERE id = ?",
-                    (admin_user, admin_pass, legacy_admin["id"])
-                )
+                if verify_password(admin_pass_plain, legacy_admin["password_hash"]):
+                    cursor.execute(
+                        "UPDATE users SET username = ?, role = 'admin' WHERE id = ?",
+                        (admin_user, legacy_admin["id"])
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE users SET username = ?, password_hash = ?, role = 'admin', "
+                        "session_token = NULL, session_expires_at = NULL WHERE id = ?",
+                        (admin_user, admin_pass, legacy_admin["id"])
+                    )
             else:
                 cursor.execute(
                     "INSERT INTO users (username, password_hash, role, tokens) VALUES (?, ?, 'admin', 0)",
                     (admin_user, admin_pass)
                 )
-
-    # Ensure session columns exist
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN session_token TEXT")
-    except Exception:
-        pass
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN session_expires_at TIMESTAMP")
-    except Exception:
-        pass
 
     # Persistent brute-force rate limiting (survives restarts).
     cursor.execute("""
@@ -383,7 +422,7 @@ STALE_SQUAD_REFUND_STATUSES = ("pending", "generating", "joining", "matching")
 
 
 def _ensure_squad_liveness_columns(cursor):
-    """Add worker_pid / last_heartbeat if a pre-fix DB lacks them.
+    """Add worker_pid / last_heartbeat / token_refunded if a pre-fix DB lacks them.
 
     init_db() runs the same migration; this is the defensive path
     for callers (sweep / heartbeat) hitting a DB that was created
@@ -393,6 +432,7 @@ def _ensure_squad_liveness_columns(cursor):
     for _col, _ddl in (
         ("worker_pid", "ALTER TABLE squad_tasks ADD COLUMN worker_pid INTEGER"),
         ("last_heartbeat", "ALTER TABLE squad_tasks ADD COLUMN last_heartbeat REAL"),
+        ("token_refunded", "ALTER TABLE squad_tasks ADD COLUMN token_refunded INTEGER NOT NULL DEFAULT 0"),
     ):
         try:
             cursor.execute(f"SELECT {_col} FROM squad_tasks LIMIT 1")
@@ -522,6 +562,12 @@ def sweep_stale_squads(stale_seconds=STALE_SQUAD_HEARTBEAT_SECONDS, now=None):
                 cursor.execute(
                     "UPDATE users SET tokens = tokens + 1 WHERE id = ?",
                     (d["user_id"],))
+                # Sweep 2026-12-09: set the refund marker too, so a
+                # later refund attempt for this task (pipeline failure
+                # path, delete) correctly refuses to pay a second time.
+                cursor.execute(
+                    "UPDATE squad_tasks SET token_refunded = 1 WHERE id = ?",
+                    (d["id"],))
                 refunded += 1
                 note = " (1 Point Refunded)"
             else:
@@ -550,6 +596,27 @@ def sweep_stale_squads(stale_seconds=STALE_SQUAD_HEARTBEAT_SECONDS, now=None):
         raise
     finally:
         conn.close()
+
+
+def format_squad_cap_message(username, active_tasks):
+    """Plain launch-gate message for the 3-active-squad cap.
+
+    Names the owner, the stuck task ids + statuses, and where to
+    clear them — the old message said only "3 active squads" and
+    never said whose squads were stuck or how to free a slot.
+    `active_tasks` are squad-task rows (dicts with id/status).
+    Keeps the "3 active squads" wording so the old refusal is
+    still recognisable (and existing tests still match)."""
+    who = (username or "").strip() or "?"
+    stuck = ", ".join(
+        f"#{t['id']} {t.get('status')}" for t in (active_tasks or []))
+    if not stuck:
+        stuck = "unknown tasks"
+    return (
+        f"You already have 3 active squads (user {who}) — {stuck}. "
+        "Stop/delete one first to launch another, or clear dead "
+        "squads via menu option 12 → item 10, or Hub Admin → "
+        "Clear Stale Squads.")
 
 
 def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode="BR"):
@@ -602,8 +669,16 @@ def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode=
             (user_id, *_ACTIVE_SQUAD_STATUSES))
         active = cursor.fetchone()[0]
         if active >= MAX_ACTIVE_SQUADS_PER_USER:
-            raise ValueError(
-                "You already have 3 active squads - stop/delete one first to launch another.")
+            cursor.execute(
+                "SELECT username FROM users WHERE id = ?", (user_id,))
+            _urow = cursor.fetchone()
+            _who = _urow["username"] if _urow else None
+            cursor.execute(
+                f"SELECT id, status FROM squad_tasks WHERE user_id = ? "
+                f"AND status IN ({placeholders}) ORDER BY id",
+                (user_id, *_ACTIVE_SQUAD_STATUSES))
+            _stuck = [dict(r) for r in cursor.fetchall()]
+            raise ValueError(format_squad_cap_message(_who, _stuck))
         clean_name = guild_name.strip() if guild_name and guild_name.strip() else f"Guild #{clean_gid}"
         _mode = str(mode or "BR").strip().upper()
         if _mode not in ("BR", "CS"):
@@ -632,6 +707,14 @@ def create_squad_task_and_deduct(user_id, region, guild_id, guild_name="", mode=
 
 
 def create_user(username, password, role="client", initial_tokens=0):
+    # Sweep S5/S6: usernames are TEXT with no DB cap (a megabyte
+    # username is storable), and `role` was trusted from the caller —
+    # any future caller passing a user-supplied role could mint an
+    # admin. Only the two real roles exist; anything else is a bug.
+    if not isinstance(username, str) or not 1 <= len(username.strip()) <= 64:
+        raise ValueError("create_user: username must be a string of 1-64 characters")
+    if role not in ("client", "admin"):
+        raise ValueError(f"create_user: unknown role {role!r}")
     conn = get_db()
     cursor = conn.cursor()
     pwd_hash = hash_password(password)
@@ -653,6 +736,11 @@ def create_user(username, password, role="client", initial_tokens=0):
 
 
 def authenticate_user(username, password):
+    # Sweep S5: non-string credentials (e.g. a JSON list from the
+    # Flask login route) must fail closed as "no such user", not
+    # raise AttributeError inside .strip() / .encode().
+    if not isinstance(username, str) or not isinstance(password, str):
+        return None
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -731,7 +819,14 @@ def reset_user_password(user_id, new_password):
     conn = get_db()
     cursor = conn.cursor()
     pwd_hash = hash_password(new_password)
-    cursor.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pwd_hash, user_id))
+    # Sweep S1: a password reset used to leave the user's existing
+    # session token valid for up to 7 days — the old session survived
+    # the reset. Revoke it here, so the reset actually locks the old
+    # session out; the user logs in again with the new password.
+    cursor.execute(
+        "UPDATE users SET password_hash = ?, session_token = NULL, "
+        "session_expires_at = NULL WHERE id = ?",
+        (pwd_hash, user_id))
     conn.commit()
     conn.close()
     return True
@@ -790,6 +885,11 @@ def get_all_coupons():
 
 
 def redeem_coupon_code(code, user_id):
+    # Sweep S3: the Flask route passes raw JSON here, so `code` can
+    # be None / a list / a number — the old `code.strip()` raised
+    # AttributeError (500). A non-string code is simply not a coupon.
+    if not isinstance(code, str) or not code.strip():
+        return None, "Coupon code is required"
     conn = get_db()
     cursor = conn.cursor()
     clean_code = code.strip().upper()
@@ -923,6 +1023,96 @@ def delete_squad_task(task_id):
     return True
 
 
+def refund_squad_token_once(task_id, user_id):
+    """Refund one token for a squad, at most once — ever.
+
+    Sweep 2026-12-09: closes the one-round-trip double-refund window
+    between the pipeline failure-path refund and delete_squad()'s
+    refund. The claim (token_refunded 0 -> 1) and the token credit
+    happen in one BEGIN IMMEDIATE transaction, so two concurrent
+    refund paths serialise: the first claims the marker and pays,
+    the second sees token_refunded = 1 and pays nothing. Returns
+    True only when this call paid the token.
+    """
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute(
+            "UPDATE squad_tasks SET token_refunded = 1 "
+            "WHERE id = ? AND token_refunded = 0",
+            (task_id,))
+        claimed = cursor.rowcount == 1
+        if claimed:
+            cursor.execute(
+                "UPDATE users SET tokens = tokens + 1 WHERE id = ?",
+                (user_id,))
+        cursor.execute("COMMIT")
+        return claimed
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+def claim_squad_task(task_id, pid=None):
+    """Claim a squad task for this process's pipeline, at most once.
+
+    Sweep 2026-12-09: guards multi-process pipeline starts (web Hub
+    + Termux starting the same task). Claims by writing this
+    process's pid + a fresh heartbeat, but only for a row that is
+    not already owned: a row is owned when another process claimed
+    it within the last 10 minutes (the stale-sweep window) and its
+    worker pid is still alive. A stale claim (old heartbeat, or a
+    dead pid) can be taken over. Does NOT change the task status —
+    the pipeline still walks pending -> generating -> ... itself.
+    Returns True only when this call claimed the task.
+    """
+    import time as _time
+    now = _time.time()
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute(
+            "SELECT worker_pid, last_heartbeat FROM squad_tasks "
+            "WHERE id = ? AND status NOT IN ('running', 'completed', 'failed')",
+            (task_id,))
+        row = cursor.fetchone()
+        if row is None:
+            cursor.execute("COMMIT")
+            return False
+        owner_pid = row["worker_pid"]
+        hb = row["last_heartbeat"]
+        owned = False
+        if owner_pid:
+            fresh = hb is not None and (now - float(hb)) < 600
+            owned = fresh or _pid_alive(owner_pid)
+        if owned:
+            cursor.execute("COMMIT")
+            return False
+        cursor.execute(
+            "UPDATE squad_tasks SET worker_pid = ?, last_heartbeat = ? "
+            "WHERE id = ?",
+            (pid, now, task_id))
+        cursor.execute("COMMIT")
+        return True
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
 def delete_failed_squad_tasks(user_id):
     conn = get_db()
     cursor = conn.cursor()
@@ -964,13 +1154,37 @@ def create_token_pack(name, tokens, price_bdt):
     conn.commit(); pid = cursor.lastrowid; conn.close(); return pid
 
 def create_purchase_request(user_id, pack_id, method, txn_id):
+    # Sweep S4: the Flask route passes raw JSON here, so pack_id /
+    # method / txn_id were unvalidated — a dict pack_id raised
+    # sqlite3.InterfaceError (500), an arbitrary method string was
+    # stored, and txn_id was unbounded. Validate here (both web
+    # servers share this function): pack_id must be an int (or a
+    # digit string), method must be a real payment method, txn_id a
+    # short string.
+    if isinstance(pack_id, bool):
+        raise ValueError("Token pack not found")
+    if isinstance(pack_id, str):
+        pack_id = pack_id.strip()
+        if not pack_id.isdigit():
+            raise ValueError("Token pack not found")
+        pack_id = int(pack_id)
+    elif not isinstance(pack_id, int):
+        raise ValueError("Token pack not found")
+    if not isinstance(method, str):
+        raise ValueError("Payment method must be bkash or nagad")
+    method = method.strip().lower()
+    if method not in ("bkash", "nagad"):
+        raise ValueError("Payment method must be bkash or nagad")
+    if not isinstance(txn_id, str) or not txn_id.strip() or len(txn_id.strip()) > 128:
+        raise ValueError("Transaction ID is required (max 128 characters)")
+    txn_id = txn_id.strip()
     conn = get_db(); cursor = conn.cursor()
     cursor.execute("SELECT * FROM token_packs WHERE id = ? AND is_active = 1", (pack_id,))
     pack = cursor.fetchone()
     if not pack:
         conn.close(); raise ValueError("Token pack not found")
     cursor.execute("INSERT INTO purchase_requests (user_id, pack_id, method, txn_id) VALUES (?, ?, ?, ?)",
-                   (user_id, pack_id, (method or "bkash").strip().lower(), (txn_id or "").strip()))
+                   (user_id, pack_id, method, txn_id))
     conn.commit(); rid = cursor.lastrowid
     cursor.execute("SELECT * FROM purchase_requests WHERE id = ?", (rid,))
     row = dict(cursor.fetchone()); conn.close(); return row

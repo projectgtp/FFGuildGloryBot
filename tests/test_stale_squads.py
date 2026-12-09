@@ -344,4 +344,4 @@ def test_feature_list_has_stale_cleanup():
     assert "10 minutes" in items["Stale squad cleanup"][1]
     summary = goodx_features.features_summary()
     assert summary["total"] == 67
-    assert summary["counts"]["In code"] == 46
+    assert summary["counts"]["In code"] == 47  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)

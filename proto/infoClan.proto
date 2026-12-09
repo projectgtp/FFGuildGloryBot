@@ -1,96 +1,107 @@
 syntax = "proto3";
 
-// RECONSTRUCTED, UNVERIFIED — NOT from original source.
-// Reconstructed 2026-12-08 from the SINGLE use site:
-// ariyan_parallel_app.py fetch_clan_info_live() (~L2612-2677).
-// No captured clan packet, no hand-written clan parser, and no
-// clan response bytes exist anywhere in the project (searched
-// 2026-12-08: message_ids.py, br_engine.py, nggl_core.py,
-// homer_player/*, tests/, quarantine copies, MANIFEST.json —
-// nothing). The FIELD NAMES below are proven by the use site; the
-// FIELD NUMBERS are NOT proven by anything and are assigned
-// sequentially in first-use order inside that function. A live
-// GetClanMainPageInfo / GetClanMembers round-trip is the ONLY way to
-// confirm (or correct) the numbers — until then, the request this
-// schema serializes may be rejected by the server, and a response
-// parsed with it may mis-assign fields. Do not present this schema
-// as verified.
+// RECONSTRUCTED — field numbers are now PARTLY PROVEN by a live wire
+// dump (2026-12-09), partly still UNKNOWN. Read this before trusting
+// any field.
+//
+// EVIDENCE — live GetClanMainPageInfo response, decoded by hand in
+// glory_read.py parse_guild() (wire-direct varint walk, NOT this
+// schema). The sums it produces matched the in-game guild screen
+// exactly (ANIMEHUN, 22/35 members, total 704 on 2026-12-09 01:04).
+//   GuildInfo (response field 1, length-delimited):
+//     clanId=1 (varint), clanName=2 (string), captainUid=4 (varint),
+//     clanLevel=5 (varint), capacity=6 (varint), memberNum=7 (varint),
+//     slogan=12 (string), region=13 (string).
+//   GuildInfoResponse:
+//     guildInfo=1, activity events=3 (repeated, length-delimited;
+//       each event: uid=1 varint, amount=2 varint, type=3 varint,
+//       timestamp=4 varint — type 1 = match glory),
+//     nextRewardAt=4 (varint).
+//   GuildReq (request): guildId=1 is PROVEN by the live read itself
+//     (the server returned ANIMEHUN's data for guild 3092262952);
+//     garena=2 is unproven but harmless (the request worked with it).
+//
+// The OLD numbers (captainUid=3, clanLevel=4, capacity=5, memberNum=6,
+// slogan=7, region=9, nextRewardAt=2, members=3) were sequential
+// guesses from the use site and are PROVEN WRONG: parsing a real
+// response with them silently misreads every field (verified
+// 2026-12-09 with hand-built wire bytes — no error is raised,
+// protobuf just skips mismatched wire types): clanLevel showed the
+// captain's UID truncated to 32 bits (1427686818), capacity showed
+// the clan level (2), memberNum showed the capacity (35), slogan
+// and region came back empty, total/weekly glory read 0, and an
+// activity event mis-parsed as a "member" with weekly=107 (the event
+// AMOUNT) and contribution=1 (the event TYPE). fetch_clan_info_live()
+// therefore served wrong clan info and zero glory from every live
+// read. That is fixed by the numbers below.
+//
+// UNKNOWN — no wire evidence anywhere in the project. These fields
+// keep PLACEHOLDER numbers (100+) so existing code and tests that
+// reference the names still compile, but they are NEVER populated
+// from a live response (a real response has no fields 100-104) and
+// MUST NOT be read as live data:
+//   GuildInfo.description / honorPoints / totalActivity /
+//     weeklyActivity — there is no proven field number for a guild
+//     total or weekly glory; the only proven glory source is the
+//     type-1 activity events (field 3), summed per bot.
+//   GuildInfoResponse.members / GuildMember / MemberBasicInfo —
+//     field 3 is activity events, NOT members; the GetClanMembers
+//     response layout is unproven. A member list from a live read
+//     stays To build until a GetClanMembers response is decoded
+//     by hand.
 //
 // package infoClan: keeps the symbols out of the default pool so a
 // future module defining e.g. GuildReq cannot collide (cf. audit M18).
-//
-// ------------------------------------------------------------------
-// EVIDENCE — field names, all from fetch_clan_info_live().
-// ------------------------------------------------------------------
-// GuildReq (request, POSTed to /GetClanMainPageInfo and re-used as
-// the body for /GetClanMembers):
-//   req_msg.guildId = int(cid)   -> guildId (int64: clan ids are
-//                                    large; cid arrives as a digit string)
-//   req_msg.garena = 1           -> garena (int32; constant 1)
-// GuildInfoResponse (response of BOTH endpoints — GetClanMembers is
-// parsed into the same message and iterated as m_pb.members):
-//   resp_pb.guildInfo            -> guildInfo (message GuildInfo)
-//   resp_pb.nextRewardAt         -> nextRewardAt (int64: used as a
-//                                    timestamp via int(... or 0))
-//   m_pb.members                 -> members (repeated GuildMember)
-// GuildInfo (gi = resp_pb.guildInfo; every field below is read with
-// a fallback, so each name is proven by direct attribute access):
-//   gi.clanId, gi.clanName, gi.captainUid, gi.clanLevel, gi.capacity,
-//   gi.memberNum, gi.slogan, gi.description (fallback for slogan),
-//   gi.region, gi.honorPoints, gi.totalActivity, gi.weeklyActivity
-// GuildMember (m in m_pb.members):
-//   m.basicInfo.uid              -> basicInfo (message) + uid (int64)
-//   m.weeklyActivity             -> weeklyActivity (int64; first choice)
-//   m.contribution               -> contribution (int64; fallback when
-//                                    weeklyActivity is 0/missing)
-// ------------------------------------------------------------------
-// FIELD NUMBERS — UNVERIFIED, sequential in first-use order.
-//   GuildReq: guildId=1 (matches the RequestJoinClan convention in
-//     this codebase — reqClan field 1 = clan id, br_engine.py:1960
-//     and ariyan_parallel_app.py _create_clan_payload — same
-//     "clan/guild id first" habit, but still a guess), garena=2.
-//   GuildInfoResponse: guildInfo=1, nextRewardAt=2, members=3.
-//   GuildInfo: clanId=1, clanName=2, captainUid=3, clanLevel=4,
-//     capacity=5, memberNum=6, slogan=7, description=8, region=9,
-//     honorPoints=10, totalActivity=11, weeklyActivity=12.
-//   GuildMember: basicInfo=1, weeklyActivity=2, contribution=3.
-//   MemberBasicInfo: uid=1.
-// Types: int64 for ids / glory / timestamps (values can exceed
-// 32 bits), int32 for level / capacity / member counts and garena.
 package infoClan;
 
 message GuildReq {
-  int64 guildId = 1; // UNVERIFIED number; name proven by use site.
-  int32 garena = 2;  // UNVERIFIED number; name proven by use site.
+  int64 guildId = 1; // PROVEN by the live read (see header).
+  int32 garena = 2;  // UNPROVEN number; request worked with it.
 }
 
 message GuildInfoResponse {
-  GuildInfo guildInfo = 1;      // UNVERIFIED number; name proven.
-  int64 nextRewardAt = 2;       // UNVERIFIED number; name proven.
-  repeated GuildMember members = 3; // UNVERIFIED number; name proven.
+  GuildInfo guildInfo = 1; // PROVEN number; name proven by use site.
+  // Activity events (type-1 = match glory). PROVEN numbers: each
+  // event is uid=1, amount=2, type=3, timestamp=4.
+  repeated GuildActivityEvent events = 3;
+  int64 nextRewardAt = 4; // PROVEN number (was guessed as 2).
+  // PLACEHOLDER — NOT a wire number. GetClanMembers layout unproven;
+  // never populated from a live response. See header.
+  repeated GuildMember members = 104;
 }
 
 message GuildInfo {
-  int64 clanId = 1;        // UNVERIFIED number; name proven.
-  string clanName = 2;     // UNVERIFIED number; name proven.
-  int64 captainUid = 3;    // UNVERIFIED number; name proven.
-  int32 clanLevel = 4;     // UNVERIFIED number; name proven.
-  int32 capacity = 5;      // UNVERIFIED number; name proven.
-  int32 memberNum = 6;     // UNVERIFIED number; name proven.
-  string slogan = 7;       // UNVERIFIED number; name proven.
-  string description = 8;  // UNVERIFIED number; name proven.
-  string region = 9;       // UNVERIFIED number; name proven.
-  int64 honorPoints = 10;  // UNVERIFIED number; name proven.
-  int64 totalActivity = 11;  // UNVERIFIED number; name proven.
-  int64 weeklyActivity = 12; // UNVERIFIED number; name proven.
+  int64 clanId = 1;        // PROVEN number.
+  string clanName = 2;     // PROVEN number.
+  int64 captainUid = 4;    // PROVEN number (was guessed as 3).
+  int32 clanLevel = 5;     // PROVEN number (was guessed as 4).
+  int32 capacity = 6;      // PROVEN number (was guessed as 5).
+  int32 memberNum = 7;     // PROVEN number (was guessed as 6).
+  string slogan = 12;      // PROVEN number (was guessed as 7).
+  string region = 13;      // PROVEN number (was guessed as 9).
+  // PLACEHOLDER numbers — NOT wire numbers, never live-populated.
+  string description = 100;   // UNKNOWN: no wire evidence.
+  int64 honorPoints = 101;    // UNKNOWN: no wire evidence.
+  int64 totalActivity = 102;  // UNKNOWN: no proven glory field.
+  int64 weeklyActivity = 103; // UNKNOWN: no proven glory field.
+}
+
+// One activity event from GuildInfoResponse field 3.
+// PROVEN numbers (see header): uid=1, amount=2, type=3, timestamp=4.
+// type 1 = match glory; other types are not glory.
+message GuildActivityEvent {
+  int64 uid = 1;
+  int64 amount = 2;
+  int32 type = 3;
+  int64 timestamp = 4;
 }
 
 message GuildMember {
-  MemberBasicInfo basicInfo = 1; // UNVERIFIED number; name proven.
-  int64 weeklyActivity = 2;      // UNVERIFIED number; name proven.
-  int64 contribution = 3;        // UNVERIFIED number; name proven.
+  MemberBasicInfo basicInfo = 1; // PLACEHOLDER parent; see header.
+  int64 weeklyActivity = 2;      // PLACEHOLDER; see header.
+  int64 contribution = 3;        // PLACEHOLDER; see header.
 }
 
 message MemberBasicInfo {
-  int64 uid = 1; // UNVERIFIED number; name proven (m.basicInfo.uid).
+  int64 uid = 1; // PLACEHOLDER; see header.
 }

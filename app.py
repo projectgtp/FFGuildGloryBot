@@ -1,10 +1,12 @@
 """MIDxCYBERZONE — standalone BR RANK frontend."""
 import asyncio
 from asyncio import create_task as _create_task, gather as _gather, shield as _shield
+import contextlib
 import json
 import os
 import random
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -20,7 +22,7 @@ import time
 from pathlib import Path
 import homer_config
 from homer_equip import equip_homer
-from device_profiles import PROFILES, DEFAULT_REPORTED_IP
+from device_profiles import PROFILES, reported_ip_for_key
 
 os.environ.setdefault('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION','python')
 ROOT=Path(__file__).resolve().parent
@@ -242,7 +244,13 @@ def select_accounts():
         return []
     for i,acc in enumerate(accounts,1):
         print(f"  {i}. {acc.get('name') or 'Guest'} | UID {acc.get('uid')} | {acc.get('region') or 'IND'}")
-    raw=input('  Account numbers, comma-separated (or all): ').strip().lower()
+    try:
+        raw=input('  Account numbers, comma-separated (or all): ').strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        # Piped/closed stdin must end the prompt cleanly, not crash
+        # the menu with a traceback (reliability sweep 2026-12-09).
+        print('  Input closed; no accounts selected.')
+        return []
     if raw=='all': return accounts
     try:
         indices=[int(x.strip()) for x in raw.split(',')]
@@ -255,7 +263,47 @@ def select_accounts():
 
 
 DEVICE_ROTATION_FILE = ROOT / 'device_rotation.json'
-_ROTATION_LOCK = threading.Lock()
+_ROTATION_LOCK_FILE = ROOT / 'device_rotation.json.lock'
+_ROTATION_LOCK = threading.RLock()
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # non-POSIX (never Termux): in-process lock only
+    _fcntl = None
+
+
+@contextlib.contextmanager
+def _rotation_file_lock():
+    """Cross-process lock for device_rotation.json read-modify-write.
+
+    Reliability sweep 2026-12-09: match_device() used to load, compute
+    and save under only a threading lock, so the web Hub and a Termux
+    run racing the same file could both assign the same profile/IP to
+    two accounts (last writer wins, silently). fcntl.flock serialises
+    processes on the same filesystem; the RLock serialises threads in
+    this process. Without fcntl this degrades to the in-process lock.
+    """
+    fd = None
+    if _fcntl is not None:
+        try:
+            fd = os.open(str(_ROTATION_LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o600)
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        except OSError:
+            fd = None
+    _ROTATION_LOCK.acquire()
+    try:
+        yield
+    finally:
+        _ROTATION_LOCK.release()
+        if fd is not None:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _rotation_key(rec):
@@ -278,44 +326,103 @@ def _load_rotation():
 
 def _save_rotation(data):
     with _ROTATION_LOCK:
-        tmp = DEVICE_ROTATION_FILE.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        # Reliability sweep 2026-12-09: unique tmp name (the old fixed
+        # ".tmp" name let two writers clobber each other's tmp file),
+        # fsync before the atomic replace so a crash cannot leave a
+        # half-written rotation file, 0600 (per-account fingerprints).
+        tmp = DEVICE_ROTATION_FILE.with_name(
+            f".device_rotation.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         try:
-            # Device ids are per-account fingerprints: keep the file private.
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, DEVICE_ROTATION_FILE)
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, indent=2))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, DEVICE_ROTATION_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def match_device(rec):
-    """Keep a device ID and one selected reported profile stable per account."""
-    state = _load_rotation(); key = _rotation_key(rec)
-    entry = state.get(key)
-    changed = False
-    if not entry or not entry.get('device_id'):
-        entry = {'device_id': 'Google|' + str(uuid.uuid4())}
-        state[key] = entry
-        changed = True
-    if not entry.get('profile_id'):
-        entry['profile_id'] = random.choice(tuple(PROFILES))
-        changed = True
-    if not entry.get('reported_ip'):
-        entry['reported_ip'] = DEFAULT_REPORTED_IP
-        changed = True
-    if entry['profile_id'] not in PROFILES:
-        raise ValueError('Unknown stored device profile; restore device_rotation.json or check profiles')
-    if changed: _save_rotation(state)
-    return entry['device_id']
+    """Keep a device ID and one selected reported profile stable per account.
+
+    Every account gets its OWN identity, all three parts distinct from
+    every other account: its own device id, its own reported IP, and —
+    while the 5-profile pool allows it — its own device profile.
+    Before this fix the reported IP was DEFAULT_REPORTED_IP for every
+    account, so all four squad logins carried field 20 = 27.61.46.111,
+    and the profile was a blind random choice from 5 (an ~81% chance
+    two of four bots shared a model/OS/GPU). Same reported IP +
+    likely-shared profile + same-second logins = one device to Garena.
+    The whole read-modify-write runs under _rotation_file_lock()
+    (cross-process), so two processes assigning identities at once
+    cannot hand the same profile/IP to two accounts.
+    """
+    with _rotation_file_lock():
+        state = _load_rotation(); key = _rotation_key(rec)
+        entry = state.get(key)
+        changed = False
+        if not entry or not entry.get('device_id'):
+            entry = {'device_id': 'Google|' + str(uuid.uuid4())}
+            state[key] = entry
+            changed = True
+        if not entry.get('profile_id'):
+            used = {e.get('profile_id') for k, e in state.items()
+                    if k != key and e.get('profile_id')}
+            free = [p for p in PROFILES if p not in used]
+            entry['profile_id'] = random.choice(free) if free else random.choice(tuple(PROFILES))
+            changed = True
+        if not entry.get('reported_ip'):
+            used_ips = {e.get('reported_ip') for k, e in state.items()
+                        if k != key and e.get('reported_ip')}
+            salt = 0
+            ip = reported_ip_for_key(key, salt)
+            while ip in used_ips:
+                salt += 1
+                ip = reported_ip_for_key(key, salt)
+            entry['reported_ip'] = ip
+            changed = True
+        if entry['profile_id'] not in PROFILES:
+            raise ValueError('Unknown stored device profile; restore device_rotation.json or check profiles')
+        if changed: _save_rotation(state)
+        return entry['device_id']
 
 
 def match_profile(rec):
+    # Reliability sweep 2026-12-09: the old code indexed
+    # state[key]['profile_id'] directly, so a rotation file that lost
+    # the entry (deleted/reset between match_device and this call, or
+    # a caller that never called match_device) raised KeyError and
+    # killed the login. Self-heal by resolving the identity first.
     state = _load_rotation()
-    return PROFILES[state[_rotation_key(rec)]['profile_id']]
+    entry = state.get(_rotation_key(rec)) or {}
+    if not entry.get('profile_id'):
+        match_device(rec)
+        state = _load_rotation()
+        entry = state.get(_rotation_key(rec)) or {}
+    if entry.get('profile_id') not in PROFILES:
+        raise ValueError('No stored device profile for this account')
+    return PROFILES[entry['profile_id']]
 
 
 def match_reported_ip(rec):
-    return _load_rotation()[_rotation_key(rec)]['reported_ip']
+    # Same self-heal as match_profile (see above).
+    state = _load_rotation()
+    entry = state.get(_rotation_key(rec)) or {}
+    if not entry.get('reported_ip'):
+        match_device(rec)
+        state = _load_rotation()
+        entry = state.get(_rotation_key(rec)) or {}
+    if not entry.get('reported_ip'):
+        raise ValueError('No stored reported IP for this account')
+    return entry['reported_ip']
 
 
 class LoginFailure(RuntimeError):
@@ -390,7 +497,11 @@ def bridge_data(ad):
 async def join_guild():
     selected=select_accounts()
     if not selected: return
-    guild=input('  Guild ID: ').strip()
+    try:
+        guild=input('  Guild ID: ').strip()
+    except (EOFError, KeyboardInterrupt):
+        print('  Input closed; guild join cancelled.')
+        return
     if not guild.isdigit():
         print('  Invalid guild ID.')
         return
@@ -528,7 +639,12 @@ async def launch_worker(data, match_mode=MATCH_MODE, *, squad_no=None):
         await proc.stdin.drain()
         proc.stdin.close()
         await proc.stdin.wait_closed()
-        code = await proc.wait()
+        try:
+            code = await asyncio.wait_for(proc.wait(), timeout=WORKER_WAIT_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            print(f'  [Squad {squad_no}] Worker did not exit within '
+                  f'{WORKER_WAIT_TIMEOUT_SECONDS:.0f}s; killing it (wedged worker, not a match end).', flush=True)
+            raise RuntimeError('BR worker timed out waiting for exit')
         if relay is not None:
             await relay
         return code
@@ -540,6 +656,19 @@ async def launch_worker(data, match_mode=MATCH_MODE, *, squad_no=None):
 REQUEUE_MIN_DELAY = 1.0
 REQUEUE_MAX_DELAY = 15.0
 FAILED_RETRY_DELAY = 5.0
+# Reliability sweep 2026-12-09: a worker that never exits on its own
+# (deadlock, wedged socket) used to hang launch_worker() — and the
+# whole squad — forever. The worker's own bounds are the 11m30s BR
+# fallback and the 3000s UDP session cap, so 3600s only ever fires on
+# a genuinely wedged worker, which is then killed and retried as a
+# normal failure (code 1) instead of hanging the run.
+WORKER_WAIT_TIMEOUT_SECONDS = 3600.0
+# Reliability sweep 2026-12-09: the per-round retry loop used to be
+# unbounded — a worker failing instantly (bad build, dead route)
+# retried every 5s forever, hammering logins and never failing the
+# round. 10 attempts (fallback requeues included) then the squad is
+# skipped with its round uncounted, instead of looping forever.
+MAX_ATTEMPTS_PER_ROUND = 10
 
 def next_requeue_delay(rng=random, match_mode=MATCH_MODE):
     require_mode(match_mode)
@@ -637,6 +766,10 @@ async def _run_parallel_squad(number, squad, rounds, match_mode, reservations):
             attempt_no = 0
             while True:
                 attempt_no += 1
+                if attempt_no > MAX_ATTEMPTS_PER_ROUND:
+                    print(f'  {label} Match attempt cap ({MAX_ATTEMPTS_PER_ROUND}) reached '
+                          f'for round {round_no}; skipping this squad instead of retrying forever.')
+                    return 'skipped'
                 print(f'\n  {label} === Round {round_no}/{rounds}, match attempt {attempt_no} ({len(squad)} accounts) ===')
                 used_cache = False
                 force_this_attempt = force_fresh_next
@@ -724,6 +857,11 @@ async def start_matches(match_mode=MATCH_MODE):
         rounds = int(input('  Matches per squad (1–10000): ').strip())
         if not 1 <= rounds <= 10000:
             raise ValueError
+    except (EOFError, KeyboardInterrupt):
+        # Piped/closed stdin must end the prompt cleanly, not crash
+        # the menu with a traceback (reliability sweep 2026-12-09).
+        print('  Input closed; matches not started.')
+        return
     except ValueError:
         print('  Invalid match count.')
         return

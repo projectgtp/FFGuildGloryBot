@@ -157,16 +157,67 @@ def _run(cmd, extra_env=None):
         return 130
 
 
+def _saved_bot_names():
+    """Names of the saved squad bots (account_bd.json), or [].
+
+    Same read as glory_read.bot_names: through gojo_storage so an
+    encrypted account file still counts. Never raises; a missing or
+    unreadable file just means the menu cannot name the bots.
+    """
+    try:
+        import gojo_storage
+        accs = gojo_storage.load_json_file("account_bd.json", default=[])
+        if isinstance(accs, dict):
+            accs = accs.get("accounts") or []
+        names = []
+        for a in accs:
+            if isinstance(a, dict) and a.get("name"):
+                names.append(str(a["name"]))
+        return names
+    except Exception:
+        return []
+
+
 def _run_squad():
     _rule("Guild Glory", style="green")
     fresh = _ask("Fresh bots?", default="y",
                  hint="y = create 4 new, n = use saved accounts",
                  choices=["y", "n"]).lower().startswith("y")
+    if fresh:
+        # Fresh bots have no names yet — they are created in this run
+        # (Goodx_XXXX, shown in the live log when created). Say so
+        # plainly so the like question below cannot be read as "the
+        # saved bots will like again".
+        _out("Likes will come from 4 brand-new bots created in this "
+             "run (names appear in the live log when created) — "
+             "not your saved bots.", style="cyan")
+    else:
+        names = _saved_bot_names()
+        if names:
+            shown = ", ".join(names[:4])
+            extra = f" (+{len(names) - 4} more saved)" if len(names) > 4 else ""
+            _out("Likes will come from your SAVED bots: "
+                 + shown + extra + ".", style="cyan")
+        else:
+            _out("Likes will come from your saved bots (names not "
+                 "readable — account_bd.json missing or locked).",
+                 style="yellow")
     like = _ask("Like the profile?", default="y",
                 hint="y = like, n = already liked, skip",
                 choices=["y", "n"]).lower().startswith("y")
     guild = _ask("Guild ID", default=DEFAULT_GUILD)
+    if not guild.strip().isdigit():
+        _out("Guild ID must be digits (e.g. 3092262952). Nothing started.",
+             style="red")
+        return
     hours = _ask("Hours to run", default="2")
+    try:
+        if float(hours) <= 0:
+            raise ValueError
+    except ValueError:
+        _out("Hours must be a number over 0 (e.g. 2). Nothing started.",
+             style="red")
+        return
     cmd = ["termux_runner.py", "--region", "BD", "--guild", guild,
            "--name", "ANIMEHUN", "--hours", hours]
     if fresh:
@@ -220,8 +271,21 @@ def _clash_squad():
         return
     region = _ask("Region", default="BD")
     guild = _ask("Guild ID", default=DEFAULT_GUILD)
+    if not guild.strip().isdigit():
+        _out("Guild ID must be digits (e.g. 3092262952). Nothing started.",
+             style="red")
+        _pause()
+        return
     matches = _ask("Matches to play", default="1",
                    hint="1 = one test match, 0 = keep playing")
+    try:
+        if int(matches) < 0:
+            raise ValueError
+    except ValueError:
+        _out("Matches must be a whole number, 0 or more. Nothing started.",
+             style="red")
+        _pause()
+        return
     cmd = ["homer_player/skilluse.py", "--region", region,
            "--squads", "1", "--clan", guild, "--matches", matches]
     _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
@@ -278,6 +342,14 @@ def _lone_wolf():
     region = _ask("Region", default="BD")
     matches = _ask("Matches to play", default="1",
                    hint="1 = one test match, 0 = keep playing")
+    try:
+        if int(matches) < 0:
+            raise ValueError
+    except ValueError:
+        _out("Matches must be a whole number, 0 or more. Nothing started.",
+             style="red")
+        _pause()
+        return
     cmd = ["homer_player/lone_wolf_runner.py", "--region", region,
            "--matches", matches]
     _out(f"\nStarting (live log below): {' '.join(cmd)}\n",
@@ -389,7 +461,7 @@ def _character_glory_submenu():
             choice = character_choice.get_choice()
             summary = glory_history.history_summary()
         except Exception as e:
-            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _out(f"Could not load: {e}", style="red")
             _pause()
             return
         _out(f"Character now: [bold]{choice['name']}[/bold] "
@@ -474,7 +546,7 @@ def _friends_guild_likes_submenu():
             lh = like_targets.history_summary()
             targets = like_targets.load_targets()
         except Exception as e:
-            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _out(f"Could not load: {e}", style="red")
             _pause()
             return
         _out(f"Guild members read: [bold]{gm['read']}[/bold] of "
@@ -580,7 +652,7 @@ def _schedule_report_submenu():
             summary = daily_report.report_summary()
             backups = backup_mod.list_backups()
         except Exception as e:
-            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _out(f"Could not load: {e}", style="red")
             _pause()
             return
         if sched.get("enabled"):
@@ -687,6 +759,26 @@ def _like_submenu():
         if choice == "0":
             return
         if choice == "1":
+            # Say who will like BEFORE asking for the UID: the saved
+            # pool accounts by name, so the run can never be mistaken
+            # for fresh bots. (Pool file is encrypted; read it the
+            # same way like_system does.)
+            try:
+                import like_system
+                _pool = like_system.load_pool(POOL)
+                _names = [str(a.get("nickname") or a.get("name") or "?")
+                          for a in _pool if isinstance(a, dict)]
+            except Exception:
+                _pool, _names = [], []
+            if _names:
+                _shown = ", ".join(_names[:4])
+                _extra = (f" (+{len(_names) - 4} more in pool)"
+                          if len(_names) > 4 else "")
+                _out("Likes will come from your SAVED pool accounts: "
+                     + _shown + _extra + ".", style="cyan")
+            else:
+                _out("Like pool is empty or unreadable — no saved "
+                     "accounts will like.", style="yellow")
             uid = _ask("Profile UID to like", default=DEFAULT_UID)
             count = _ask("How many accounts", default="0",
                          hint="0 = all in pool")
@@ -730,10 +822,15 @@ def _check_likes():
 
     async def _get_jwt():
         # 1. A saved pool account's token, if the pool exists.
+        # Sweep 2026-12-09: the pool is stored encrypted (audit A3),
+        # so a raw json.loads fails on it and this check died with a
+        # decoder error instead of reading the profile. Use the
+        # encrypted-aware loader, like the like menu does.
         pool_path = ROOT / POOL
         if pool_path.exists():
-            pool = json.loads(pool_path.read_text())
-            if pool:
+            import like_system
+            pool = like_system.load_pool(POOL)
+            if pool and isinstance(pool[0], dict) and pool[0].get("token"):
                 return pool[0]["token"], pool[0].get("server_url")
         # 2. Log in with a squad bot from account_bd.json.
         try:
@@ -776,7 +873,7 @@ def _check_likes():
     try:
         got = asyncio.run(_read())
     except Exception as e:
-        _out(f"Could not read profile: {type(e).__name__}: {e}",
+        _out("Could not read the profile — check the pool file and saved accounts, then try again.",
              style="red")
         return
     if got:
@@ -838,7 +935,11 @@ def _other_submenu():
         elif choice == "3":
             _out("\nStarting web dashboard (Ctrl+C to come back)...\n",
                  style="green")
-            _run(["web_server.py"])
+            # Sweep 2026-12-09: main.py --web picks the Flask
+            # dashboard when FastAPI is missing (Termux: pydantic-core
+            # cannot be built there). Running web_server.py directly
+            # crashed on the phone with ModuleNotFoundError: fastapi.
+            _run(["main.py", "--web"])
             _pause()
         elif choice == "4":
             _out("\nStarting parallel dashboard (Ctrl+C to come back)...\n",
@@ -861,9 +962,18 @@ def _show_pool():
         _out(f"  {a.get('name')}  uid {a.get('uid')}")
     pool_path = ROOT / POOL
     if pool_path.exists():
-        pool = json.loads(pool_path.read_text())
+        # Sweep 2026-12-09: the pool is stored encrypted (audit A3),
+        # so a raw json.loads fails on it and the whole "Show my
+        # bots & pool" screen died with a decoder error. Read it the
+        # encrypted-aware way, like the squad accounts above.
+        import gojo_storage as _gs
+        pool = _gs.load_json_file(pool_path, default=[])
+        if not isinstance(pool, list):
+            pool = []
         _out(f"Like pool ({POOL}): [bold]{len(pool)}[/bold] accounts")
         for a in pool[-10:]:
+            if not isinstance(a, dict):
+                continue
             _out(f"  {a.get('nickname')}  uid {a.get('uid')}  "
                  f"region {a.get('region')}")
     else:
@@ -913,7 +1023,7 @@ def _safe_mode_guild_submenu():
             guild = gojo_guild.get_guild()
             guild_name = gojo_guild.get_guild_name()
         except Exception as e:
-            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _out(f"Could not load: {e}", style="red")
             _pause()
             return
         _out(f"Guild: [bold]{guild_name} ({guild})[/bold]",
@@ -947,6 +1057,7 @@ def _safe_mode_guild_submenu():
             ("8", "Clear a recorded ban", "only when checked in game"),
             ("9", "Reset today's match count", "old counting bug"),
             ("10", "Clear stale (dead) squads", "frees blocked slots"),
+            ("0", "Back", ""),
         ])
         pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
         if pick == "0":
@@ -1099,7 +1210,7 @@ def main():
                 except SystemExit:
                     pass
                 except Exception as e:
-                    _out(f"Error: {type(e).__name__}: {e}", style="red")
+                    _out(f"Error: {e}", style="red")
                 if not is_submenu:
                     # Sub-menus pause after their own actions; going Back
                     # from one needs no extra Enter.

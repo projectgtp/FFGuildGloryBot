@@ -37,6 +37,14 @@ so the total is NOT switched to them - that would be guessing.
 If the ticker still plateaus after a match while the in-game
 weekly rises, the event window is the cause, and the next step
 is a members-based total from /GetClanMembers.
+
+No-match rule (2026-12-09, phone proof): the ticker showed 535
+while no team had formed and no match had run, as if it were live.
+A total read before any match in this process is a leftover, so
+format_total() says "no match yet" (with the leftover only as a
+labelled last-known number) until refresh_and_snapshot — the
+post-match hook — marks a match played. "match_played" is tracked
+in _CACHE; get_status() reports it.
 """
 
 import asyncio
@@ -50,7 +58,11 @@ import probe_clan_glory as _p
 logger = get_logger(__name__)
 
 _CACHE = {"ts": 0.0, "total": None, "per_bot": {}, "guild": None,
-          "last_attempt_ts": 0.0, "last_error": None}
+          "last_attempt_ts": 0.0, "last_error": None,
+          # No match has run yet in this process. A total read before
+          # any match is a leftover from an earlier run/day, not a
+          # live number — the ticker must say so (see format_total).
+          "match_played": False}
 _AUTH = {"jwt": None, "base_url": None}
 _LOCK = asyncio.Lock()
 TTL = 60.0
@@ -145,13 +157,39 @@ async def refresh_and_snapshot(guild_id):
     """Post-match refresh: fresh server read, then save the day's
     snapshot (glory_history). Best-effort, never raises. Called
     from the squad runner's "Match Done" path so the ticker shows
-    the new total instead of the pre-match one."""
+    the new total instead of the pre-match one.
+
+    This is also the moment the ticker learns a match has run: it
+    marks match_played BEFORE the refresh, so even if this read
+    fails, the old total is shown as a stale post-match number —
+    never again as "no match yet". This hook is only ever called
+    on the match-end path, so the flag means a match ran in this
+    process (a team formed and a worker ran); it does not mean the
+    match credited glory — only the server total says that.
+    """
+    note_match_played()
     await refresh(guild_id)
     try:
         import glory_history
         glory_history.record_snapshot(str(guild_id))
     except Exception:
         pass
+
+
+def note_match_played():
+    """Record that a match has run in this process.
+
+    Called by refresh_and_snapshot (the post-match hook). Also
+    public so a future caller that knows a match ran (team formed,
+    worker ran) can mark it directly instead of waiting for the
+    post-match refresh.
+    """
+    _CACHE["match_played"] = True
+
+
+def has_played_match():
+    """True once a match has run in this process, else False."""
+    return bool(_CACHE.get("match_played"))
 
 
 def get_total():
@@ -186,16 +224,28 @@ def get_status():
     )
     return {"total": total, "per_bot": dict(_CACHE.get("per_bot") or {}),
             "guild": _CACHE.get("guild"), "age_seconds": age,
-            "stale": bool(stale), "last_error": last_error}
+            "stale": bool(stale), "last_error": last_error,
+            "match_played": bool(_CACHE.get("match_played"))}
 
 
 def format_total():
-    """Ticker text: '428', '428 (stale)', or '--' when nothing was
-    ever read. A stale total is the last real server number, shown
-    as old - never a guessed number."""
+    """Ticker text.
+
+    Phone proof 2026-12-09: the ticker sat at 535 while no team had
+    formed and no match had run, shown as a plain number — it read
+    as live glory. It was not: it was a leftover total from before
+    this run. So until a match has run in this process the ticker
+    says "no match yet", with the leftover total only as a clearly
+    labelled last-known number. After a match, the normal text
+    returns: the fresh number, or the number marked (stale).
+    """
     status = get_status()
+    if not status["match_played"]:
+        if status["total"] is None:
+            return "no match yet"
+        return f"no match yet (last known {status['total']})"
     if status["total"] is None:
-        return "--"
+        return "no match yet"
     if status["stale"]:
         return f"{status['total']} (stale)"
     return str(status["total"])

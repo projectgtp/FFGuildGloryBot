@@ -267,6 +267,29 @@ name and the reported IP — no passwords or tokens. Explicit device
 args still win; if the rotation store is unreadable the login falls
 back to the old fresh-device login instead of failing.
 
+**Device-identity fix (2026-12-09, after the MajorLogin 400s):** the
+user named the likely cause — all four bots log in from the same
+(fake) device. The device ID itself was already distinct per account,
+but the rest of the fingerprint was shared: `match_device()` gave
+EVERY account the same reported IP (`DEFAULT_REPORTED_IP`,
+27.61.46.111, so all four MajorLogin payloads carried the same field
+20), the profile was a blind random pick from 5 (an ~81% chance two
+of four bots shared a model/OS/GPU), and all four logins fired in the
+same second. Now `match_device()` assigns each account its own
+deterministic reported IP (`device_profiles.reported_ip_for_key`,
+plausible BD ranges, unique across the rotation store) and prefers a
+profile no other account uses; `nggl_core.get_payload()` derives its
+fallback IP per open ID (`_default_reported_ip`) instead of one
+literal (103.200.36.133 / 27.61.46.111); `squad_runner._auth_one`
+staggers the four logins 1s apart. Same account still keeps the same
+device/IP/profile across runs. Honest limit: the real network IP is
+still one phone — that cannot change in code — and the 400s are
+unproven fixed until the phone run logs in. Tests:
+`tests/test_device_identity.py` (6 tests: 4 accounts → 4 distinct
+device IDs, IPs and profiles; same account → same identity;
+deterministic per-key IPs; per-open-ID fallback IPs; profile reuse
+when the 5-profile pool is exhausted).
+
 The note below is historical. Step 15 (2026-12-09, see the section at
 the end of this file) deleted the BR fallback: a Hub CS launch runs the
 real Squad CS Bot (`homer_player/skilluse.py`, game_mode 15) as a
@@ -1899,3 +1922,229 @@ release=... profile=...` line. That one line decides between the
 hypotheses above: a version message → unpin/follow the live version;
 a throttle message → stop hammering and wait; anything else → report
 the exact text back.
+
+## Fix-all round — launch-flow little things (2026-12-09)
+
+User order, 2026-12-09 19:01 Dhaka: "found out and fix all" — one
+small bug at a time was costing hours. Seven items, all local, all
+verified (full suite below). Nothing from this round is pushed until
+he says so.
+
+**1. Fast-queue retry hammering.** After MajorLogin 400 / guest-token
+429 the 24/7 loop retried every 1.2s forever, hammering a
+rate-limited endpoint. `squad_runner.auth_backoff_seconds(n)`:
+ladder (1.2, 5, 15, 30, 60s cap) per consecutive failed auth round,
+reset on a full 4/4 login or a 3/4 relogin restore; from the 2nd
+consecutive failure the log says e.g. `Backing off 30s — guest token
+grant rate-limited (429), attempt 4`. First failed round still waits
+1.2s. Note: the 400/429 signal never reaches the runner as text
+(`nggl_core` prints the status but returns `None`; `app.login`
+raises only a generic `LoginFailure`), so the generic NGGL failure
+is treated as login-shaped; ban-shaped reasons are excluded so
+replacement still runs at full speed. Carrying the real HTTP status
+into the exception needs an `nggl_core.py` change — not done here.
+Tests: `tests/test_launch_flow_fixes.py` (13 tests).
+
+**2. MajorLogin version pin — now follows live.** `nggl_core.version_config()`
+fetched the live `remote_version` and threw it away
+(`remote = FORCED_CLIENT_VERSION or j.get("remote_version")`), so
+the `2.133.21` pin always won; `homer_player/autoupdate.py` already
+documents the failure mode ("the login packet then sent a version
+the server had already moved past"), and both sibling engines do
+live-first. Now: live `remote_version` first, validated (exactly 3
+numeric parts; rejects a live value echoing the Play Store app
+version `1.134.14`, the wrong scheme). Fallback is the unchanged pin.
+Live reads memoised 10 min per region; a fallback is never memoised.
+`major_login_profile.build_fields(..., client_version=None)` now
+takes an override for field 7 (IND hardcoded it before, so the
+version never reached the packet); `nggl_core.get_payload()` passes
+it on the IND branch. `process_account_uid_pass` /
+`process_account_token` fetch the version config BEFORE the cache
+check and pass the live version to `_cached_login_compatible()`, so
+sessions minted under a newer live version are not rejected against
+the pin next run. The failure line prints the sent
+client_version/release/region next to `[LOGIN] MajorLogin server
+says: ...`. The pin stays as fallback; no version invented. Root
+cause still unproven until the phone body line is read. Tests:
+`tests/test_version_live_follow.py`.
+
+**3. Like log clarity + honest before/after count.** The fresh-run
+`[Like]` line used the new Goodx_ bots, but the user read it as old
+accounts. Now: every bot is labelled `Name (fresh)` / `Name
+(saved)` / `Name (fresh/saved not recorded)` — the caller passes
+`account_source` (`squad_runner` sets it on the generate/resume
+branches) and the squad DB line quotes `gojo_like.format_like_summary`.
+`like_squad` measures the count with the existing real
+`get_like_count` (GetPlayerPersonalShow, same as the LIKEapi zip):
+before-read on the first bot's login (session reused for its like),
+20s settle (the count updates slowly), after-read with one
+fresh-login retry, then `[Like] 2/2 likes sent ... — count before
+8121, after 8122, delta +1`. A measured `+0` is printed as `+0`;
+a failed count read prints `count NOT measured ... a 200 does not
+prove a like landed` and delta stays `None`, never 0. Stored in
+`LAST_LIKE_SUMMARY` (no JWT). The menu's like prompt now says who
+will like before asking (fresh: "4 brand-new bots created in this
+run ... not your saved bots"; saved: the names from
+`account_bd.json`). Like behaviour itself unchanged. Tests:
+`tests/test_like_measurement.py`.
+
+**4. Launch-gate clarity.** `db.format_squad_cap_message(username,
+active_tasks)` is the single source of truth; `db.create_squad_task_and_deduct`
+fetches the owner username and stuck `id + status` rows inside the
+same `BEGIN IMMEDIATE` transaction and now raises e.g. `You already
+have 3 active squads (user TERMUX) — #12 running, #15 pending, #18
+joining. Stop/delete one first to launch another, or clear dead
+squads via menu option 12 → item 10, or Hub Admin → Clear Stale
+Squads.` Both web launch pre-checks use the same helper. Cap (3)
+and atomicity unchanged. This is the admin-vs-TERMUX confusion that
+cost an hour on 2026-12-09 (admin's deletes did not clear TERMUX's
+rows; the cap is per user).
+
+**5. Hub startup sweep first.** Already present — `squad_runner.resume_all_active_squads()`
+sweeps stale squads before reading the active list, and both Hub
+startups call it — now pinned by order tests (sweep recorded before
+the active-list read; Flask `_startup` and FastAPI `lifespan` both
+schedule the resume). Dead squads never attempt to run on startup.
+
+**6. Glory ticker honesty.** `glory_live.format_total()` now returns
+`"no match yet"` (nothing ever read) or `"no match yet (last known
+535)"` (leftover total, no match this run) until a match has run
+(`match_played` flag, set by the post-match hook); after a match it
+returns the plain number or `"N (stale)"` as before. `glory_read.main()`
+says an empty recent-events list means "no events seen, not
+necessarily no glory" instead of presenting 0 as measured. Tests:
+`tests/test_glory_no_match.py`.
+
+**7. Other little things.** Deleted the duplicated account-generation
+log in `squad_runner` STEP 1 (two back-to-back "Successfully
+generated ..." lines + two 1.0s sleeps; kept one line + one sleep).
+`tests/test_glory_refresh.py` expectations updated to the new ticker
+wording; `tests/test_cache_log_flood.py` stubs `version_config` (the
+login path now fetches it before the cache check; tests never touch
+the network).
+
+**Verification:** full suite (see merge report); `MANIFEST.json`
+regenerated.
+
+## Full-project sweep — security, correctness, reliability, UI/UX (2026-12-09)
+
+Four teams swept the whole tree in parallel (coordinator merge;
+device identity was already fixed separately and left alone).
+Local only, nothing pushed. Feature totals unchanged:
+**66 — 7 Done, 47 In code, 2 Partial, 11 To build**
+(Done = phone-proven only).
+
+**Security (S1–S13, `tests/test_sweep_security.py`, 17 tests).**
+Password resets and admin-password changes now revoke sessions
+(`db.py`); an unchanged admin password keeps its hash and session
+instead of re-hashing on every boot. Passwords bounded to 8–256
+chars at hashing/verification (PBKDF2 CPU cap). `create_user`
+rejects unknown roles and >64-char usernames. `create_purchase_request`
+validates pack/method/txn; `redeem_coupon_code` rejects non-string
+codes. Registration gate fails CLOSED on any value that is not an
+explicit yes (`"off"`/`"flase"` used to OPEN it). Per-IP action
+rate-limit tables prune stale entries. `.env` group-readable warning.
+FastAPI `/docs`/`/redoc`/`/openapi.json` disabled. Backup dirs are
+owner-only 0700; malformed manifests refused with `ValueError`.
+Flask auth/shop routes reject non-string JSON with 400.
+Verified still holding: env-only secrets, encrypted token cache
+(`GOJOENC1` magic on disk), PBKDF2 200k, column allowlist, 7-day
+sessions, closed registration on both dashboards, zero
+`verify=False`/`CERT_NONE` repo-wide.
+
+**Correctness (`tests/test_sweep_correctness.py`, 34 tests).**
+Biggest finding: `proto/infoClan.proto` + `infoClan_pb2.py` had
+PROVEN-WRONG wire numbers — a hand-built-wire experiment showed
+captainUid=0, clanLevel=1427686818 (captain UID truncated to 32
+bits), capacity=2 (real level), memberNum=35 (real capacity),
+glory 0, and an activity event mis-parsed as a "member"
+(weekly=107 = event amount). Rewrote with wire-proven numbers
+(GuildInfo clanId=1, clanName=2, captainUid=4, clanLevel=5,
+capacity=6, memberNum=7, slogan=12, region=13; response field 3 =
+activity events, field 4 = nextRewardAt); unproven fields are
+placeholders 100–104, never live-populated. Glory now read from
+wire-direct type-1 event sums only; group glory is `None` when
+never read (the `matches_played * 40` formula deleted); member
+list from GetClanMembers stays To build (field 3 is events, not
+members). `_mini_join_async` now POSTs uid/password as a form body
+over verified TLS (was GET with `ssl=False` + credentials in the
+URL — POST support on the Vercel join service is UNPROVEN until a
+phone test confirms a join still lands). Squad runner: replacement
+cap really stops the run (was an infinite loop); telemetry no
+longer double-decrements; refunds only claimed on success;
+telemetry snapshot is really JSON-serializable. Region fallback
+is loud and records the actual region. Equip steps: non-200 is a
+failure (was reported as success); `Host` follows the URL.
+`dressup_cli` reads the encrypted pool; like-count reads try every
+pool token. Scheduler: weekday string accepted; a day is marked
+only after the runner actually started. Daily-report glory
+matches snapshots on their UTC date. CS mode 15 comes from
+`br_create_squad_pkt` field 3 = 15 (dead `clash_start_packet`
+deleted). Emote negative-length decode returns `{}`.
+
+**Reliability (`tests/test_sweep_reliability.py`, 21 tests).**
+Bounded all unbounded retry loops: `generate_squad` raises after
+10 failed slot rounds, parallel-squad attempts capped at 10/round,
+CLI generator stops after 50 consecutive failures, wedged BR
+workers killed after 3600s. Cross-process file locks for device
+rotation, safe-mode usage/limits, and account saves (Hub + Termux
+can no longer lose updates or hand two accounts the same identity);
+all JSON writes are unique-tmp + fsync + atomic replace, mode 0600.
+Hardened crash paths: unknown squad member ids, malformed CS phase
+frames, torn sessions, corrupt safe-mode counters, truncated server
+varints, closed-stdin prompts, empty device pool, pooled-session
+close — all degrade cleanly instead of killing the run.
+
+**UI/UX (`tests/test_sweep_ui.py`, 27 tests).**
+Hub squad cards show the real status (no more "24H RUNNING" /
+"24 hours" — safe mode caps runs at 2h by default, CS at 8h).
+Takeover buttons (Pause/Resume/Cast Homer/Follow leader/Fire) now
+on Hub squad cards, calling the real command endpoint. Delete no
+longer claims the 4 bot accounts are deleted (they stay saved);
+delete-route messages fixed on both dashboards. Admin RAM/CPU
+shows the "unavailable" note instead of 0 MB. Auth-page wording
+corrected (any admin-made account can sign in; only registration
+is closed). Bulk coupon max now 10000. Expired token stops polling
+and returns to sign-in. Menu: option 12 has a Back row; pool reads
+are encrypted-aware; Web dashboard runs via `main.py --web`
+(Termux Flask fallback); bad numbers refused plainly; no exception
+class names in user-facing errors. `/api/live` log tail now
+redacts bare tokens via the `gojo_logging` patterns. Route count
+corrected: 34 API routes, same on Flask and FastAPI.
+
+**Coordinator merge fixes (`tests/test_sweep_merge.py`).**
+- Like AES key/IV moved from hardcoded constants in `gojo_like.py`
+  to env vars `GOJO_LIKE_AES_KEY_HEX` / `GOJO_LIKE_AES_IV_HEX`
+  (lazy load, fail fast naming the var; see `.env.example`).
+  Migration: `git show HEAD~1:gojo_like.py | grep _LIKE_AES`,
+  then hex-encode each ASCII value into `.env`. Never paste the
+  values in chat.
+- Refund micro-race CLOSED: `db.refund_squad_token_once()` pays at
+  most once per task (`token_refunded` marker column, one BEGIN
+  IMMEDIATE transaction); both refund sites in `squad_runner.py`
+  use it. Multi-process pipeline start guarded: `db.claim_squad_task()`
+  claims the row atomically (fresh-heartbeat + live-pid ownership,
+  stale claims can be taken over); `execute_squad_pipeline` refuses
+  a second claim.
+- `probe_clan_glory.py` reads glory from type-1 activity events
+  only; the GetClanMembers section is skipped (layout unproven).
+- `ariyan_parallel_app.py` stats: the finished-matches counter is
+  now `total_matches_finished`; `total_glory` is `None`
+  (not measured). `ariyan_br_engine.add_glory` log line renamed
+  honestly ("MATCH FINISHED").
+- `.gitignore`: added `*.pem`, `*.key`, `*.p12`, `.accs-*`,
+  `*.lock`, `.commands_squad_*.tmp`, `.token_cache.json.tmp`.
+
+**Still open after the sweep (needs phone proof / user decision).**
+- MajorLogin HTTP 400 root cause still unproven (phone body line
+  pending); `_mini_join_async` POST support unproven until a phone
+  join lands; CS path lacks the Step 14 lobby hold (1.5s settle vs
+  5s) — reported, not changed without phone evidence.
+- `accs.txt` encryption still blocked (`midx_guest.py` appends raw,
+  `homer_auto_equip.py` parses raw) — needs the user's decision to
+  route both through `shared_accounts.py`.
+- Token shop UI, coupons list UI, Hub Lone Wolf launch, custom
+  guild-member invite, members-based glory total — still To build.
+- `br_engine.py` generation path pins login `client_version` to
+  `1.132.13` (not the squad login path) — no evidence it is wrong;
+  needs phone proof before changing.

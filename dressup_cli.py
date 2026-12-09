@@ -47,14 +47,28 @@ GOODX_BIO = "[b][c][ffffff]GOODxVAMPIRE"
 
 
 def _pick_account(pool_path, index):
-    """One pool account with a token. Returns (account, error)."""
+    """One pool account with a token. Returns (account, error).
+
+    Correctness sweep 2026-12-09: the pool is stored ENCRYPTED by
+    like_system.py (gojo_storage, Audit A3) — reading it as plain
+    JSON here failed on every real pool ("Could not read ... (not
+    valid JSON)"). Read via gojo_storage first, plain JSON only as
+    a legacy fallback, same as cs_launch.load_cs_accounts.
+    """
     path = Path(pool_path)
     if not path.exists():
         return None, f"No pool file: {pool_path} — make accounts first (menu option 2 or 4)."
+    pool = None
     try:
-        pool = json.loads(path.read_text())
+        import gojo_storage
+        pool = gojo_storage.load_json_file(str(path), default=None)
     except Exception:
-        return None, f"Could not read {pool_path} (not valid JSON)."
+        pool = None
+    if pool is None:
+        try:
+            pool = json.loads(path.read_text())
+        except Exception:
+            return None, f"Could not read {pool_path} (not valid JSON, and not a readable encrypted pool)."
     if not isinstance(pool, list) or not pool:
         return None, f"Pool is empty: {pool_path} — make accounts first."
     if index < 0 or index >= len(pool):

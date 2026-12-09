@@ -44,6 +44,21 @@ os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 import nggl_core  # noqa: E402
 import web_flask  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _stub_version_config(monkeypatch):
+    # process_account_* fetches version config before the cache check
+    # (the cache decision is made against the version actually sent,
+    # live-first since 2026-12-09). These tests stub the cache only,
+    # so stub the version fetch too — same pinned value the fake
+    # cached entries were minted under — and never touch the network.
+    async def _fake_version_config(region="IND"):
+        return ("OB55", nggl_core.FORCED_CLIENT_VERSION,
+                "https://loginbp.ppmainecoonghj.com/",
+                "https://ffmconnect.live.gop.garenanow.com", "1.134.14")
+
+    monkeypatch.setattr(nggl_core, "version_config", _fake_version_config)
+
 UID = "19372611869"  # one of the user's 4 saved bots, from his screenshot
 ACC_ID = 19372611869
 

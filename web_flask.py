@@ -155,6 +155,14 @@ _ACTION_RATE_LIMITS = {}  # (client_ip, action_key) -> [epoch timestamps]
 
 def _check_action_rate_limit(client_ip, action_key, max_calls, window_seconds):
     now = time.time()
+    # Sweep S7: this dict used to grow one (IP, action) entry forever
+    # — entries were never evicted. Prune keys with no hit inside
+    # the longest window in use (3600s) once the table gets big.
+    if len(_ACTION_RATE_LIMITS) > 1000:
+        _cutoff = now - 3600
+        for _k in [k for k, v in _ACTION_RATE_LIMITS.items()
+                   if not v or max(v) < _cutoff]:
+            del _ACTION_RATE_LIMITS[_k]
     key = (str(client_ip), action_key)
     hits = [t for t in _ACTION_RATE_LIMITS.get(key, []) if now - t < window_seconds]
     if len(hits) >= max_calls:
@@ -356,15 +364,26 @@ def live_api():
 @app.post("/api/auth/register")
 def register():
     # Default is CLOSED (audit H6). Set ALLOW_PUBLIC_REGISTER=true to re-open.
-    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() in ("false", "0", "no"):
+    # Sweep S8: fail CLOSED on any value that is not an explicit yes —
+    # the old denylist ("false"/"0"/"no") opened registration on a
+    # typo such as "flase" or "off".
+    if os.environ.get("ALLOW_PUBLIC_REGISTER", "false").strip().lower() not in ("true", "1", "yes", "on"):
         raise ApiError(403, "Registration is closed - ask the admin to create your account")
     client_ip = _client_ip()
     check_login_rate_limit(client_ip)
     body = _body()
-    username = (body.get("username") or "").strip()
-    password = (body.get("password") or "").strip()
-    if len(username) < 3 or len(password) < 8:
-        raise ApiError(400, "Username min 3 chars, password min 8 chars")
+    # Sweep S5: raw JSON values can be non-strings (list/dict/int) —
+    # the old `.strip()` on them raised AttributeError (500). Reject
+    # with 400, and bound lengths (username 3-64, password 8-256;
+    # the 256 cap matches db.hash_password's PBKDF2 DoS bound).
+    username = body.get("username")
+    password = body.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ApiError(400, "Username and password are required")
+    username = username.strip()
+    password = password.strip()
+    if len(username) < 3 or len(username) > 64 or len(password) < 8 or len(password) > 256:
+        raise ApiError(400, "Username 3-64 chars, password 8-256 chars")
     user = db.create_user(username, password, role="client", initial_tokens=1)
     if not user:
         raise ApiError(400, "Username already exists")
@@ -379,9 +398,13 @@ def login():
     client_ip = _client_ip()
     check_login_rate_limit(client_ip)
     body = _body()
+    # Sweep S5: same non-string guard as register (a JSON list
+    # username used to 500 inside db.authenticate_user).
     username = body.get("username")
     password = body.get("password")
-    if not username or not password:
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ApiError(400, "Username and password are required")
+    if len(username) > 64 or len(password) > 256:
         raise ApiError(400, "Username and password are required")
     user = db.authenticate_user(username, password)
     if not user:
@@ -462,7 +485,8 @@ def launch_squad():
     _my_tasks = db.get_user_squad_tasks(user["id"]) or []
     _active = [t for t in _my_tasks if str(t.get("status") or "").lower() in _active_statuses]
     if len(_active) >= 3:
-        raise ApiError(400, "You already have 3 active squads - stop/delete one first to launch another.")
+        raise ApiError(400, db.format_squad_cap_message(
+            user.get("username"), _active))
     try:
         task = db.create_squad_task_and_deduct(
             user["id"], region, guild_id, guild_name, mode=mode)
@@ -517,7 +541,7 @@ def delete_task_route(task_id):
         fut.result(timeout=60)
     except Exception:
         pass  # delete continues in the background; the task is gone either way
-    return jsonify({"status": "ok", "message": f"Squad #{task_id} and its 4 accounts deleted successfully."})
+    return jsonify({"status": "ok", "message": f"Squad #{task_id} stopped and deleted. The bot accounts stay saved."})
 
 
 @app.post("/api/client/task/<int:task_id>/command")
@@ -658,12 +682,18 @@ def shop_buy():
     user = get_current_user()
     _check_action_rate_limit(_client_ip(), "shop-buy", 5, 900)
     body = _body()
-    if not (body.get("txn_id") or "").strip():
-        raise ApiError(400, "Transaction ID is required")
+    # Sweep S4/S5: pack_id was passed raw into db (a dict value
+    # raised sqlite3.InterfaceError, 500); txn_id was passed raw
+    # (a list value raised AttributeError on .strip()). Both are
+    # validated here; db.create_purchase_request re-validates.
+    pack_id = _as_int(body, "pack_id", minimum=1, maximum=2 ** 31 - 1)
+    txn_id = body.get("txn_id")
+    if not isinstance(txn_id, str) or not txn_id.strip() or len(txn_id.strip()) > 128:
+        raise ApiError(400, "Transaction ID is required (max 128 characters)")
     try:
-        pr = db.create_purchase_request(user["id"], body.get("pack_id"),
+        pr = db.create_purchase_request(user["id"], pack_id,
                                         body.get("method") or "bkash",
-                                        body.get("txn_id"))
+                                        txn_id.strip())
     except ValueError as e:
         raise ApiError(400, str(e))
     return jsonify({"status": "ok", "message": "Purchase request sent - admin will approve and add your tokens.", "request": pr})
@@ -733,10 +763,12 @@ def admin_set_tokens(user_id):
 @app.post("/api/admin/user/<int:user_id>/reset-password")
 def admin_reset_password(user_id):
     admin = require_admin()
-    new_password = (_body().get("new_password") or "").strip()
-    if len(new_password) < 8:
-        raise ApiError(400, "Password must be at least 8 chars")
-    db.reset_user_password(user_id, new_password)
+    # Sweep S5: non-string JSON value used to 500 in hash_password;
+    # the 256 cap matches db.hash_password's PBKDF2 DoS bound.
+    new_password = _body().get("new_password")
+    if not isinstance(new_password, str) or not 8 <= len(new_password.strip()) <= 256:
+        raise ApiError(400, "Password must be 8-256 chars")
+    db.reset_user_password(user_id, new_password.strip())
     return jsonify({"status": "ok", "message": f"Password reset successfully for user ID {user_id}"})
 
 

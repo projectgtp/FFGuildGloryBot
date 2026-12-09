@@ -57,7 +57,10 @@ SECTIONS = [
          "J4SO5Y 291, EPMXQ7 107): refresh failures were silent and "
          "no refresh was triggered on match end. Fixed: post-match "
          "refresh (squad_runner), round-change refresh + stale "
-         "marker in the ticker (termux_runner, glory_live). Phone "
+         "marker in the ticker (termux_runner, glory_live). Fix-all "
+         "2026-12-09: with no match played the ticker now says 'no "
+         "match yet' instead of showing a frozen number as live "
+         "(glory_live.format_total, match_played flag). Phone "
          "test pending — the ticker must move after a match."),
         ("Glory history / chart", IN_CODE,
          "glory_history.py (Step 9): per-day, per-bot snapshots from "
@@ -200,9 +203,17 @@ SECTIONS = [
     ]),
     ("Likes", [
         ("Like a profile (bot likes UID)", IN_CODE,
-         "4/4 sent, HTTP 200 — but count stayed 8121"),
-        ("Like count read", PARTIAL,
-         "Token expired, could not read it"),
+         "Fix-all 2026-12-09: like_squad now measures the real count "
+         "before/after via GetPlayerPersonalShow (20s settle) and "
+         "logs 'count before X, after Y, delta +N'; a 200 never "
+         "claims a landed like alone (phone: 4/4 OK but count moved "
+         "only 8121 -> 8122). Each bot labelled fresh/saved. If the "
+         "count read fails the delta is 'not measured', never 0."),
+        ("Like count read", IN_CODE,
+         "Fix-all 2026-12-09: get_like_count (GetPlayerPersonalShow) "
+         "is now wired into every squad like run, before and after, "
+         "with one fresh-login retry. Unproven live until a phone "
+         "run shows a measured delta."),
         ("Like target list", IN_CODE,
          "like_targets.py (Step 12): saved UIDs in like_targets.json "
          "(digits, 6-15, same rule as the friend-confirm check). "
@@ -294,7 +305,7 @@ SECTIONS = [
     ]),
     ("Dashboard & control", [
         ("Web dashboard (Flask + FastAPI)", IN_CODE,
-         "37 routes, same on Flask and FastAPI, tested here"),
+         "34 API routes, same on Flask and FastAPI, tested here"),
         ("Live glory endpoint", IN_CODE,
          "/api/client/glory on Flask and FastAPI, tested here"),
         ("Token shop (bKash packs)", PARTIAL,
@@ -470,6 +481,49 @@ TAKEOVER_ACTIONS = [
 LAST_RUN_LOG = "live-run-2026-12-08.log"
 
 
+# --- Log redaction for the public /api/live tail ---
+# The tail is shown to anyone who opens /api/live, so a token in the
+# log file must never reach it. The old redactor only stripped eyJ
+# JWTs, key=value secrets and long digit runs — a BARE token with no
+# key label and no eyJ shape (a 64-hex session token, a long base64
+# token, any 3-segment token) passed through unredacted. Reuse the
+# gojo_logging patterns (single source of truth) as well: Bearer
+# values, key=value secrets, JWTs / 3-segment tokens, long base64,
+# 64- and 32-hex.
+try:
+    from gojo_logging import _PATTERNS as _LOG_REDACT_PATTERNS
+except Exception:  # gojo_logging must never break the Features page
+    _LOG_REDACT_PATTERNS = ()
+
+
+def _redact_log_line(line):
+    """Redact one log line before it is shown on public /api/live.
+
+    ANSI codes go, then the gojo_logging patterns (Bearer, key=value
+    secrets, JWTs / any 3-segment token, long base64, 64- and 32-hex),
+    then the older key=value labels gojo_logging does not list
+    (token, authorization, bearer, jwt), then long digit runs (UIDs).
+    Returns at most 160 chars. Never raises: on any error the line
+    is replaced, not leaked.
+    """
+    import re
+    try:
+        line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line)  # ANSI
+        for pat in _LOG_REDACT_PATTERNS:
+            line = pat.sub(
+                lambda m: (m.group(1) if m.lastindex else "") + "[redacted]",
+                line)
+        # Backstop for the key=value labels gojo_logging does not list.
+        line = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+                      "[token]", line)
+        line = re.sub(r"(?i)(token|password|passwd|secret|authorization|bearer|jwt|api[_-]?key)\s*[:=]\s*\S+",
+                      r"\1=[redacted]", line)
+        line = re.sub(r"\d{6,}", "…", line)  # UIDs / long numbers
+        return line.strip()[:160]
+    except Exception:
+        return "[redacted]"
+
+
 def build_live_snapshot():
     """What the bot is doing right now — only real sources, no faking.
 
@@ -621,18 +675,12 @@ def build_live_snapshot():
                 total_lines = sum(1 for _ in fh2)
             tail = []
             for ln in lines[-3:]:
-                ln = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln)  # ANSI
-                # Audit A4 (2026-12-09): /api/live is PUBLIC, and the
-                # old redaction only stripped 6+ digit runs — a JWT,
-                # a token/password value, or an Authorization header
-                # in the log would have shipped verbatim. Redact
-                # JWT-shaped tokens and key=value secrets first.
-                ln = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
-                            "[token]", ln)
-                ln = re.sub(r"(?i)(token|password|passwd|secret|authorization|bearer|jwt|api[_-]?key)\s*[:=]\s*\S+",
-                            r"\1=[redacted]", ln)
-                ln = re.sub(r"\d{6,}", "…", ln)  # UIDs / long numbers
-                tail.append(ln.strip()[:160])
+                # Sweep 2026-12-09 (security merge): the old inline
+                # redactor missed bare tokens with no key label and
+                # no eyJ shape (64-hex session tokens, long base64,
+                # 3-segment tokens). _redact_log_line applies the
+                # gojo_logging patterns too.
+                tail.append(_redact_log_line(ln))
             snapshot["last_run_log"] = {
                 "file": LAST_RUN_LOG,
                 "modified": datetime.datetime.fromtimestamp(
@@ -779,10 +827,6 @@ def render_features_html():
             tobuild=counts[TO_BUILD],
         )
     )
-    parts.append(
-        "<p>Done = proven on the phone. In code = code exists, never proven live. "
-        "Partial = half there. To build = no code yet.</p>"
-    )
     # --- Live Bot View (top of the page) ---
     parts.append("<h2>Live Bot View</h2>")
     parts.append(
@@ -799,14 +843,15 @@ def render_features_html():
     parts.append("<h2>Take over</h2>")
     parts.append(
         "<p><strong>Stop squad, Pause, Cast Homer now, Follow leader, "
-        "and Fire now work now</strong> — they call the real endpoints. The match "
+        "and Fire all work</strong> — they call the real endpoints. The match "
         "runs in a separate worker process (br_worker.py), and since "
         "Step 6 the dashboard reaches it through a command file "
         "(gojo_commands.py): the worker polls it once per second and "
         "acts, then deletes it. Fire sends one burst with the weapon "
         "the bot picked up (Step 10); with no weapon yet nothing is "
-        "sent, and there is no aim. Manual play (move / shoot) is a later "
-        "step.</p>"
+        "sent, and there is no aim. The same buttons are on each "
+        "running squad's card in the dashboard. Manual play "
+        "(move / shoot) is a later step.</p>"
     )
     for name, state, proof in TAKEOVER_ACTIONS:
         if state == "works":

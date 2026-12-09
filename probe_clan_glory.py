@@ -117,7 +117,10 @@ def try_parse(raw):
     pb = infoClan_pb2.GuildInfoResponse()
     try:
         pb.ParseFromString(raw)
-        if pb.guildInfo.clanName or pb.guildInfo.clanId or len(pb.members):
+        # Correctness sweep 2026-12-09: pb.members is a placeholder
+        # field (104), never populated from a live response — do not
+        # use it as a parse-success signal. Events (field 3) are.
+        if pb.guildInfo.clanName or pb.guildInfo.clanId or len(pb.events):
             return pb, "plain"
     except Exception:
         pass
@@ -161,26 +164,28 @@ async def main():
         print(f"Level {gi.clanLevel}  Capacity {gi.capacity}  "
               f"Members {gi.memberNum}  Region {gi.region!r}")
         print(f"Slogan: {gi.slogan!r}")
-        print(f"Honor points: {gi.honorPoints}")
-        print(f"Total glory (totalActivity): {gi.totalActivity}")
-        print(f"Weekly glory (weeklyActivity): {gi.weeklyActivity}")
+        print(f"Captain UID: {gi.captainUid}")
+        # Correctness sweep 2026-12-09: gi.totalActivity /
+        # weeklyActivity / honorPoints are PLACEHOLDER field numbers
+        # (100-104) in the corrected proto — they are never populated
+        # from a live response and must not be read as glory. The only
+        # proven glory source is the type-1 activity events (field 3).
+        glory_by_uid = {}
+        for ev in pb.events:
+            if int(ev.type or 0) == 1:
+                glory_by_uid[int(ev.uid)] = (
+                    glory_by_uid.get(int(ev.uid), 0) + int(ev.amount or 0))
+        total = sum(glory_by_uid.values())
+        print(f"Glory events: {len(pb.events)} "
+              f"(type-1: {sum(1 for ev in pb.events if int(ev.type or 0) == 1)})")
+        print(f"Total glory (type-1 event sum): {total}")
+        for uid in sorted(glory_by_uid):
+            print(f"  UID {uid}: glory this week = {glory_by_uid[uid]}")
         print(f"Next reward at: {pb.nextRewardAt}")
         if not gi.clanName and not gi.clanId:
             print("RAW (first 200 bytes):", r.content[:200].hex())
-
-        rm = await hc.post(f"{base_url}/GetClanMembers",
-                           headers=headers(jwt, base_url), content=payload)
-        print(f"GetClanMembers: HTTP {rm.status_code}, {len(rm.content)} bytes")
-        if rm.status_code == 200 and len(rm.content) >= 10:
-            mpb, mhow = try_parse(rm.content)
-            print(f"Parsed as: {mhow}  Members in response: {len(mpb.members)}")
-            for m in mpb.members:
-                muid = str(getattr(m.basicInfo, "uid", 0) or 0)
-                wk = int(getattr(m, "weeklyActivity", 0) or 0)
-                ct = int(getattr(m, "contribution", 0) or 0)
-                print(f"  UID {muid}: weekly={wk} contribution={ct}")
-            if not mpb.members:
-                print("RAW (first 200 bytes):", rm.content[:200].hex())
+        print("GetClanMembers layout is unproven (field 3 is events, "
+              "not members) — member list stays To build; skipping.")
     return 0
 
 
