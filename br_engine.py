@@ -187,6 +187,20 @@ CMD_AUTOFLIGHTBOMB = 538
 CMD_AUTOFLIGHTBOMB_STATE = 542
 CMD_PUSH_AUTOFLIGHT_ENEMY = 543
 CMD_DRONE_HIT = 168
+# Fire (Step 10): cmd numbers from game.py / homer_player/toolsudp.py
+# (CMD_START_FIRE 104 / CMD_STOP_FIRE 105), proven on the wire by the
+# user's live capture (pcap-ff-2026-12-09.md: 188 sent cmd 104/105 in
+# 11 bursts, bodies 24/32 B — the size the fire bodies pad to).
+# CMD_CHANGE_INVENTORY 108 = switch weapon; CMD_PICKUP 111 = the
+# server telling a client about a pickup (29 received in that capture).
+# CLIP_SIZE / WEAPON_ITEM_MAX copied from game.py / toolsudp.py:
+# item_id <= WEAPON_ITEM_MAX counts as a weapon; ammo starts full.
+CMD_START_FIRE = 104
+CMD_STOP_FIRE = 105
+CMD_CHANGE_INVENTORY = 108
+CMD_PICKUP = 111
+FIRE_CLIP_SIZE = 30
+WEAPON_ITEM_MAX = 200
 
 # Audit M22: the first definitions of _pput_varint/_pput_zig/_pzag
 # (which used to live here) were deleted — the second definitions
@@ -258,6 +272,96 @@ async def _send_active_skill(loop, sock, remote, udp_key_b, ru_layout, rel_oid,
                              CMD_ACTIVE_SKILL, oid, 1, bytes(sb), udp_key_b)
     await loop.sock_sendto(sock, pkt, remote)
     return oid
+
+
+def _build_start_fire_body(player_id, weapon_unique, tick, state=1):
+    """Cmd 104 body: varints pid, weapon, tick, state + 4 zero bytes.
+
+    Byte-identical layout to game.build_start_fire (the proven
+    builder; see tests/test_fire.py). The trailing 4 zero bytes are
+    part of the sibling's layout; their meaning is UNVERIFIED.
+    """
+    out = bytearray()
+    _pput_varint(out, int(player_id))
+    _pput_varint(out, int(weapon_unique))
+    _pput_varint(out, int(tick))
+    _pput_varint(out, int(state))
+    out += bytes(4)
+    return bytes(out)
+
+
+def _build_stop_fire_body(player_id, weapon_unique, ammo, tick):
+    """Cmd 105 body: varints pid, weapon, ammo, tick + 4 zero bytes.
+
+    Byte-identical layout to game.build_stop_fire (the proven
+    builder; see tests/test_fire.py).
+    """
+    out = bytearray()
+    _pput_varint(out, int(player_id))
+    _pput_varint(out, int(weapon_unique))
+    _pput_varint(out, int(ammo))
+    _pput_varint(out, int(tick))
+    out += bytes(4)
+    return bytes(out)
+
+
+async def _send_fire_burst(loop, sock, remote, udp_key_b, ru_layout,
+                           rel_oid, brain, now):
+    """One manual fire burst: switch weapon, START_FIRE, STOP_FIRE.
+
+    Mirrors the proven ariyan sequence (combat_revive_worker:
+    CMD_CHANGE_INVENTORY, then CMD_START_FIRE, 0.12 s later
+    CMD_STOP_FIRE with tick + 6) and the toolsudp ammo model
+    (decrement per burst, refill to FIRE_CLIP_SIZE at 0). The
+    weapon is brain.weapon — learned only from real cmd 111 pickup
+    packets, never invented; the caller refuses when it is None.
+    The tick is brain.server_time_now(now): in this worker
+    server_time_ms is never set from a server packet (it stays 0),
+    so this is the local elapsed-ms tick since join — the same tick
+    source the movement bodies already send. It is NOT a
+    server-anchored tick the way ariyan's state.server_time_ms()
+    is; a phone test is what proves the server accepts it.
+    No target is selected and nothing is aimed: the burst fires
+    with whatever weapon the bot holds, facing wherever it faces.
+    Returns True when the burst was sent.
+    """
+    wid = brain.best_weapon()
+    if wid is None or brain.pid is None:
+        return False
+    tick = brain.server_time_now(now) & 0xFFFFFFFF
+    try:
+        oid = rel_oid[0]
+        rel_oid[0] = (oid + 1) & 0xFFFF
+        sb = bytearray()
+        _pput_varint(sb, int(brain.pid))
+        _pput_varint(sb, int(wid))
+        pkt = await build_packet(random.randint(0x5A, 0x63), ru_layout, 2,
+                                 CMD_CHANGE_INVENTORY, oid, 1, bytes(sb),
+                                 udp_key_b)
+        await loop.sock_sendto(sock, pkt, remote)
+        await asyncio.sleep(0.05)
+        oid = rel_oid[0]
+        rel_oid[0] = (oid + 1) & 0xFFFF
+        pkt = await build_packet(random.randint(0x5A, 0x63), ru_layout, 2,
+                                 CMD_START_FIRE, oid, 1,
+                                 _build_start_fire_body(brain.pid, wid, tick),
+                                 udp_key_b)
+        await loop.sock_sendto(sock, pkt, remote)
+        brain.ammo = max(0, brain.ammo - 1)
+        if brain.ammo == 0:
+            brain.ammo = FIRE_CLIP_SIZE
+        await asyncio.sleep(0.12)
+        oid = rel_oid[0]
+        rel_oid[0] = (oid + 1) & 0xFFFF
+        pkt = await build_packet(random.randint(0x5A, 0x63), ru_layout, 2,
+                                 CMD_STOP_FIRE, oid, 1,
+                                 _build_stop_fire_body(brain.pid, wid,
+                                                       brain.ammo, tick + 6),
+                                 udp_key_b)
+        await loop.sock_sendto(sock, pkt, remote)
+        return True
+    except Exception:
+        return False
 
 # Reference JSON for offline validation only; runtime movement profiles are embedded below.
 MOVEMENT_PROFILE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -3279,6 +3383,18 @@ class _BotBrain:
         self.skill_candidates = []
         self.fight_started_at = 0.0
 
+        # Step 10 — fire state. The worker learns its weapon only
+        # from real server packets: cmd 111 pickup bodies (see the
+        # CMD_PICKUP handler in play_game_idle), exactly like
+        # toolsudp.on_pickup. inventory: unique_id -> item_id;
+        # weapon: unique_id of the held weapon, None until a weapon
+        # pickup is seen; ammo: a full clip, decremented per burst
+        # and refilled at 0 — the toolsudp ammo model. No weapon id
+        # is ever invented here.
+        self.inventory = {}
+        self.weapon = None
+        self.ammo = FIRE_CLIP_SIZE
+
     def _random_offset(self, min_radius, max_radius, angle_offset=0.0):
         angle = self.slot_ang + angle_offset + self.rng.uniform(-SLOT_ANGLE_JITTER, SLOT_ANGLE_JITTER)
         radius = self.rng.uniform(min_radius, max_radius)
@@ -3362,6 +3478,35 @@ class _BotBrain:
         self.my_team = (full_id >> 24) & 0xFF
         self.pid = int(full_id)
         self.identity_set = True
+
+    def best_weapon(self):
+        """Unique id of the held weapon, or None until one is picked up.
+
+        Mirrors toolsudp.ActiveSession.best_weapon exactly: the held
+        weapon first, else the first inventory item with
+        item_id <= WEAPON_ITEM_MAX.
+        """
+        if self.weapon is not None:
+            return self.weapon
+        for unique_id, item_id in self.inventory.items():
+            if item_id <= WEAPON_ITEM_MAX:
+                self.weapon = unique_id
+                return unique_id
+        return None
+
+    def on_pickup(self, player_id, unique_id, item_id):
+        """Record a cmd 111 pickup body, own player only.
+
+        Mirrors toolsudp.ActiveSession.on_pickup exactly: pickups
+        for other players are ignored, and a weapon item becomes
+        the held weapon only when none is held yet.
+        """
+        if player_id != self.pid:
+            return False
+        self.inventory[unique_id] = item_id
+        if item_id <= WEAPON_ITEM_MAX and self.weapon is None:
+            self.weapon = unique_id
+        return True
 
     def is_teammate(self, short_id, roster):
         if short_id == self.my_short:
@@ -4227,7 +4372,9 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         # Step 6 command channel: cast_now is set by a "cast_homer_now"
         # command and consumed by the homer loop below; last_cmd_poll
         # throttles the command-file poll to once per second.
+        # Step 10: fire_now is the same pattern for a "fire" command.
         cast_now = [False]
+        fire_now = [False]
         last_cmd_poll = [0.0]
         await asyncio.sleep(bypass_hello_delay())
         hello = await nggl_build_hello_packet(f"{account_id}_2585", udp_key_b, match_code)
@@ -4268,6 +4415,9 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                         elif _cmd == "cast_homer_now":
                             cast_now[0] = True
                             _log(f"{tag} [CMD] cast_homer_now — will try at next tick")
+                        elif _cmd == "fire":
+                            fire_now[0] = True
+                            _log(f"{tag} [CMD] fire — will burst at next tick")
                         elif _cmd == "follow_leader":
                             brain.force_roam_until = 0.0
                             brain.roam_angle = None
@@ -4373,6 +4523,24 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                         if not can_skill or best is None:
                             _log(f"{tag} [CMD] cast_homer_now: no cast — "
                                  f"cooldown_ready={can_skill} enemy_in_range={best is not None}")
+                    # Step 10: consume a pending "fire" command. One
+                    # burst, no aim and no enemy-in-range gate — the
+                    # user pressed Fire on purpose. It still obeys the
+                    # gate above (a paused / dead / knocked bot holds
+                    # the command until it resumes) and it sends
+                    # nothing when no weapon has been picked up yet.
+                    if fire_now[0]:
+                        fire_now[0] = False
+                        if brain.best_weapon() is None:
+                            _log(f"{tag} [CMD] fire: no weapon yet — "
+                                 "nothing sent (no cmd 111 weapon pickup seen)")
+                        else:
+                            sent = await _send_fire_burst(
+                                loop, sock, remote, udp_key_b, ru_layout,
+                                rel_oid, brain, now_t)
+                            _log(f"{tag} [CMD] fire: burst "
+                                 f"{'sent' if sent else 'FAILED'} "
+                                 f"weapon={brain.weapon} ammo={brain.ammo}")
                 except asyncio.CancelledError:
                     return
                 except Exception as e:
@@ -4885,6 +5053,23 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     seen_match_state = True
                     squad_lifecycle.seen(account_id, time.monotonic())
                     report_in_match_once()
+            elif cmd == CMD_PICKUP:
+                # Step 10: the server telling a client about a pickup.
+                # Body is 3 varints (player_id, unique_id, item_id) —
+                # the game.parse_pickup / tools.parse_pickup layout.
+                # Only the bot's own pickups are recorded, exactly
+                # like toolsudp.on_pickup; a weapon item becomes the
+                # held weapon. This is the ONLY way the BR worker ever
+                # learns a weapon id — nothing here is invented. The
+                # user's live capture received 29 cmd 111 packets.
+                try:
+                    _pp, _q = _rd_varint(content, 0)
+                    _pu, _q = _rd_varint(content, _q)
+                    _pi, _q = _rd_varint(content, _q)
+                    if brain.on_pickup(_pp, _pu, _pi) and _pi <= WEAPON_ITEM_MAX:
+                        _log(f"{tag} picked up weapon unique={_pu} item={_pi}")
+                except (IndexError, ValueError):
+                    pass
             pt = await nggl_classify(frame)
             if pt == "HELLO" and ack_state in ("waiting_for_hello_reply", "ack_sent_waiting"):
                 _, response = await nggl_reply_for(frame, udp_key_b, match_code, ack_style="short")

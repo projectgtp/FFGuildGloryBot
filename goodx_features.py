@@ -79,7 +79,9 @@ SECTIONS = [
          "start_fire / build_stop_fire) in parallel mode; "
          "toolsudp.py ActiveSession.fire_burst fires when an enemy "
          "is in reach in the CS solo session. The BR squad worker "
-         "does NOT auto-fire (no weapon/fire path in play_game_idle)."),
+         "does NOT auto-fire — since Step 10 it has a manual Fire "
+         "button instead (one burst per press, weapon learned from "
+         "real cmd 111 pickups)."),
         ("Clash Squad start", IN_CODE,
          "Squad CS Bot v3: homer_player/skilluse.py main() — game_mode 15 "
          "default, team-code squad join, play_game over UDP. Launch: "
@@ -216,19 +218,22 @@ SECTIONS = [
          "commands_squad_<id>.json (gojo_commands.py); the br_worker "
          "polls it once per second from its homer loop and deletes it "
          "after reading. Commands: pause, resume, cast_homer_now, "
-         "follow_leader. Tested here; phone test still needed."),
-        ("Kill enemy with a gun (shoot command)", TO_BUILD,
-         "Step 8 checked: no Fire button can be wired honestly. The "
-         "live BR squad worker (br_engine.play_game_idle) has no "
-         "weapon, inventory, ammo or fire send at all — a fire "
-         "command there would have to invent them. Fire DOES exist "
-         "as auto-fire in two other sessions: toolsudp.py "
-         "ActiveSession.fire_burst (cmd 104/105, fires when an enemy "
-         "is in reach) and ariyan_br_engine.py combat_revive_worker "
-         "(auto-fires every 3 s in parallel mode, game.build_start_"
-         "fire / build_stop_fire). Neither has a command entry "
-         "point. What is missing: a fire-capable BR worker session "
-         "or a command trigger into one of those loops."),
+         "follow_leader, and fire since Step 10. Tested here; phone test still needed."),
+        ("Kill enemy with a gun (shoot command)", IN_CODE,
+         "Step 10 wired it for real. The BR worker learns its weapon "
+         "only from real cmd 111 pickup packets (br_engine._BotBrain "
+         ".inventory / .weapon / .ammo, handler in play_game_idle), "
+         "and a dashboard \"fire\" command sends one burst: switch "
+         "weapon cmd 108, START_FIRE cmd 104, STOP_FIRE cmd 105 "
+         "(br_engine._send_fire_burst, bodies byte-identical to the "
+         "proven game.build_start_fire / build_stop_fire). Proof: the "
+         "user's live capture (pcap-ff-2026-12-09.md) has 188 sent "
+         "cmd 104/105 in 11 bursts and 29 received cmd 111 pickups. "
+         "No aim, no target selection. With no weapon picked up yet "
+         "nothing is sent. Honest limit: the fire body contents were "
+         "NOT decrypted (TEA key not in the capture), and the tick is "
+         "the worker's local elapsed-ms tick, not server-anchored — "
+         "a phone test is what proves the server accepts it."),
         ("Daily report", TO_BUILD,
          "No code"),
         ("Auto backup to GitHub", TO_BUILD,
@@ -273,14 +278,11 @@ NOTES = [
 # the br_worker polls it once per second from its homer loop
 # (br_engine.play_game_idle). "to_build" = no code exists yet.
 # Manual play (move / shoot, joystick / touch) is a later step: no
-# code. Step 8 checked for a Fire button and found none can be
-# wired honestly: the live BR squad worker (br_engine.play_game_idle)
-# has no weapon, inventory, ammo or fire send at all, and the two
-# real fire paths — homer_player/toolsudp.py ActiveSession.fire_burst
-# (cmd 104/105, auto, enemy in reach) and ariyan_br_engine.py
-# combat_revive_worker (auto-fire every 3 s in parallel mode) — have
-# no command entry point. A Fire button would be fake, so there is
-# none; "fire" is refused by the command endpoint with 400.
+# code. Step 8 checked for a Fire button and found none could be
+# wired honestly, because the BR worker had no weapon state. Step 10
+# supersedes that: the worker now learns its weapon from real cmd 111
+# pickup packets, so "fire" is a real command and the Hub has a Fire
+# button (one burst per press, no aim).
 TAKEOVER_ACTIONS = [
     ("Stop squad", "works",
      "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
@@ -304,16 +306,15 @@ TAKEOVER_ACTIONS = [
      "planner goes back to following the nearest teammate "
      "(brain.leader_pos). If no leader position is known yet, "
      "nothing changes."),
-    ("Kill enemy with a gun (shoot)", "to_build",
-     "Step 8 checked: no Fire button can be wired honestly. The "
-     "live BR squad worker (br_engine.play_game_idle) has no "
-     "weapon, inventory, ammo or fire send at all — a fire command "
-     "there would have to invent them. Fire DOES exist as "
-     "auto-fire in two other sessions (toolsudp.py fire_burst, "
-     "cmd 104/105, and ariyan_br_engine.py combat_revive_worker, "
-     "auto-fire every 3 s), but neither has a command entry point. "
-     "What is missing: a fire-capable BR worker session or a "
-     "command trigger into one of those loops."),
+    ("Kill enemy with a gun (shoot)", "works",
+     "Step 10: POST /api/client/task/{id}/command {\"command\": "
+     "\"fire\"} -> the worker fires one burst at the next homer-loop "
+     "tick (switch weapon cmd 108, START_FIRE cmd 104, STOP_FIRE cmd "
+     "105, br_engine._send_fire_burst). The weapon is the one the bot "
+     "picked up (real cmd 111 packets); with no weapon yet nothing is "
+     "sent. No aim, no target selection — it fires facing wherever "
+     "the bot faces. Phone test still needed to prove the server "
+     "accepts it."),
     ("Play manually (move / shoot)", "to_build",
      "Later step — joystick / touch control, no code yet."),
 ]
@@ -548,16 +549,15 @@ def render_features_html():
     )
     parts.append("<h2>Take over</h2>")
     parts.append(
-        "<p><strong>Stop squad, Pause, Cast Homer now, and Follow leader "
-        "work now</strong> — they call the real endpoints. The match "
+        "<p><strong>Stop squad, Pause, Cast Homer now, Follow leader, "
+        "and Fire now work now</strong> — they call the real endpoints. The match "
         "runs in a separate worker process (br_worker.py), and since "
         "Step 6 the dashboard reaches it through a command file "
         "(gojo_commands.py): the worker polls it once per second and "
-        "acts, then deletes it. Manual play (move / shoot) is a later "
-        "step. There is no Fire button (Step 8): the live BR worker "
-        "has no weapon or fire path, and the two real fire paths "
-        "(CS solo fire_burst, parallel auto-fire) are automatic "
-        "with no command entry — a button would be fake.</p>"
+        "acts, then deletes it. Fire sends one burst with the weapon "
+        "the bot picked up (Step 10); with no weapon yet nothing is "
+        "sent, and there is no aim. Manual play (move / shoot) is a later "
+        "step.</p>"
     )
     for name, state, proof in TAKEOVER_ACTIONS:
         if state == "works":
@@ -604,7 +604,8 @@ async function loadLive(){
         h+='<button onclick="sendCommand('+t.task_id+',\'pause\',this)" style="padding:8px 14px;font-size:15px">Pause</button> ';
         h+='<button onclick="sendCommand('+t.task_id+',\'resume\',this)" style="padding:8px 14px;font-size:15px">Resume</button> ';
         h+='<button onclick="sendCommand('+t.task_id+',\'cast_homer_now\',this)" style="padding:8px 14px;font-size:15px">Cast Homer now</button> ';
-        h+='<button onclick="sendCommand('+t.task_id+',\'follow_leader\',this)" style="padding:8px 14px;font-size:15px">Follow leader</button><br>';
+        h+='<button onclick="sendCommand('+t.task_id+',\'follow_leader\',this)" style="padding:8px 14px;font-size:15px">Follow leader</button> ';
+        h+='<button onclick="sendCommand('+t.task_id+',\'fire\',this)" style="padding:8px 14px;font-size:15px">Fire now</button><br>';
       });
     } else { h+='No squad is running right now.<br>'; }
     if(d.last_run_log){

@@ -439,12 +439,14 @@ def delete_task_route(task_id):
 def send_task_command(task_id):
     """Step 6 command channel: send one command into a running match.
 
-    Body: {"command": "pause" | "resume" | "cast_homer_now" | "follow_leader"}.
+    Body: {"command": "pause" | "resume" | "cast_homer_now" | "follow_leader" | "fire"}.
     Same auth + ownership checks as DELETE. The command is written to
     commands_squad_<task_id>.json; the br_worker polls it once per
     second from its homer loop and deletes it after reading. If the
     squad is not running, 409 — a file with no reader would sit
-    unread, so it is refused instead. No shoot command exists here.
+    unread, so it is refused instead. Step 10 added "fire" (one burst
+    with the weapon the bot picked up; nothing sent with no weapon).
+    "shoot" is still unknown and refused with 400.
     """
     import gojo_commands
 

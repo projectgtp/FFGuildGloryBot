@@ -6,12 +6,13 @@ Checks, all without running a match, a live server, or a login:
       unknown command dropped, drain deletes the file (at-most-once),
       clear_commands removes a pending file. All against a tmp dir,
       never the real project dir.
-  (b) TAKEOVER_ACTIONS: Stop squad, Pause run, Cast Homer skill now
-      and Follow leader are "works" now; Kill enemy with a gun and
-      Play manually stay "to_build" — and no shoot command exists in
-      the channel (gojo_commands.COMMANDS has no shoot entry).
+  (b) TAKEOVER_ACTIONS: Stop squad, Pause run, Cast Homer skill now,
+      Follow leader and Kill enemy with a gun are "works" now (Step 10
+      added Fire); Play manually stays "to_build" — and no shoot
+      command exists in the channel (gojo_commands.COMMANDS has no
+      shoot entry; the command is "fire").
   (c) Flask test_client: GET /features 200, contains the Take over
-      section and the four working buttons; unauthenticated POST
+      section and the five working buttons (Step 10 added Fire); unauthenticated POST
       /api/client/task/1/command returns 401; /api/features lists
       the command-channel entry as In code and the Lone Wolf menu
       entry as In code.
@@ -61,7 +62,7 @@ def test_invalid_command_and_squad_rejected(tmp_path):
     # No shoot command exists in the channel, by design.
     assert "shoot" not in gojo_commands.COMMANDS
     assert set(gojo_commands.COMMANDS) == {
-        "pause", "resume", "cast_homer_now", "follow_leader"}
+        "pause", "resume", "cast_homer_now", "follow_leader", "fire"}
 
 
 def test_corrupt_and_unknown_dropped(tmp_path):
@@ -82,9 +83,8 @@ def test_clear_commands(tmp_path):
 def test_four_takeover_actions_work():
     works = [n for n, s, _p in goodx_features.TAKEOVER_ACTIONS if s == "works"]
     assert works == ["Stop squad", "Pause run", "Cast Homer skill now",
-                     "Follow leader"]
+                     "Follow leader", "Kill enemy with a gun (shoot)"]
     by_name = {n: s for n, s, _p in goodx_features.TAKEOVER_ACTIONS}
-    assert by_name["Kill enemy with a gun (shoot)"] == "to_build"
     assert by_name["Play manually (move / shoot)"] == "to_build"
 
 

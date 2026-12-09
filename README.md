@@ -1164,3 +1164,79 @@ duplicate found and fixed: "Rank tracking" was listed twice
 (Guild & glory and Matches) — the Matches copy is removed, so
 the total is now 58. No live server was run, no match/account
 code was run, nothing was pushed.
+
+## Step 10 — REAL Fire command for the BR squad worker (2026-12-09)
+
+### The proof: the user's own live capture
+The user captured Free Fire on his phone with
+`su -c tcpdump -i any -w /sdcard/ff.pcap udp port 10017` while
+shooting in Training Ground, and sent `ff_7_183e.pcap` (765 KB).
+Decoded in `pcap-ff-2026-12-09.md`: 6,046 UDP packets, game server
+`199.182.238.122:10017`, framing matching the project's own
+`homer_player/ff_udp.py` exactly (msg_key 90–110, CRC7, mask
+`0xAC` / order SENDOPTION, CMD, ORDERID, LENGTH, FLAGS).
+**188 sent packets are cmd 104 START_FIRE / cmd 105 STOP_FIRE in
+11 bursts**, and 186 of 188 have TEA bodies of 24 B or 32 B —
+exactly the size the project's `build_start_fire` /
+`build_stop_fire` bodies pad to. The capture also received
+**29 cmd 111 pickup packets**, 107 cmd 170 buff packets and
+8 cmd 970 Moco mark packets — the user's Step 7 code exists on
+the wire too.
+
+### What was missing, and what is real now
+Step 8 found the BR worker (`br_engine.play_game_idle`) had no
+weapon, inventory, ammo or fire send — a Fire button would have
+had to invent a weapon id. Step 10 fills exactly that gap, and
+nothing else:
+- **Weapon learning (real):** `_BotBrain` now has `inventory`,
+  `weapon`, `ammo` (full clip 30, the toolsudp model), and the
+  network loop handles **cmd 111** — 3 varints
+  (player_id, unique_id, item_id), the `game.parse_pickup` /
+  `tools.parse_pickup` layout. Only the bot's own pickups are
+  recorded, exactly like `toolsudp.on_pickup`; a weapon item
+  (`item_id <= 200`) becomes the held weapon. This is the ONLY
+  way the worker ever learns a weapon id.
+- **Fire send (real):** `_send_fire_burst` sends the proven
+  ariyan sequence — switch weapon cmd 108, START_FIRE cmd 104,
+  STOP_FIRE cmd 105 with tick + 6 — through the same
+  `build_packet` path the Homer skill send already uses.
+  `_build_start_fire_body` / `_build_stop_fire_body` are
+  **byte-identical** to the proven `game.build_start_fire` /
+  `build_stop_fire` (checked by test).
+- **Command + button (real):** `"fire"` is a `gojo_commands`
+  command; the homer loop polls it once per second and fires one
+  burst at the next tick. The Hub Live Bot View has a **Fire now**
+  button (same endpoint/auth as Pause/Resume/Cast/Follow).
+  `"shoot"` is still unknown and refused with 400.
+
+### What is NOT built, and the honest limits
+- **No aim, no target selection.** The burst fires with the held
+  weapon, facing wherever the bot faces. It does not pick an enemy.
+- **No auto-fire in the BR worker.** Fire happens only when the
+  dashboard sends it. (Parallel mode and CS solo still auto-fire
+  on their own.)
+- **No weapon yet = no shot.** Until a cmd 111 weapon pickup is
+  seen, a fire command logs "no weapon yet" and sends nothing.
+  A paused / dead / knocked bot holds the command until it resumes,
+  like cast_homer_now.
+- **The fire body contents were NOT decrypted.** The TEA session
+  key is not in the capture, so no fire body was decrypted and
+  none is claimed — only cmd numbers, counts and body sizes are
+  proven. The tick is the worker's local elapsed-ms tick
+  (`brain.server_time_now`, the same source the movement bodies
+  already send), NOT a server-anchored tick — `server_time_ms`
+  is never set from a server packet in this worker.
+
+Status: **In code, never proven on phone.** Verified: `ast.parse`
+on the touched files — 0 failures; `pytest tests/test_fire.py`
+tests/test_takeover.py tests/test_commands.py tests/test_parse.py
+tests/test_proto.py tests/test_step9.py tests/test_user_code.py —
+**41 passed**; Flask test_client `GET /features` 200 (Fire now
+button present) and unauthenticated
+`POST /api/client/task/1/command` 401 on both dashboards (Flask
+and FastAPI, checked for `fire` and `pause`). Features total is now
+**58 — 7 Done, 33 In code, 2 Partial, 16 To build**. Phone test
+still needed: run a squad, pick up a weapon, press Fire now on
+the Hub, and check the worker log for the `[CMD] fire` line —
+then check in game whether a shot actually happened. No live
+server was run, no match/account code was run, nothing was pushed.

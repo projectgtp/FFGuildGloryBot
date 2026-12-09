@@ -1,11 +1,13 @@
-"""Step 5 (updated Step 6) — Live Takeover Controls.
+"""Step 5 (updated Step 6, Step 10) — Live Takeover Controls.
 
 Checks, all without running a match or a live server:
   (a) goodx_features.TAKEOVER_ACTIONS: Stop squad, Pause run,
-      Cast Homer skill now and Follow leader are "works" (Step 6
-      command channel); Kill enemy with a gun and Play manually
-      stay "to_build" — no shoot command is wired.
-  (b) A "Kill enemy with a gun (shoot)" entry exists and is To build.
+      Cast Homer skill now, Follow leader and Fire now are "works"
+      (Step 6 command channel, Step 10 fire wiring); Play manually
+      stays "to_build" — no shoot command is wired ("shoot" is
+      still unknown; the command is "fire").
+  (b) A "Kill enemy with a gun (shoot)" entry exists and is "works"
+      since Step 10.
   (c) Flask test_client: GET /features 200, contains the Take over
       section and the Stop squad label.
   (d) Unauthenticated control calls return 401: DELETE
@@ -27,19 +29,19 @@ import web_flask  # noqa: E402
 def test_only_stop_squad_works():
     works = [n for n, s, _p in goodx_features.TAKEOVER_ACTIONS if s == "works"]
     assert works == ["Stop squad", "Pause run", "Cast Homer skill now",
-                     "Follow leader"]
+                     "Follow leader", "Kill enemy with a gun (shoot)"]
     states = {s for _n, s, _p in goodx_features.TAKEOVER_ACTIONS}
     assert states == {"works", "to_build"}
 
 
 def test_kill_enemy_with_gun_is_to_build():
     by_name = {n: s for n, s, _p in goodx_features.TAKEOVER_ACTIONS}
-    assert by_name["Kill enemy with a gun (shoot)"] == "to_build"
+    assert by_name["Kill enemy with a gun (shoot)"] == "works"
     names = [n for _t, items in goodx_features.SECTIONS for n, _s, _p in items]
     assert "Kill enemy with a gun (shoot command)" in names
     status = {n: s for _t, items in goodx_features.SECTIONS
               for n, s, _p in items}
-    assert status["Kill enemy with a gun (shoot command)"] == "To build"
+    assert status["Kill enemy with a gun (shoot command)"] == "In code"
     assert status["Stop a running squad from the Hub"] == "In code"
 
 

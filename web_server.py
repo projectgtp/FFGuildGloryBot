@@ -414,7 +414,8 @@ def send_task_command(task_id: int, req: TaskCommandRequest, user: dict = Depend
     """Step 6 command channel — same route, auth and behaviour as the
     Flask version: writes one command file for the running squad's
     br_worker to poll (once per second). 409 when the squad is not
-    running; 400 for an unknown command. No shoot command exists."""
+    running; 400 for an unknown command. Step 10 added "fire" (one
+    burst with the weapon the bot picked up). "shoot" is still unknown."""
     import gojo_commands
 
     task = db.get_squad_task(task_id)

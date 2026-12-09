@@ -14,7 +14,7 @@ file is read and deleted by the worker, so each command is delivered
 at most once. Only the latest command is kept — writing a new one
 replaces a pending one.
 
-Commands (the only four the worker understands):
+Commands (the five the worker understands):
   pause          — life.gate.pause(): movement + skill sends stop.
                    The gate is the same one death/knock already use.
   resume         — life.gate.resume(): movement + skill sends resume.
@@ -31,32 +31,24 @@ Commands (the only four the worker understands):
                    (brain.leader_pos, already tracked). If no leader
                    position is known yet, nothing changes and the
                    worker logs that.
+  fire           — one fire burst at the next loop tick: switch weapon
+                   (cmd 108), START_FIRE (cmd 104), STOP_FIRE (cmd 105)
+                   — see br_engine._send_fire_burst. The weapon is the
+                   one the worker learned from real cmd 111 pickup
+                   packets; with no weapon picked up yet, nothing is
+                   sent and the worker logs that. No aim, no target
+                   selection: it fires facing wherever the bot faces.
+                   Step 10 (2026-12-09).
 
-NOT a command, by design — checked again in Step 8 (2026-12-09)
-before any Fire button was added, and the answer stayed no:
-- The live BR squad worker (br_engine.play_game_idle, run by
-  br_worker.py / squad_runner.py) has NO weapon, inventory, ammo
-  or fire send anywhere in it — grep finds no CMD_START_FIRE,
-  no build_start_fire, no weapon state. A "fire" command there
-  would have to invent a weapon, a tick and a send: guessing.
-- A fire packet DOES exist, twice, but neither is command-driven:
-  (a) homer_player/toolsudp.py ActiveSession.fire_burst, cmd
-  104/105, called automatically from act() when the CS solo
-  session is in PHASE_FIGHT and an enemy is in reach;
-  (b) ariyan_br_engine.py combat_revive_worker, which auto-fires
-  every 3 s (switch weapon from state.inventory, then
-  game.build_start_fire / build_stop_fire, cmd 104/105) in the
-  parallel-mode engine. Both fire on their own timers; neither
-  has a command entry point, and neither session is the BR
-  squad worker. So "fire" is NOT in COMMANDS, the Hub has no
-  Fire button, and the dashboard endpoint already refuses it
-  with 400 (unknown command) — see tests/test_fire.py.
-- What WOULD be needed for a real Fire button: a fire-capable
-  BR worker session (weapon state + a fire send inside
-  play_game_idle, built on the proven game.build_start_fire /
-  build_stop_fire builders) or a command trigger into the
-  toolsudp ActiveSession / ariyan combat loop. That is To build,
-  not built here.
+Step 8 (2026-12-09) checked for a Fire button and found none could
+be wired honestly — the BR worker then had no weapon, inventory,
+ammo or fire send — so "fire" stayed out of COMMANDS and the Hub
+had no Fire button. Step 10 supersedes that: the worker now learns
+its weapon from real cmd 111 pickup packets (the user's live
+capture received 29 of them, and 188 sent cmd 104/105 in 11 bursts
+proved the fire packet shape), so a "fire" command is real. What
+is still NOT built: auto-fire in the BR worker (fire only happens
+when the dashboard sends it), and any aim/target selection.
 
 Safety: squad numbers are validated (int, 1..1_000_000, same bounds
 as br_worker.py). Writes are atomic (tmp file + os.replace, mode
@@ -72,7 +64,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-COMMANDS = ("pause", "resume", "cast_homer_now", "follow_leader")
+COMMANDS = ("pause", "resume", "cast_homer_now", "follow_leader", "fire")
 
 _MIN_SQUAD = 1
 _MAX_SQUAD = 1_000_000
