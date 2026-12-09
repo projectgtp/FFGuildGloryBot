@@ -178,11 +178,11 @@ def test_features_list_step11():
     assert items["Auto backup (local)"][0] == "In code"
     assert items["Backup upload to GitHub"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 80  # Step 19 (2026-12-09): +1 In code (ZX pace profile)
+    assert summary["total"] == 81  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
     # Audit D (2026-12-09): token shop reclassified In code -> Partial —
     # its endpoints exist but no dashboard UI calls them, so it is not
     # a working dashboard feature. In code 46 -> 45, Partial 2 -> 3.
-    assert summary["counts"]["In code"] == 60  # Step 19 (2026-12-09): +1 In code (ZX pace profile)
+    assert summary["counts"]["In code"] == 61  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
     assert summary["counts"]["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert summary["counts"]["To build"] == 11  # (Hub CS launch left To build)
 

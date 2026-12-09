@@ -235,6 +235,24 @@ SECTIONS = [
          "glory is UNPROVEN until a phone run shows positive "
          "per-match deltas, concurrent stacking and ~5ms re-search "
          "were NOT taken. Never proven live."),
+        ("ZX MAX profile (glory volume)", IN_CODE,
+         "safe_mode.py + squad_runner.py + br_engine.py (Step 20): "
+         "GOODX_ZX_MAX=1 enables ZX MAX — 0s between matches, "
+         "10000 matches/day, same death (cmd 107) and 22s-idle ends "
+         "as ZX pace. Wins over ZX pace and fast mode when more "
+         "than one is on. The 2h run cap and the 3-active-squad "
+         "cap NEVER change. Overrides GOODX_ZX_MAX_PAUSE_S / "
+         "GOODX_ZX_MAX_DAILY_CAP, validated (bad values fall back "
+         "with a log line). Off by default. Hub launch checkbox + "
+         "rose 'ZX MAX' badge on squad cards. Glory per match is "
+         "now PROVEN (~100/bot/match, phone 2026-12-10), so volume "
+         "multiplies real glory. Honest limit: concurrent stacking "
+         "was investigated against the real ZX source and is NOT "
+         "cleanly possible in the current one-worker-per-squad "
+         "model (restructure documented in "
+         "step20-zx-max-NOTES.md); clean volume today is 3 squads "
+         "(12 bots). ZX MAX raises ban risk above every other "
+         "profile. Never proven live."),
         ("Roster-first team confirmation", IN_CODE,
          "br_engine.py (Step 16): on team invite frames the slave "
          "and master loops parse the server's team roster "

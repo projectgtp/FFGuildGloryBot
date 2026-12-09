@@ -2621,3 +2621,72 @@ Honest limits — read before running it.
   per match" and the in-game THIS WEEK before/after. Positive
   per-match deltas = speed pays; +0 with completions = short
   matches don't pay.
+
+## Step 20 — ZX MAX: glory volume (2026-12-10)
+
+Why: glory per match is now PROVEN. The 01:02 squad's bots showed
+92–123 THIS WEEK in-game on 2026-12-10 01:16 (~100 real server
+glory per bot per match), so volume is THE multiplier: every extra
+match is extra real glory. The user ordered glory above all else.
+
+What was built (`safe_mode.py`, `squad_runner.py`, `br_engine.py`,
+`web_flask.py`, `web_server.py`, `static/index.html`,
+`tests/test_step20_zx_max.py`, `step20-zx-max-NOTES.md`):
+- ZX MAX profile, opt-in via `GOODX_ZX_MAX=1` or the Hub "ZX MAX"
+  checkbox (rose badge): **0s pause** between matches
+  (`GOODX_ZX_MAX_PAUSE_S`, 0–60, bad values fall back to 0 with
+  one log line) and **10000 matches/day**
+  (`GOODX_ZX_MAX_DAILY_CAP`, 1000–100000, bad values fall back
+  to 10000 with one log line). True 0s re-queue: no lobby dwell,
+  no 1.2s breather.
+- Precedence: ZX MAX wins over ZX pace wins over fast mode.
+  Squad-start log line: `[Pace] ZX MAX ON — 0s, 10000/day...`.
+  Same fast ends as ZX pace: death (self cmd 107) ends that bot's
+  session, 22s UDP silence ends it — both exit 76 unconfirmed,
+  never counted as finished. Glory stays the honest live server
+  read + Step 16 per-match delta.
+- The 2h run cap and the 3-active-squad cap NEVER change.
+  `zx_max` is threaded through `execute_squad_pipeline`,
+  post-match dwell, BR-loop checks, the CS pipeline, and into
+  the br_worker via explicitly set `GOODX_ZX_MAX="1"/"0"` env
+  (new `br_worker_env()` helper, never inherited blindly).
+  `_validate_launch_request` now returns a 7-tuple (zx_max last);
+  Step 16/19 tests updated to the new shape.
+- Tests: `tests/test_step20_zx_max.py` (25 new). Full suite:
+  **659 passed, 0 failed**. Features: **81 total — 7 Done, 61 In
+  code, 2 Partial, 11 To build** (+1 In code: ZX MAX profile).
+
+Early re-queue / concurrent stacking — NOT shipped. Studied the
+real ZX engine (read-only, never copied/run): on match found it
+spawns `play_game` as a background task with its own UDP
+transport, leaves the team, sleeps 5ms, and re-forms immediately
+while the match runs. GOODx cannot do that shape cleanly: the
+runner is a sequential round loop (one br_worker subprocess, one
+exit code, one glory delta per round) and the worker awaits all
+match tasks in one gather with lobby TCPs held open by design.
+The exact restructure (detach UDP sets per match, close lobby
+TCPs at match start, worker stays alive reporting per-match
+outcomes, runner parses mid-run completion lines) plus the
+server kick/dedupe risk is written in full in
+`step20-zx-max-NOTES.md`. Clean volume today without
+restructure: 3 squads (12 bots) ≈ 1200 glory per match-round
+at ~100/bot/match.
+
+Honest limits — read before running it.
+- What is NOT proven is whether a death-ended or 22s-idle-ended
+  match pays the same ~100 — the per-match deltas will prove or
+  kill it on the phone. If death-ended matches pay +0, the fast
+  ends cost glory.
+- ZX MAX raises ban risk above every other profile (10000/day,
+  0s pause, death/22s ends). The 2h run cap and 3-squad cap are
+  the only brakes left.
+- NOT taken: concurrent stacking, fake glory, `verify=False`,
+  gateway login, random per-login devices.
+- Phone test (after push + pull): set `GOODX_ZX_MAX=1` or tick
+  the Hub checkbox, run 10 minutes, read the daily report
+  "Glory per match" and the in-game THIS WEEK before/after.
+  Compare matches/hour against a ZX-pace run — ZX MAX should
+  cycle visibly faster. Grep the squad log for
+  `ZX MAX: self cmd107 (death) ends this bot's session` and
+  `ZX MAX: 22s UDP silence`, and check whether death-ended
+  matches still show a positive delta.

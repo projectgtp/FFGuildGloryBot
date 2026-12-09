@@ -474,13 +474,146 @@ def _resolve_zx_pace(zx_pace):
     return zx_pace_enabled()
 
 
-def effective_daily_cap(fast_mode=None, zx_pace=None):
-    """Daily match cap in force: the ZX-pace cap (default 240) when
-    ZX pace is on, else the fast cap (default 24) when fast mode is
-    on, else the safe cap (default 8). A per-squad flag uses its cap
-    even when the env is off. ZX pace wins over fast mode — it is
-    the faster profile."""
+# --- ZX MAX profile (Step 20, 2026-12-10) ---------------------------
+# Glory is PROVEN (~100 real server glory per bot per match, phone
+# 2026-12-10 01:16), so volume is now THE multiplier: ZX MAX takes
+# ZX's speed to the limit the user ordered. GOODX_ZX_MAX=1 enables
+# it; default off — every safe behaviour is unchanged when unset/0.
+# ZX MAX defaults: 0s between matches, 10000 matches/day. The
+# run-length cap STAYS 2h (capped_hours, untouched) and the
+# 3-active-squad cap STAYS (db / web routes, untouched). ZX MAX
+# wins over ZX pace (Step 19) and fast mode (Step 16) when more
+# than one is on — it is the fastest profile. Overrides:
+# GOODX_ZX_MAX_PAUSE_S (0..60, 0 = no wait),
+# GOODX_ZX_MAX_DAILY_CAP (1000..100000). Validation — never
+# uncapped: an invalid pause falls back to 0s, an invalid cap to
+# 10000, each with one log line. Env is read through gojo_env
+# like fast mode / ZX pace. Concurrent stacking (early re-queue)
+# is NOT part of this profile: it needs a restructure of
+# squad_runner/br_worker/br_engine — see step20-zx-max-NOTES.md.
+ZX_MAX_ENV = "GOODX_ZX_MAX"
+ZX_MAX_PAUSE_ENV = "GOODX_ZX_MAX_PAUSE_S"
+ZX_MAX_CAP_ENV = "GOODX_ZX_MAX_DAILY_CAP"
+ZX_MAX_DEFAULT_PAUSE_S = 0
+ZX_MAX_DEFAULT_DAILY_CAP = 10000
+ZX_MAX_MIN_DAILY_CAP = 1000
+ZX_MAX_MAX_DAILY_CAP = 100000
+ZX_MAX_MAX_PAUSE_S = 60
+
+
+def _parse_zx_max_pause(raw):
+    """A ZX MAX pause (seconds) from env, or None when it is not a
+    finite number 0..ZX_MAX_MAX_PAUSE_S. 0 is valid (no wait) and
+    is the default — MAX re-queues immediately."""
+    if raw is None:
+        return None
+    try:
+        import math
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0 or value > ZX_MAX_MAX_PAUSE_S:
+        return None
+    return int(value)
+
+
+def _parse_zx_max_cap(raw):
+    """A ZX MAX daily cap from env, or None when it is not a finite
+    positive integer ZX_MAX_MIN_DAILY_CAP..ZX_MAX_MAX_DAILY_CAP."""
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if str(raw).strip() not in (str(value), f"+{value}"):
+        return None
+    if not ZX_MAX_MIN_DAILY_CAP <= value <= ZX_MAX_MAX_DAILY_CAP:
+        return None
+    return value
+
+
+def _zx_max_values():
+    """The ZX MAX pause (seconds) and daily cap parsed from the env
+    overrides, with validation + fallbacks. Independent of whether
+    ZX MAX is enabled, so a per-squad ZX MAX flag can use these
+    values even when GOODX_ZX_MAX is unset. Invalid values fall
+    back (pause -> 0s, cap -> 10000) with one log line each; a
+    missing override is just the ZX MAX default, no log line."""
+    pause_raw = os.environ.get(ZX_MAX_PAUSE_ENV)
+    if pause_raw is None or str(pause_raw).strip() == "":
+        pause = ZX_MAX_DEFAULT_PAUSE_S
+    else:
+        pause = _parse_zx_max_pause(pause_raw)
+        if pause is None:
+            logger.warning(
+                "GOODX_ZX_MAX_PAUSE_S=%r is not a number 0-%s — "
+                "falling back to %ss between matches (ZX MAX default)",
+                pause_raw, ZX_MAX_MAX_PAUSE_S, ZX_MAX_DEFAULT_PAUSE_S)
+            pause = ZX_MAX_DEFAULT_PAUSE_S
+    cap_raw = os.environ.get(ZX_MAX_CAP_ENV)
+    if cap_raw is None or str(cap_raw).strip() == "":
+        cap = ZX_MAX_DEFAULT_DAILY_CAP
+    else:
+        cap = _parse_zx_max_cap(cap_raw)
+        if cap is None:
+            logger.warning(
+                "GOODX_ZX_MAX_DAILY_CAP=%r is not a finite positive "
+                "integer %s-%s — falling back to %s matches/day "
+                "(ZX MAX default)", cap_raw, ZX_MAX_MIN_DAILY_CAP,
+                ZX_MAX_MAX_DAILY_CAP, ZX_MAX_DEFAULT_DAILY_CAP)
+            cap = ZX_MAX_DEFAULT_DAILY_CAP
+    return int(pause), int(cap)
+
+
+def zx_max_profile():
+    """The resolved ZX MAX profile.
+
+    Returns {"enabled", "pause_seconds", "daily_cap"} — the pause
+    and cap in force for a ZX MAX squad when enabled, else the safe
+    limits (pause from safe_mode.json, default 300s; cap from
+    safe_mode.json, default 8), so callers can use this one dict
+    either way. Invalid env values fall back (pause -> 0s, cap ->
+    10000) with exactly one log line each; a missing override is
+    just the ZX MAX default, no log line."""
     _ensure_dotenv()
+    limits = load_limits()
+    safe_pause = int(limits.get("pause_between_matches_sec",
+                                DEFAULT_LIMITS["pause_between_matches_sec"]))
+    safe_cap = int(limits.get("max_matches_per_day",
+                              DEFAULT_LIMITS["max_matches_per_day"]))
+    enabled = os.environ.get(ZX_MAX_ENV, "").strip().lower() \
+        in _FAST_TRUTHY
+    if not enabled:
+        return {"enabled": False, "pause_seconds": safe_pause,
+                "daily_cap": safe_cap}
+    pause, cap = _zx_max_values()
+    return {"enabled": True, "pause_seconds": int(pause),
+            "daily_cap": int(cap)}
+
+
+def zx_max_enabled():
+    """True only when GOODX_ZX_MAX enables the ZX MAX profile."""
+    return bool(zx_max_profile()["enabled"])
+
+
+def _resolve_zx_max(zx_max):
+    """A per-squad ZX MAX flag wins over env; None means 'read env'."""
+    if zx_max is not None:
+        return bool(zx_max)
+    return zx_max_enabled()
+
+
+def effective_daily_cap(fast_mode=None, zx_pace=None, zx_max=None):
+    """Daily match cap in force: the ZX MAX cap (default 10000)
+    when ZX MAX is on, else the ZX-pace cap (default 240) when ZX
+    pace is on, else the fast cap (default 24) when fast mode is
+    on, else the safe cap (default 8). A per-squad flag uses its cap
+    even when the env is off. ZX MAX wins over ZX pace wins over
+    fast mode — MAX is the fastest profile."""
+    _ensure_dotenv()
+    if _resolve_zx_max(zx_max):
+        return int(_zx_max_values()[1])
     if _resolve_zx_pace(zx_pace):
         return int(_zx_pace_values()[1])
     if _resolve_fast(fast_mode):
@@ -690,14 +823,16 @@ def reset_today_matches():
             "matches_today": 0}
 
 
-def can_start(fast_mode=None, zx_pace=None):
+def can_start(fast_mode=None, zx_pace=None, zx_max=None):
     """Launch gate. Returns (ok, reason). Safe mode off means
     'ok, safe mode off' — the 24h auto-stop still applies, that
     limit is not safe mode's. A recorded ban, a bot at the
     login-failure limit, or the daily match limit all refuse
     with the exact reason. fast_mode=True applies the fast daily
     cap (default 24) to the gate; zx_pace=True applies the ZX-pace
-    cap (default 240); None reads the env."""
+    cap (default 240); zx_max=True applies the ZX MAX cap (default
+    10000); None reads the env. ZX MAX wins over ZX pace wins over
+    fast mode."""
     limits = load_limits()
     if not limits.get("enabled"):
         return True, "safe mode off — launch gate not applied"
@@ -715,7 +850,8 @@ def can_start(fast_mode=None, zx_pace=None):
                            f"{count} times today (limit {max_fail}). "
                            f"A login failure does not prove a ban — "
                            f"check the account before running again.")
-    max_matches = effective_daily_cap(fast_mode=fast_mode, zx_pace=zx_pace)
+    max_matches = effective_daily_cap(
+        fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max)
     if int(usage["matches_finished"] or 0) >= max_matches:
         return False, (f"STOP: {usage['matches_finished']} matches "
                        f"already recorded today (limit {max_matches}).")
@@ -736,7 +872,7 @@ def capped_hours(requested_hours):
     return float(requested_hours), False
 
 
-def effective_pause_seconds(fast_mode=None, zx_pace=None):
+def effective_pause_seconds(fast_mode=None, zx_pace=None, zx_max=None):
     """Seconds to wait between matches (reliability audit
     2026-12-09): the configured pause when safe mode is enabled,
     else 0. The BR runner waits max(lobby dwell, this) after every
@@ -748,9 +884,15 @@ def effective_pause_seconds(fast_mode=None, zx_pace=None):
     log line (fast_profile). Step 19: ZX pace (per-squad flag,
     else GOODX_ZX_PACE env) returns the ZX-pace pause (default
     5s, GOODX_ZX_PACE_PAUSE_S override 0..60); an invalid ZX-pace
-    pause falls back to 5s with one log line. ZX pace wins over
-    fast mode. Safe mode off still leaves 0."""
+    pause falls back to 5s with one log line. Step 20: ZX MAX
+    (per-squad flag, else GOODX_ZX_MAX env) returns the ZX MAX
+    pause (default 0s, GOODX_ZX_MAX_PAUSE_S override 0..60); an
+    invalid ZX MAX pause falls back to 0s with one log line.
+    ZX MAX wins over ZX pace wins over fast mode. Safe mode off
+    still leaves 0."""
     _ensure_dotenv()
+    if _resolve_zx_max(zx_max):
+        return int(_zx_max_values()[0])
     if _resolve_zx_pace(zx_pace):
         return int(_zx_pace_values()[0])
     if _resolve_fast(fast_mode):
@@ -764,20 +906,22 @@ def effective_pause_seconds(fast_mode=None, zx_pace=None):
         return int(DEFAULT_LIMITS["pause_between_matches_sec"])
 
 
-def daily_limit_reached(fast_mode=None, zx_pace=None):
+def daily_limit_reached(fast_mode=None, zx_pace=None, zx_max=None):
     """True when safe mode is on and today's recorded finished
     matches hit the daily limit (reliability audit 2026-12-09).
     The runners check this mid-run and stop instead of playing
     past the limit. Never raises. Step 16: fast_mode=True checks
     against the fast daily cap (default 24); None reads env.
     Step 19: zx_pace=True checks against the ZX-pace cap
-    (default 240); ZX pace wins over fast mode."""
+    (default 240); ZX pace wins over fast mode. Step 20:
+    zx_max=True checks against the ZX MAX cap (default 10000);
+    ZX MAX wins over ZX pace wins over fast mode."""
     try:
         limits = load_limits()
         if not limits.get("enabled"):
             return False
         return matches_today() >= effective_daily_cap(
-            fast_mode=fast_mode, zx_pace=zx_pace)
+            fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max)
     except Exception:
         return False
 

@@ -4649,6 +4649,19 @@ def zx_pace_death_end_reason(zx_pace_on, cmd, is_self):
     return None
 
 
+def zx_max_death_end_reason(zx_max_on, cmd, is_self):
+    """End reason when a death frame arrives, else None.
+
+    Step 20 (ZX MAX): same rule as ZX pace — in ZX MAX a self
+    cmd107 (death) ends THAT bot's session. The reason is the
+    existing LOCAL_SQUAD_DEATH_REASON, so it stays exit 76
+    unconfirmed, never finished, and its Step 16 glory delta is
+    still recorded. Normal mode returns None."""
+    if zx_max_on and cmd == 107 and is_self:
+        return LOCAL_SQUAD_DEATH_REASON
+    return None
+
+
 async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, match_code,
                         account_id, player_region, client_version, tag="[?]",
                         account_jwt="", sleep_ms=0, squad_done=None, name="",
@@ -4656,7 +4669,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                         movement_position_start_delay_seconds=None,
                         movement_send_at_start=False, squad_lifecycle=None,
                         layout_source="unknown", match_deadline=None,
-                        login_jwt="", login_base_url="", zx_pace=None):
+                        login_jwt="", login_base_url="", zx_pace=None,
+                        zx_max=None):
     account_id = int(account_id)
     life = BrSessionLife(account_id)
     # Step 19: ZX pace for this session. An explicit flag wins;
@@ -4673,6 +4687,23 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
             zx_pace_on = False
     else:
         zx_pace_on = bool(zx_pace)
+    # Step 20: ZX MAX for this session. Same rule — an explicit
+    # flag wins; None reads GOODX_ZX_MAX from the env (the
+    # br_worker subprocess gets it from its parent). ZX MAX
+    # implies the same fast ends as ZX pace (death ends the bot's
+    # session, 22 s idle timeout): MAX is ZX pace, only faster
+    # between matches. fast_end_on drives both ends; pace_label
+    # says which profile the log line belongs to.
+    if zx_max is None:
+        try:
+            import safe_mode as _sm_mx
+            zx_max_on = bool(_sm_mx.zx_max_enabled())
+        except Exception:
+            zx_max_on = False
+    else:
+        zx_max_on = bool(zx_max)
+    fast_end_on = bool(zx_pace_on or zx_max_on)
+    pace_label = "ZX MAX" if zx_max_on else "ZX pace"
     if squad_lifecycle is None:
         # A direct single-session caller controls only this account. The squad
         # controller supplies one shared tracker for every authenticated member.
@@ -4974,10 +5005,11 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
         # engine ends a match after 22 s of UDP silence); every
         # other session keeps the 150 s bound. An idle end is
         # 'udp_inactive' either way — no new reason string, no
-        # counting change.
+        # counting change. Step 20: ZX MAX uses the same 22.0 s
+        # timeout (fast_end_on covers ZX pace OR ZX MAX).
         watch = BrEndWatch(
             handshake_started, layout_source=layout_source,
-            idle_seconds=(ZX_PACE_IDLE_SECONDS if zx_pace_on else None))
+            idle_seconds=(ZX_PACE_IDLE_SECONDS if fast_end_on else None))
         handshake_retry_at = handshake_started + UDP_HANDSHAKE_RETRY_SECONDS
         handshake_ack_packet = None
         local_closed = False
@@ -5273,8 +5305,8 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
             # Invalid/wrong-source traffic cannot keep an idle session alive.
             timeout_reason = watch.timeout_reason(mono_now, startup_sent=startup_sent)
             if timeout_reason is not None:
-                if zx_pace_on and timeout_reason == "udp_inactive":
-                    _log(f"[UDP {tag}] ZX pace: 22s UDP silence — ending session (idle timeout)", console=False)
+                if fast_end_on and timeout_reason == "udp_inactive":
+                    _log(f"[UDP {tag}] {pace_label}: 22s UDP silence — ending session (idle timeout)", console=False)
                 end_reason = timeout_reason
                 break
             if not startup_sent and mono_now - handshake_started > handshake_timeout:
@@ -5396,8 +5428,10 @@ async def play_game_idle(server_ip_port, prepare_packets, post_packet, udp_key, 
                     # match end) exactly as before. The end reason
                     # is the existing local-squad-death reason, so
                     # it stays exit 76 unconfirmed, never finished.
-                    if zx_pace_death_end_reason(zx_pace_on, cmd, True) is not None:
-                        _log(f"[UDP {tag}] ZX pace: self cmd107 (death) ends this bot's session", console=False)
+                    # Step 20: ZX MAX ends it the same way.
+                    if (zx_pace_death_end_reason(zx_pace_on, cmd, True) is not None
+                            or zx_max_death_end_reason(zx_max_on, cmd, True) is not None):
+                        _log(f"[UDP {tag}] {pace_label}: self cmd107 (death) ends this bot's session", console=False)
                         end_reason = LOCAL_SQUAD_DEATH_REASON
                         break
                 elif cmd in (139, 256):
@@ -5833,12 +5867,18 @@ async def _drain_squad_attempt(attempt, match_deadline):
     await _await_cleanup_safely(drain())
 
 
-async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, zx_pace=None):
+async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenticated=False, zx_pace=None, zx_max=None):
     """Run one attempt with a monotonic match-found deadline around all phases.
 
     Step 19: zx_pace=True runs this attempt under the ZX-pace
     profile (death ends a bot's session, 22 s idle timeout); False
-    forces normal behaviour; None reads GOODX_ZX_PACE from the env."""
+    forces normal behaviour; None reads GOODX_ZX_PACE from the env.
+    Step 20: zx_max=True runs it under the ZX MAX profile (same
+    fast ends as ZX pace, 0s pause and 10000/day handled by the
+    runner); False forces non-MAX behaviour; None reads
+    GOODX_ZX_MAX from the env. ZX MAX wins over ZX pace when both
+    are on."""
+
     match_deadline = BrMatchEndDeadline(BR_MATCH_END_FALLBACK_SECONDS)
 
     async def attempt_once():
@@ -5846,7 +5886,7 @@ async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenti
             return await _run_one_squad(
                 batch, region_hint=region_hint, match_mode=match_mode,
                 preauthenticated=preauthenticated, match_deadline=match_deadline,
-                zx_pace=zx_pace)
+                zx_pace=zx_pace, zx_max=zx_max)
         finally:
             # Close the clock at completion in this task, not later when the
             # caller happens to wake. Do not suppress an already-overdue timer.
@@ -5879,7 +5919,7 @@ async def run_one_squad(batch, region_hint=None, match_mode='BR', *, preauthenti
 
 
 async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
-                         preauthenticated=False, match_deadline, zx_pace=None):
+                         preauthenticated=False, match_deadline, zx_pace=None, zx_max=None):
     # Only the stdin-bridged worker supplies True: its login adapter just copies
     # records that the frontend already authenticated. Direct engine callers
     # retain the old 1.5-second spacing between actual login attempts.
@@ -6018,7 +6058,7 @@ async def _run_one_squad(batch, region_hint=None, match_mode='BR', *,
             thunder, post_packet = await nggl_build_match_startup_packets(join_token, udp_key, match_code, int(a['ingame_id']), real_match_id, server_ip=server_ip_port, region=a['region'], client_version=_PLAY_VERSION, client_version_code='2019118527', access_token=a['access_token'], mode_id=real_game_mode, map_id=real_map_id, ranked_loading=a.get('br_rank_loading'), match_mode_id=real_match_mode)
             if a.get('br_rank_loading') is not None:
                 print(f"  {a['tag']} compact BR-rank startup: cmd447 1060-byte split + cmd448; local build only")
-            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline, login_jwt=a.get('jwt', ''), login_base_url=a.get('server_url', ''), zx_pace=zx_pace)))
+            br_startups.append(((server_ip_port, [thunder], post_packet, udp_key, match_code, int(a['ingame_id']), a['region'], _PLAY_VERSION), dict(tag=a['tag'], account_jwt=join_token, sleep_ms=real_sleep_ms, squad_done=squad_done, name=a.get('name', '?'), squad_ids=squad_ids, squad_lifecycle=br_lifecycle, layout_source=r5.get('_local_layout_source', 'unknown'), movement_interval=movement_settings['interval'], movement_speed_scale=movement_settings['speed_scale'], movement_position_start_delay_seconds=movement_settings['position_start_delay_seconds'], match_deadline=match_deadline, login_jwt=a.get('jwt', ''), login_base_url=a.get('server_url', ''), zx_pace=zx_pace, zx_max=zx_max)))
         for args, kwargs in br_startups:
             udp_tasks.append(asyncio.create_task(play_game_idle(*args, **kwargs)))
         print('  Match Post')

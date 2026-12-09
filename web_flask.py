@@ -277,7 +277,21 @@ def _validate_launch_request(body):
             zx_pace = bool(raw_zx)
         else:
             zx_pace = False
-    return region, guild_id, guild_name, mode, fast_mode, zx_pace
+    # Step 20: per-launch ZX MAX flag. Same rule as fast_mode:
+    # absent means None and the GOODX_ZX_MAX env decides.
+    if "zx_max" not in body:
+        zx_max = None
+    else:
+        raw_mx = body.get("zx_max")
+        if isinstance(raw_mx, bool):
+            zx_max = raw_mx
+        elif isinstance(raw_mx, str):
+            zx_max = raw_mx.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(raw_mx, (int, float)):
+            zx_max = bool(raw_mx)
+        else:
+            zx_max = False
+    return region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max
 
 
 # --- Auth (same as web_server.py get_current_user / require_admin) ---
@@ -339,6 +353,8 @@ def _task_telemetry(tid):
         "fast_mode": bool(live_info.get("fast_mode")),
         # Step 19: the squad card's "ZX pace" badge reads this.
         "zx_pace": bool(live_info.get("zx_pace")),
+        # Step 20: the squad card's "ZX MAX" badge reads this.
+        "zx_max": bool(live_info.get("zx_max")),
         "uptime_seconds": int(time.time() - live_info.get("started_at", time.time())) if live_info else 0,
         "auto_stop_at": live_info.get("deadline_at"),
         "remaining_seconds": max(0, int(live_info.get("deadline_at", time.time()) - time.time())) if live_info else 0,
@@ -480,7 +496,7 @@ def client_status():
 @app.post("/api/client/launch-squad")
 def launch_squad():
     user = get_current_user()
-    region, guild_id, guild_name, mode, fast_mode, zx_pace = _validate_launch_request(_body())
+    region, guild_id, guild_name, mode, fast_mode, zx_pace, zx_max = _validate_launch_request(_body())
     # Step 15: a CS launch is refused HERE, before any task is created
     # or token deducted, when the real CS runner cannot run (fewer
     # than 4 accounts in homer_player/accounts.json, or no
@@ -496,7 +512,7 @@ def launch_squad():
     try:
         import safe_mode
         _gate_ok, _gate_why = safe_mode.can_start(
-            fast_mode=fast_mode, zx_pace=zx_pace)
+            fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max)
         if not _gate_ok:
             raise ApiError(400, _gate_why)
     except ApiError:
@@ -530,22 +546,27 @@ def launch_squad():
         raise ApiError(500, f"Failed to create squad task: {str(e)}")
     schedule(squad_runner.execute_squad_pipeline(task["id"],
                                                  fast_mode=fast_mode,
-                                                 zx_pace=zx_pace))
+                                                 zx_pace=zx_pace,
+                                                 zx_max=zx_max))
     try:
         import safe_mode as _sm_resp
         _effective_fast = bool(fast_mode) if fast_mode is not None \
             else _sm_resp.fast_mode_enabled()
         _effective_zx = bool(zx_pace) if zx_pace is not None \
             else _sm_resp.zx_pace_enabled()
+        _effective_mx = bool(zx_max) if zx_max is not None \
+            else _sm_resp.zx_max_enabled()
     except Exception:
         _effective_fast = bool(fast_mode)
         _effective_zx = bool(zx_pace)
+        _effective_mx = bool(zx_max)
     return jsonify({
         "status": "ok",
         "message": "Squad verified & launched successfully! 1 token deducted.",
         "task": task,
         "fast_mode": _effective_fast,
         "zx_pace": _effective_zx,
+        "zx_max": _effective_mx,
     })
 
 

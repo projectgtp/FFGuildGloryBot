@@ -167,7 +167,7 @@ def test_features_list_fire_as_in_code():
                      for _n, s, _p in items)
     assert counts["Done"] == 7
     # Audit D (2026-12-09): token shop reclassified In code -> Partial.
-    assert counts["In code"] == 60  # Step 19 (2026-12-09): +1 In code (ZX pace profile)
+    assert counts["In code"] == 61  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
     assert counts["Partial"] == 2  # Like count read reclassified Partial -> In code (fix-all 2026-12-09)
     assert counts["To build"] == 11  # Step 15: Hub CS launch left To build
 
@@ -188,7 +188,7 @@ def test_features_page_has_fire_button():
               for sec in data["sections"] for f in sec["features"]}
     assert status["Auto-fire (parallel mode + CS solo)"] == "In code"
     assert status["Kill enemy with a gun (shoot command)"] == "In code"
-    assert data["total"] == 80  # Step 19 (2026-12-09): +1 In code (ZX pace profile)
+    assert data["total"] == 81  # Step 20 (2026-12-10): +1 In code (ZX MAX profile)
 
 
 def test_command_endpoint_still_requires_login():

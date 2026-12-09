@@ -189,14 +189,41 @@ def is_cs_match_finished(line):
     return "MATCH #" in line and " finished " in line
 
 
-def post_match_dwell_seconds(fast_mode=None, zx_pace=None):
+def br_worker_env(zx_pace, zx_max):
+    """Env for the br_worker subprocess: the squad's resolved pace
+    flags are set explicitly, "1" or "0", never inherited blindly
+    — an unchecked Hub box must turn the child's ZX pace / ZX MAX
+    off even when the env says on. The engine inside the child
+    reads GOODX_ZX_PACE / GOODX_ZX_MAX when its zx_pace / zx_max
+    argument is None, which is how the worker gets them
+    (br_worker passes no pace flags)."""
+    env = dict(os.environ)
+    env["GOODX_ZX_PACE"] = "1" if zx_pace else "0"
+    env["GOODX_ZX_MAX"] = "1" if zx_max else "0"
+    return env
+
+
+def post_match_dwell_seconds(fast_mode=None, zx_pace=None, zx_max=None):
     """Seconds to hold between matches (reliability audit
     2026-12-09): the longer of the squad-lifecycle lobby dwell and
     safe mode's pause between matches. Safe mode off (or unset)
     leaves the lifecycle dwell alone. Step 16: fast_mode=True (or
     GOODX_FAST_MODE env when None) uses the fast pause (60s). Step
     19: zx_pace=True (or GOODX_ZX_PACE env when None) uses the
-    ZX-pace pause (5s); ZX pace wins over fast mode."""
+    ZX-pace pause (5s); ZX pace wins over fast mode. Step 20:
+    zx_max=True (or GOODX_ZX_MAX env when None) returns 0 — MAX
+    skips the lobby dwell too, so the squad re-queues immediately
+    (the next round still re-opens lobby sessions and holds in the
+    lobby before team create inside the worker; the dwell sleep
+    itself checks nothing, it is only a pause). ZX MAX wins over
+    ZX pace wins over fast mode."""
+    try:
+        import safe_mode as _sm
+        if _sm._resolve_zx_max(zx_max):
+            return 0
+    except Exception:
+        if zx_max:
+            return 0
     try:
         import squad_lifecycle as _lc
         dwell = _lc.post_match_lobby_seconds()
@@ -205,7 +232,7 @@ def post_match_dwell_seconds(fast_mode=None, zx_pace=None):
     try:
         import safe_mode as _sm
         dwell = max(dwell, _sm.effective_pause_seconds(
-            fast_mode=fast_mode, zx_pace=zx_pace))
+            fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max))
     except Exception:
         pass
     return dwell
@@ -465,7 +492,7 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
 
 async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                            squad_deadline, stop_seconds=None,
-                           fast_mode=None, zx_pace=None):
+                           fast_mode=None, zx_pace=None, zx_max=None):
     """Clash Squad (mode 15) via the real Squad CS Bot — Step 15.
 
     Runs homer_player/skilluse.py ("Squad CS Bot — FINAL v3") as a
@@ -516,11 +543,12 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
     # matches is passed to the CS runner (--pause-between-matches);
     # before this fix CS re-queued after its own 10-20s no matter
     # what the pause setting said. Step 16: a fast squad passes
-    # the fast pause (60s).
+    # the fast pause (60s). Step 20: a ZX MAX squad passes the
+    # ZX MAX pause (0s).
     try:
         import safe_mode as _sm_pause
         _cs_pause = _sm_pause.effective_pause_seconds(
-            fast_mode=fast_mode, zx_pace=zx_pace)
+            fast_mode=fast_mode, zx_pace=zx_pace, zx_max=zx_max)
     except Exception:
         _cs_pause = 0
     cmd = [sys.executable, "-u"] + cs_launch.cs_command(
@@ -606,7 +634,8 @@ async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
                 try:
                     import safe_mode as _sm2
                     if _sm2.daily_limit_reached(
-                            fast_mode=fast_mode, zx_pace=zx_pace):
+                            fast_mode=fast_mode, zx_pace=zx_pace,
+                            zx_max=zx_max):
                         limit_reached = True
                         await _terminate_running_worker(task_id)
                         break
@@ -717,7 +746,7 @@ async def _heartbeat_loop(task_id: int):
         pass
 
 
-async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
+async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None, zx_max=None):
     """Full real asynchronous squad workflow.
 
     fast_mode (Step 16): True runs this squad under the fast-cycle
@@ -734,7 +763,18 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
     ends on death and on 22s of UDP silence); False forces the
     non-ZX-pace profile; None reads GOODX_ZX_PACE from the env.
     ZX pace wins over fast mode. The 2h run-length cap and the
-    3-active-squad cap are unchanged by ZX pace too."""
+    3-active-squad cap are unchanged by ZX pace too.
+
+    zx_max (Step 20): True runs this squad under the ZX MAX
+    profile (0s between matches — the lobby dwell is skipped too
+    — 10000 matches/day; a bot's session ends on death and on 22s
+    of UDP silence, same fast ends as ZX pace); False forces the
+    non-MAX profile; None reads GOODX_ZX_MAX from the env. ZX MAX
+    wins over ZX pace wins over fast mode. The 2h run-length cap
+    and the 3-active-squad cap are unchanged by ZX MAX too.
+    Concurrent stacking (early re-queue) is NOT in this profile:
+    it needs a restructure of squad_runner/br_worker/br_engine —
+    see step20-zx-max-NOTES.md. Sequential MAX is what ships."""
     task = db.get_squad_task(task_id)
     if not task:
         return
@@ -811,6 +851,17 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
     except Exception:
         _zx_pace = bool(zx_pace) if zx_pace is not None else False
 
+    # Step 20: resolve this squad's ZX MAX profile once, at
+    # launch — same rule (explicit flag wins, else the env).
+    # ZX MAX wins over ZX pace wins over fast mode for pause
+    # and cap.
+    try:
+        import safe_mode as _sm_mx
+        _zx_max = _sm_mx.zx_max_enabled() \
+            if zx_max is None else bool(zx_max)
+    except Exception:
+        _zx_max = bool(zx_max) if zx_max is not None else False
+
     TELEMETRY["running_tasks"][task_id] = {
         "task_id": task_id,
         "region": region,
@@ -828,13 +879,38 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
         # (per-launch flag wins, else GOODX_ZX_PACE env). The Hub
         # reads this for the squad card's "ZX pace" badge.
         "zx_pace": bool(_zx_pace),
+        # Step 20: the ZX MAX profile resolved once at launch
+        # (per-launch flag wins, else GOODX_ZX_MAX env). The Hub
+        # reads this for the squad card's "ZX MAX" badge.
+        "zx_max": bool(_zx_max),
         "accounts": [],
         "last_log": "Initializing squad..."
     }
 
-    # Step 19: say the pace plainly, once, at squad start — pace,
-    # pause, cap. Only when ZX pace is on.
-    if _zx_pace:
+    # Step 20: say the pace plainly, once, at squad start — pace,
+    # pause, cap. Only the winning profile logs: ZX MAX first,
+    # else ZX pace. (When MAX is on, the ZX-pace line stays
+    # silent so the log never claims two paces at once.)
+    if _zx_max:
+        try:
+            import safe_mode as _sm_pace
+            _pace_pause = _sm_pace.effective_pause_seconds(
+                fast_mode=_fast_mode, zx_pace=_zx_pace, zx_max=True)
+            _pace_cap = _sm_pace.effective_daily_cap(
+                fast_mode=_fast_mode, zx_pace=_zx_pace, zx_max=True)
+            db.update_squad_task(
+                task_id, status="running",
+                log_message=(
+                    f"[Pace] ZX MAX ON — {_pace_pause}s between matches, "
+                    f"up to {_pace_cap} matches/day. Run cap 2h and "
+                    "3-squad cap unchanged. Glory stays a real server "
+                    "read; a death/22s-idle end counts as played for "
+                    "the glory delta, not as finished. Sequential "
+                    "matches only — no concurrent stacking in this "
+                    "build (see step20-zx-max-NOTES.md)."))
+        except Exception:
+            pass
+    elif _zx_pace:
         try:
             import safe_mode as _sm_pace
             _pace_pause = _sm_pace.effective_pause_seconds(
@@ -876,7 +952,7 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
             await _run_cs_pipeline(
                 task_id, region, guild_id, guild_name, squad_deadline,
                 stop_seconds=stop_seconds, fast_mode=_fast_mode,
-                zx_pace=_zx_pace)
+                zx_pace=_zx_pace, zx_max=_zx_max)
             return
 
         # ══════════════════════════════════════════════════════════
@@ -1089,7 +1165,8 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
             try:
                 import safe_mode as _sm_lim
                 if _sm_lim.daily_limit_reached(
-                        fast_mode=_fast_mode, zx_pace=_zx_pace):
+                        fast_mode=_fast_mode, zx_pace=_zx_pace,
+                        zx_max=_zx_max):
                     db.update_squad_task(
                         task_id,
                         status="completed",
@@ -1419,8 +1496,11 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
                 # value is always set, "1" or "0", never inherited
                 # blindly — an unchecked Hub box must turn the
                 # child's ZX pace off even when the env says on.
-                _worker_env = dict(os.environ)
-                _worker_env["GOODX_ZX_PACE"] = "1" if _zx_pace else "0"
+                # Step 20: same rule for the ZX MAX flag
+                # (GOODX_ZX_MAX) — the engine reads it when its
+                # zx_max argument is None, which is how the worker
+                # gets it (br_worker passes no pace flags).
+                _worker_env = br_worker_env(_zx_pace, _zx_max)
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-u", str(worker_file),
                     cwd=str(ROOT),
@@ -1611,12 +1691,16 @@ async def execute_squad_pipeline(task_id: int, fast_mode=None, zx_pace=None):
             # up to 5 minutes between matches instead of 5 seconds.
             if match_ran:
                 _dwell = post_match_dwell_seconds(
-                    fast_mode=_fast_mode, zx_pace=_zx_pace)
+                    fast_mode=_fast_mode, zx_pace=_zx_pace, zx_max=_zx_max)
                 if _dwell > 0:
                     db.update_squad_task(
                         task_id, status="running",
                         log_message=f"[Lobby] Match ended — holding in lobby {_dwell}s before next round...")
                     await asyncio.sleep(_dwell)
+                elif _zx_max:
+                    # Step 20: ZX MAX has a true 0s pause — no
+                    # 1.2s breather either; re-queue immediately.
+                    pass
                 else:
                     await asyncio.sleep(1.2)
             else:
