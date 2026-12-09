@@ -161,6 +161,16 @@ SECTIONS = [
          "Works here"),
         ("GOODx Hub Features page", IN_CODE,
          "This page — in code, needs a phone check"),
+        ("Stop a running squad from the Hub", IN_CODE,
+         "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
+         "terminates the br_worker subprocess, refunds the token if "
+         "stopped early. Tested here; phone test still needed."),
+        ("Kill enemy with a gun (shoot command)", TO_BUILD,
+         "No shoot/fire-weapon packet exists in the project — grep finds "
+         "only the Homer skill attack (cmd 248, br_engine.py) and "
+         "message-id names. The bot cannot be told to shoot a gun. "
+         "Homer skill is cast automatically by the engine when an enemy "
+         "is in range; there is no dashboard button for it yet either."),
         ("Daily report", TO_BUILD,
          "No code"),
         ("Auto backup to GitHub", TO_BUILD,
@@ -178,24 +188,49 @@ NOTES = [
     "homer_player/homer_worker.py run() cannot run: anugl_match_engine.py "
     "was deleted, so the CS worker transport is missing — the Squad CS Bot "
     "(skilluse.py) is the only CS runner.",
+    "Control channel: the dashboard cannot send commands into a running "
+    "match. The match runs in a separate br_worker.py subprocess; its "
+    "stdin pipe is closed after the payload is sent, and "
+    "squad_runner.TELEMETRY stores only the process handle — no skill, "
+    "pause, or follow handle exists. Only terminating the process "
+    "(Stop squad) is reachable from the Hub.",
 ]
 
 # --- Live Bot View: take over ---
 # What the user can do to a running bot from the Hub page.
 # "works" = a real API endpoint exists today (DELETE /api/client/task/{id}).
-# "to_build" = code may exist in the match engine, but there is no API
-# endpoint, so it is shown as a plain label — never as a working button.
-# Manual play (move / shoot, joystick / touch) is a later step: no code.
+# "to_build" = the in-engine code exists, but the dashboard cannot reach
+# it — the match runs in a separate br_worker.py subprocess, its stdin
+# pipe is closed after the payload is sent, and squad_runner.TELEMETRY
+# stores only the process handle. So each is shown as a plain label —
+# never as a working button. Manual play (move / shoot, joystick /
+# touch) is a later step: no code. And there is NO shoot/fire-weapon
+# packet anywhere in the project, so no "kill enemy with a gun" button
+# can be built from existing code at all.
 TAKEOVER_ACTIONS = [
     ("Stop squad", "works",
-     "DELETE /api/client/task/{id} — terminates the worker, refunds the "
-     "token if the squad was stopped early. Needs login."),
+     "DELETE /api/client/task/{id} -> squad_runner.delete_squad() — "
+     "terminates the br_worker subprocess, refunds the token if the "
+     "squad was stopped early. Needs login."),
     ("Pause run", "to_build",
-     "Pause logic exists in the match engine (br_lifecycle), no API endpoint yet."),
+     "GameplayGate.pause() in br_lifecycle.py pauses only inside the "
+     "br_worker subprocess — the dashboard has no handle to it and no "
+     "command channel to the worker. Freezing the process (SIGSTOP) "
+     "would drop the bots from the match, so it is not used."),
     ("Cast Homer skill now", "to_build",
-     "Skill packets exist in br_engine.py, no API endpoint yet."),
+     "br_engine._send_active_skill() cmd 248 and "
+     "_send_homer_skill_packets() need the live UDP socket, session "
+     "key and enemy position — all inside the br_worker subprocess. "
+     "The dashboard cannot reach them; there is no command channel. "
+     "The engine already casts Homer automatically when an enemy is "
+     "in range."),
     ("Follow leader", "to_build",
-     "Quick-chat follow exists in the match engine, no API endpoint yet."),
+     "Quick-chat follow is receive-only (br_engine._decode_quick_chat, "
+     "CHAT_FOLLOW_TRIGGERS 1,2 in br_shared.py) — the bot follows when "
+     "the leader sends quick chat. No dashboard send path exists."),
+    ("Kill enemy with a gun (shoot)", "to_build",
+     "No shoot/fire-weapon packet exists in the project. The only "
+     "attack is the Homer skill, cast automatically by the engine."),
     ("Play manually (move / shoot)", "to_build",
      "Later step — joystick / touch control, no code yet."),
 ]
@@ -421,7 +456,11 @@ def render_features_html():
     parts.append(
         "<p>Only <strong>Stop squad</strong> works now — it calls the real "
         "stop endpoint. Everything else is labelled To build, never a "
-        "working button. Manual play (move / shoot) is a later step.</p>"
+        "working button. Why only Stop: the match runs in a separate "
+        "worker process (br_worker.py) and the dashboard has no command "
+        "channel into it — it can only kill that process. Manual play "
+        "(move / shoot) is a later step, and there is no shoot/fire-weapon "
+        "packet in the project, so no gun-kill button can be built.</p>"
     )
     for name, state, proof in TAKEOVER_ACTIONS:
         if state == "works":

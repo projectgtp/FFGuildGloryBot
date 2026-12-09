@@ -833,3 +833,67 @@ server was run, no match/account code was run, nothing was
 pushed. Phone test still needed: put a pool account in
 `like_pool.json`, pick menu option 8, run the equip workflow,
 and check the account in game to see if anything changed.
+
+## Live Takeover Controls (2026-12-09, step 5)
+
+The user asked: can we control the bot and kill an enemy, like a
+command? The honest answer, checked against the code: control yes,
+kill with a gun no.
+
+**What works now — one button:**
+- **Stop squad** — the Hub's Live Bot View has a Stop button per
+  running task. It calls the real `DELETE /api/client/task/{id}`
+  (Flask and FastAPI, login required) →
+  `squad_runner.delete_squad()` → terminates the `br_worker`
+  subprocess, refunds the token if the squad was stopped early.
+  That is the only control the dashboard can reach.
+
+**Why only Stop works — the control channel does not exist:**
+The match runs in a separate `br_worker.py` subprocess. Its stdin
+pipe is closed after the one payload line is sent, and
+`squad_runner.TELEMETRY` stores only the process handle — no skill,
+pause, or follow handle exists. So the dashboard has no way to
+send a command into a running match. It can only kill the process.
+
+**To build, never as working buttons:**
+- **Pause run** — `GameplayGate.pause()` in `br_lifecycle.py`
+  pauses only inside the worker subprocess; the dashboard has no
+  handle to it. Freezing the process (SIGSTOP) would drop the bots
+  from the match, so it is not used.
+- **Cast Homer skill now** — `br_engine._send_active_skill()`
+  cmd 248 and `_send_homer_skill_packets()` need the live UDP
+  socket, session key and enemy position, all inside the worker
+  subprocess. The engine already casts Homer automatically when
+  an enemy is in range (`[HOMER] ATTACK` in the worker log).
+- **Follow leader** — quick-chat follow is receive-only
+  (`br_engine._decode_quick_chat`, `CHAT_FOLLOW_TRIGGERS` 1,2 in
+  `br_shared.py`): the bot follows when the leader sends quick
+  chat. No dashboard send path exists.
+- **Kill enemy with a gun (shoot)** — **no code at all.** No
+  shoot/fire-weapon packet exists in the project. A grep finds
+  only the Homer skill attack (cmd 248) and message-id names.
+  The bot cannot be told to shoot a gun. This is listed on the
+  Features page as To build, with the reason.
+- **Play manually (move / shoot)** — later step, joystick /
+  touch control, no code yet.
+
+**What a real control channel would need (future step, not built
+here):** the worker would have to poll a command file or socket
+for orders (pause / skill / follow) and the dashboard would have
+to write to it, with the worker's loop checking it between
+packets. That touches the proven BR loop, so it is not done in
+this step — it needs its own build and phone test.
+
+Status: **In code, never proven on phone.** The Features page
+now lists 51 features: 7 Done, 23 In code, 2 Partial, 19 To
+build. Verified: `ast.parse` on `goodx_features.py`,
+`web_flask.py`, `web_server.py`, `tests/test_takeover.py` — 0
+failures; Flask test_client `GET /features` 200 (Take over
+section, Stop squad, "no shoot/fire-weapon", "no command
+channel"); unauthenticated `DELETE /api/client/task/1` and
+`GET /api/client/status` both 401; `pytest
+tests/test_takeover.py` — 5 passed. No new endpoint was added
+in this step, so no new auth surface exists. No live server was
+run, no match/account code was run, nothing was pushed. Phone
+test still needed: open the Features page while a squad runs
+and try Stop squad.
