@@ -657,32 +657,72 @@ def render_features_html():
     parts.append("<title>GOODx Hub — Features</title>")
     parts.append("<style>")
     parts.append(
-        "body{font-family:system-ui,-apple-system,sans-serif;margin:0 auto;"
-        "max-width:720px;padding:16px;line-height:1.5}"
-        "h1{font-size:22px;margin:8px 0}h2{font-size:18px;margin:24px 0 8px}"
-        "p{margin:6px 0}.card{border:1px solid #8883;border-radius:12px;"
-        "padding:12px;margin:10px 0}"
+        ":root{--bg:#0a0e16;--surface:#121826;--surface2:#162032;--border:#232e45;"
+        "--text:#e8edf5;--muted:#9aa7bd;--green:#34d399;--blue:#818cf8;"
+        "--amber:#fbbf24;--grey:#64748b}"
+        "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;"
+        "margin:0 auto;max-width:760px;padding:20px 16px 48px;line-height:1.55;"
+        "background:radial-gradient(900px 400px at 80% -10%,rgba(99,102,241,.14),"
+        "transparent 60%),radial-gradient(700px 320px at 0% -10%,"
+        "rgba(16,185,129,.10),transparent 55%),var(--bg);color:var(--text)}"
+        "header.top{display:flex;align-items:center;gap:12px;margin:6px 0 4px}"
+        ".logo{width:44px;height:44px;border-radius:12px;display:flex;"
+        "align-items:center;justify-content:center;font-weight:800;font-size:20px;"
+        "color:#fff;background:linear-gradient(135deg,#10b981,#6366f1);flex:none}"
+        "h1{font-size:24px;margin:0;letter-spacing:-.02em}"
+        ".sub{color:var(--muted);font-size:13px;margin:2px 0 0}"
+        "h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;"
+        "border-bottom:1px solid var(--border);letter-spacing:-.01em}"
+        "p{margin:8px 0;color:var(--muted)}p strong{color:var(--text)}"
+        ".stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}"
+        ".stat{background:linear-gradient(180deg,#131a2a,#101725);"
+        "border:1px solid var(--border);border-radius:14px;padding:12px 10px;"
+        "text-align:center}"
+        ".stat b{display:block;font-size:22px;line-height:1.1}"
+        ".stat span{font-size:11px;color:var(--muted);font-weight:600;"
+        "text-transform:uppercase;letter-spacing:.04em}"
+        ".card{background:linear-gradient(180deg,#131a2a,#101725);"
+        "border:1px solid var(--border);border-radius:14px;padding:14px;"
+        "margin:10px 0;box-shadow:0 8px 24px -14px rgba(0,0,0,.7)}"
+        ".card small{color:var(--muted);line-height:1.5;display:block;margin-top:4px}"
         ".badge{display:inline-block;min-width:74px;text-align:center;"
-        "padding:4px 10px;border-radius:999px;font-weight:700;font-size:13px;"
-        "border:1px solid currentColor}"
-        ".done{color:#15803d}.incode{color:#1d4ed8}.partial{color:#b45309}"
-        ".tobuild{color:#6b7280}"
-        "a{color:#1d4ed8}ul{padding-left:20px}"
-        "@media (prefers-color-scheme: dark){"
-        "body{background:#111827;color:#f9fafb}a{color:#93c5fd}}"
+        "padding:4px 10px;border-radius:999px;font-weight:700;font-size:12px}"
+        ".done{color:#052e16;background:#34d399}.incode{color:#1e1b4b;"
+        "background:#a5b4fc}.partial{color:#451a03;background:#fbbf24}"
+        ".tobuild{color:#e8edf5;background:#334155}"
+        "a{color:#a5b4fc}ul{padding-left:20px;color:var(--muted)}"
+        "code{background:#1a2334;padding:2px 6px;border-radius:6px;font-size:12px}"
+        "button{padding:10px 14px;font-size:14px;font-weight:700;border:0;"
+        "border-radius:10px;background:#6366f1;color:#fff;margin:4px 4px 4px 0;"
+        "cursor:pointer}button:hover{filter:brightness(1.1)}"
+        "button:disabled{opacity:.6;cursor:default}"
+        "footer{margin-top:36px;padding-top:14px;border-top:1px solid var(--border);"
+        "color:var(--muted);font-size:12px;text-align:center}"
+        "@media (max-width:520px){.stats{grid-template-columns:repeat(2,1fr)}}"
     )
     parts.append("</style></head><body>")
     parts.append("<p><a href=\"/\">&larr; Back to GOODx dashboard</a></p>")
-    parts.append("<h1>GOODx Hub &mdash; Features</h1>")
+    parts.append(
+        "<header class=\"top\"><div class=\"logo\">G</div><div>"
+        "<h1>GOODx Hub &mdash; Features</h1>"
+        "<p class=\"sub\">Automated Guild Glory Platform &middot; v2.0 OB55</p>"
+        "</div></header>"
+    )
     parts.append(
         "<p>Every Free Fire feature, and what GOODx can do with it. "
         "Open from Termux with <code>python main.py --web</code>, "
         "then <code>http://localhost:8000/features</code> in Chrome.</p>"
     )
     parts.append(
-        "<p><strong>{total} features:</strong> "
-        "{done} Done &middot; {incode} In code &middot; "
-        "{partial} Partial &middot; {tobuild} To build</p>".format(
+        "<div class=\"stats\">"
+        "<div class=\"stat\"><b>{total}</b><span>Features</span></div>"
+        "<div class=\"stat\"><b style=\"color:#34d399\">{done}</b><span>Done</span></div>"
+        "<div class=\"stat\"><b style=\"color:#818cf8\">{incode}</b><span>In code</span></div>"
+        "<div class=\"stat\"><b style=\"color:#fbbf24\">{partial}</b><span>Partial</span></div>"
+        "</div>"
+        "<p>{tobuild} To build &middot; Done = proven on the phone. "
+        "In code = code exists, never proven live. "
+        "Partial = half there. To build = no code yet.</p>".format(
             total=summary["total"],
             done=counts[DONE],
             incode=counts[IN_CODE],
@@ -806,6 +846,8 @@ loadLive();setInterval(loadLive,10000);
         for note in NOTES:
             parts.append("<li>{}</li>".format(_esc(note)))
         parts.append("</ul>")
-    parts.append("<p><a href=\"/\">&larr; Back to GOODx dashboard</a></p>")
+    parts.append("<footer>GOODx SQUAD OS v2.0 &middot; OB55 &middot; "
+        "4-bot squads &middot; Homer skill 5506 &middot; 24/7 matchmaker<br>"
+        "<a href=\"/\">&larr; Back to GOODx dashboard</a></footer>")
     parts.append("</body></html>")
     return "".join(parts)

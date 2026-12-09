@@ -1461,3 +1461,29 @@ lobby, holding 5s", "Team 4/4", after a match "Lobby check — Team
 4/4" + "Glory check — …", and whether any "Lobby TCP closed by
 server" line appears (that proves or kills the presence
 hypothesis).
+
+## Hub professional redesign (2026-12-09)
+
+The user said the web UI was "normal" and wanted it professional. The Hub
+(`static/index.html`, served by both dashboards) and the Features page
+(`goodx_features.py`) were redesigned — CSS/theme only, no logic changed:
+
+- Dark professional theme: deep navy background with subtle emerald/indigo
+  glow, dark surfaces, consistent borders, and a gradient GOODx logo.
+- Header: GOODx SQUAD OS branding with the "Automated Guild Glory Platform"
+  subtitle, version badge, and a product footer (v2.0 OB55, 4-bot squads,
+  Homer skill 5506, 24/7 matchmaker).
+- Cards, tables, inputs, buttons, and modals all restyled to match;
+  mobile-first (phone screen first, then desktop) — the header wraps and
+  the nav tabs scroll on a small screen.
+- Features page: brand header, four stat cards (Features / Done / In code /
+  Partial), filled status badges, styled takeover buttons, footer.
+- Nothing was removed or faked: every button keeps its exact endpoint call
+  (launch, takeover Stop/Pause/Cast Homer/Follow leader/Fire now, coupons,
+  admin, telemetry). Auth is still Login only — registration stays closed,
+  no Create Account tab. No API route, auth rule, or token rule changed.
+
+Verified: Flask test_client GET / 200, GET /features 200, POST register
+still 403, unauthenticated POST /command still 401; full suite 152 passed.
+Phone check still needed: open the Hub on the phone and confirm the dark
+theme, header, and footer look right in Chrome.
