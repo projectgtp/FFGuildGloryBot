@@ -51,7 +51,14 @@ SECTIONS = [
         ("Guild join", DONE,
          "All 4 in ANIMEHUN (3092262952)"),
         ("Live glory read", DONE,
-         "704 total, ticker green on phone"),
+         "704 total read live once, ticker green on phone — but the "
+         "ticker then froze at 428 across Rounds 1-3 on 2026-12-09 "
+         "while the in-game weekly rose (S2QH92 413, 7A5FE5 321, "
+         "J4SO5Y 291, EPMXQ7 107): refresh failures were silent and "
+         "no refresh was triggered on match end. Fixed: post-match "
+         "refresh (squad_runner), round-change refresh + stale "
+         "marker in the ticker (termux_runner, glory_live). Phone "
+         "test pending — the ticker must move after a match."),
         ("Glory history / chart", IN_CODE,
          "glory_history.py (Step 9): per-day, per-bot snapshots from "
          "the live reader, in glory_history.json — one entry per date. "

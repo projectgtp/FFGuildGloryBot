@@ -248,6 +248,7 @@ async def _stop_squad(task_id, runner):
 async def _monitor(task_id, runner):
     last_log = None
     last_refresh = 0.0
+    last_round = 0
     while True:
         task = db.get_squad_task(task_id) or {}
         info = squad_runner.TELEMETRY.get("running_tasks", {}).get(task_id) or {}
@@ -258,16 +259,32 @@ async def _monitor(task_id, runner):
 
         # Live glory: refresh in the background every 60s, show the
         # cached number in green. Never blocks the ticker.
+        # Glory ticker fix (2026-12-09): the ticker froze at 428
+        # across Rounds 1-3. Two changes: a refresh is also
+        # triggered when the round number increases (a match just
+        # ended - the squad runner also triggers one on its Match
+        # Done path), and a total whose last refresh failed or is
+        # old is shown as stale, never as fresh.
         if glory_live is not None:
             now = time.time()
-            if now - last_refresh >= 60:
+            round_no = info.get("round", 0) or 0
+            if round_no != last_round:
+                last_round = round_no
+                if round_no:
+                    last_refresh = now
+                    guild_id = task.get("guild_id") or _guild_default()
+                    asyncio.create_task(glory_live.refresh(str(guild_id)))
+            elif now - last_refresh >= 60:
                 last_refresh = now
                 guild_id = task.get("guild_id") or _guild_default()
                 asyncio.create_task(glory_live.refresh(str(guild_id)))
-            total = glory_live.get_total()
+            fmt_total = getattr(glory_live, "format_total", None)
+            glory_txt = fmt_total() if callable(fmt_total) else (
+                f"{glory_live.get_total()}"
+                if glory_live.get_total() is not None else "--")
         else:
-            total = None
-        glory_txt = f"\033[92m{total}\033[0m" if total is not None else "--"
+            glory_txt = "--"
+        glory_txt = f"\033[92m{glory_txt}\033[0m" if glory_txt != "--" else "--"
 
         deadline = info.get("deadline_at")
         if not deadline:

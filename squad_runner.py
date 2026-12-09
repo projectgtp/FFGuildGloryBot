@@ -63,6 +63,35 @@ def _format_duration(seconds):
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def _trigger_post_match_glory_refresh(guild_id):
+    """Schedule a fresh live glory read after a match ends, so the
+    ticker shows the new server total instead of the pre-match one
+    (glory ticker fix 2026-12-09: the ticker froze at 428 across
+    Rounds 1-3 because nothing ever refreshed on match end).
+
+    Fire-and-forget: the refresh runs in the background and never
+    blocks the 1.2s re-join, and never raises into the match loop.
+    Returns the task, or None when no loop is running / refresh
+    could not be scheduled. The match's own glory is still NOT
+    measured from worker stdout (audit C7) - the refresh reads the
+    server (GetClanMainPageInfo) and the ticker shows what it
+    returns, nothing invented.
+    """
+    try:
+        import glory_live
+    except Exception:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    try:
+        return loop.create_task(
+            glory_live.refresh_and_snapshot(str(guild_id)))
+    except Exception:
+        return None
+
+
 async def _terminate_running_worker(task_id):
     """Running br_worker subprocess ko gracefully terminate/kill karo."""
     info = TELEMETRY.get("running_tasks", {}).get(task_id) or {}
@@ -591,8 +620,14 @@ async def execute_squad_pipeline(task_id: int):
                 db.update_squad_task(
                     task_id,
                     status="running",
-                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Glory not measured — no server-parsed value exists. Re-joining online lobby in 1.2s..."
+                    log_message=f"[24/7 Fast] Match #{match_round} Done (exit code {rc}). Live glory refresh triggered — ticker will show the fresh server total. Re-joining online lobby in 1.2s..."
                 )
+                # Glory ticker fix (2026-12-09): the ticker froze at 428
+                # because no refresh was ever triggered on match end.
+                # The match's own glory is still not measured from
+                # worker stdout (audit C7); this refresh reads the
+                # server, and the ticker shows what it returns.
+                _trigger_post_match_glory_refresh(guild_id)
 
             except Exception as e:
                 cached_authenticated = None

@@ -1343,3 +1343,51 @@ Status: **In code, never proven on phone.** Verified: `ast.parse` on the touched
 ## Auth page fix — Login only (2026-12-09)
 
 User report from the phone: "Create new account not available, Only admin". He was right — `POST /api/auth/register` returns 403 "Registration is closed" by design (audit H6), but `static/index.html` still showed a "Create Account" tab and a "Create New Account" title, so the page promised what the server refuses. Fixed in `static/index.html` only: the Create Account tab is gone, the page shows Sign In only with the plain note "Registration is closed — only the admin account can sign in", and the JS no longer has a register mode or a register fetch (the failed-login prompt offering to create an account is gone too). Registration stays closed; the server 403 and the `ALLOW_PUBLIC_REGISTER` default are unchanged. Both dashboards serve the same `static/index.html`, so the fix covers Flask and FastAPI. Verified: Flask test_client `GET /` 200 with no Create Account tab/title and no register fetch, `POST /api/auth/register` still 403; new `tests/test_auth_page.py`, 2 passed.
+
+## Glory ticker fix — post-match refresh + stale marker (2026-12-09)
+
+User report from the phone, live screenshots 16:41–16:49: the Termux
+ticker showed "Glory: 428" unchanged across Rounds 1, 2 and 3, while
+the in-game guild screen showed the bots' weekly glory much higher
+(S2QH92 413, 7A5FE5 321, J4SO5Y 291, EPMXQ7 107). The server HAS the
+glory; the runner never re-read it after a match.
+
+Three causes, all in the reader/ticker, none in gameplay:
+1. **Silent failure.** `glory_live.refresh()` swallowed every failure
+   and the ticker kept showing the last good total with no hint it
+   was stale. Now every attempt is recorded (`last_error`,
+   `last_attempt_ts`) and `get_status()` / `format_total()` mark a
+   stale total as "428 (stale)".
+2. **A hung refresh jammed the lock.** `refresh()` held `_LOCK`
+   while awaiting `_fetch`, and the login inside `_fetch` has no
+   timeout, so one hung login froze every later refresh forever.
+   Now the fetch runs under `asyncio.wait_for` (45s), so the lock
+   is always released.
+3. **No refresh on match end.** The only trigger was the monitor's
+   60s cadence, and the "Match Done" path just logged "Glory not
+   measured — no server-parsed value exists" and re-joined in 1.2s.
+   Now `squad_runner` schedules `glory_live.refresh_and_snapshot()`
+   on the Match Done path (fire-and-forget, never blocks the re-join)
+   and the monitor also refreshes when the round number increases.
+   The log line now says the live refresh was triggered.
+
+Honest limit (unchanged): the total is the sum of type-1 events in
+the GetClanMainPageInfo response, which carries a bounded
+recent-events list — so the sum can plateau while the in-game weekly
+total keeps growing. The GuildInfo totalActivity / weeklyActivity
+field numbers in infoClan_pb2 are UNVERIFIED guesses (the wire dump
+proved the old GuildInfo numbers wrong), so the total was NOT
+switched to them. If the ticker still plateaus after a match while
+the in-game weekly rises, the event window is the cause, and the
+next step is a members-based total from /GetClanMembers. No glory
+number is ever invented: a failed read keeps the old total and
+marks it stale; a match's own glory is still never measured from
+worker stdout (audit C7).
+
+Status: **In code, never proven on phone.** Verified: `ast.parse`
+on the touched files — 0 failures; new `tests/test_glory_refresh.py`
+(passed). No live server was run, no match/account code was run,
+nothing was pushed. Phone test still needed: run a squad, finish a
+match, and watch the ticker — it must show a fresh total (or
+"428 (stale)" if the read failed), not the same number across
+rounds.

@@ -7,18 +7,57 @@ login (JWT) is cached too - it is only redone when a fetch fails.
 
 Nothing here ever raises: on any failure the ticker keeps the last
 known number (or "--" if none was ever read).
+
+Glory ticker fix (2026-12-09, phone proof): the ticker froze at
+428 across Rounds 1-3 while the in-game guild screen showed the
+bots' weekly glory much higher (S2QH92 413, 7A5FE5 321, J4SO5Y 291,
+EPMXQ7 107). Three causes, all fixed here or in the callers:
+  1. Silent failure: refresh() swallowed every failure and the
+     ticker showed the last good total with no hint it was stale.
+     Now every attempt is recorded (last_error, last_attempt_ts)
+     and get_status()/format_total() mark a stale total as such.
+  2. Hung refresh jams the lock: refresh() held _LOCK while
+     awaiting _fetch, and the login inside _fetch has no timeout,
+     so one hung login froze every later refresh forever (the
+     lock check returns early). Now _fetch runs under
+     asyncio.wait_for (REFRESH_TIMEOUT), so the lock is always
+     released and the next refresh can run.
+  3. No refresh on match end: the only trigger was the monitor's
+     60s cadence. squad_runner now schedules a post-match refresh
+     (refresh_and_snapshot) on the "Match Done" path, and the
+     monitor triggers one when the round number increases.
+Honest limit (unchanged): the total is the sum of type-1 events
+in the GetClanMainPageInfo response. That response carries a
+bounded recent-events list, so the sum can plateau while the
+in-game weekly total keeps growing (old events fall out of the
+window as new ones arrive). The GuildInfo totalActivity /
+weeklyActivity field numbers in infoClan_pb2 are UNVERIFIED
+guesses (the wire dump proved the old GuildInfo numbers wrong),
+so the total is NOT switched to them - that would be guessing.
+If the ticker still plateaus after a match while the in-game
+weekly rises, the event window is the cause, and the next step
+is a members-based total from /GetClanMembers.
 """
 
 import asyncio
 import time
 
+from gojo_logging import get_logger
+
 import glory_read as _gr
 import probe_clan_glory as _p
 
-_CACHE = {"ts": 0.0, "total": None, "per_bot": {}, "guild": None}
+logger = get_logger(__name__)
+
+_CACHE = {"ts": 0.0, "total": None, "per_bot": {}, "guild": None,
+          "last_attempt_ts": 0.0, "last_error": None}
 _AUTH = {"jwt": None, "base_url": None}
 _LOCK = asyncio.Lock()
 TTL = 60.0
+REFRESH_TIMEOUT = 45.0
+# A total older than this, or one whose last refresh attempt failed
+# after the last good read, is shown as stale, never as fresh.
+STALE_AFTER = 180.0
 
 
 async def _fetch(guild_id):
@@ -63,20 +102,55 @@ async def _fetch(guild_id):
     return None
 
 
-async def refresh(guild_id):
-    """Background refresh: updates the cache, never raises."""
+async def refresh(guild_id, timeout=None):
+    """Background refresh: updates the cache, never raises.
+
+    A hung login/fetch can no longer jam the lock: the fetch runs
+    under asyncio.wait_for, so the lock is always released and the
+    next refresh can run. Failures are recorded (last_error) instead
+    of swallowed silently; the old total is kept, marked stale.
+    """
     if _LOCK.locked():
         return
     async with _LOCK:
+        _CACHE["last_attempt_ts"] = time.time()
         try:
-            got = await _fetch(str(guild_id))
-        except Exception:
+            got = await asyncio.wait_for(
+                _fetch(str(guild_id)),
+                timeout=REFRESH_TIMEOUT if timeout is None else timeout)
+        except asyncio.TimeoutError:
+            _CACHE["last_error"] = "refresh timed out"
+            logger.debug("glory refresh timed out for guild %s", guild_id)
+            return
+        except Exception as exc:  # never raise into the ticker
+            _CACHE["last_error"] = f"{type(exc).__name__}"
+            logger.debug("glory refresh failed for guild %s: %s",
+                         guild_id, type(exc).__name__)
             return
         if got is None:
+            _CACHE["last_error"] = "live read returned nothing"
+            logger.debug("glory refresh returned nothing for guild %s",
+                         guild_id)
             return
         total, per_bot = got
         _CACHE.update({"ts": time.time(), "total": total,
-                       "per_bot": per_bot, "guild": str(guild_id)})
+                       "per_bot": per_bot, "guild": str(guild_id),
+                       "last_error": None})
+        logger.debug("glory refreshed: total %s for guild %s",
+                     total, guild_id)
+
+
+async def refresh_and_snapshot(guild_id):
+    """Post-match refresh: fresh server read, then save the day's
+    snapshot (glory_history). Best-effort, never raises. Called
+    from the squad runner's "Match Done" path so the ticker shows
+    the new total instead of the pre-match one."""
+    await refresh(guild_id)
+    try:
+        import glory_history
+        glory_history.record_snapshot(str(guild_id))
+    except Exception:
+        pass
 
 
 def get_total():
@@ -87,3 +161,40 @@ def get_total():
 def get_per_bot():
     """Last known per-bot glory map (account id -> glory)."""
     return dict(_CACHE.get("per_bot") or {})
+
+
+def get_status():
+    """Cache status for the ticker: total, age, stale flag, error.
+
+    stale is True when no total was ever read, when the last
+    refresh attempt failed after the last good read, or when the
+    last good read is older than STALE_AFTER. A stale total is
+    still the last real server number - it is never a guess - it
+    is just old, and the ticker says so.
+    """
+    total = _CACHE.get("total")
+    ts = _CACHE.get("ts") or 0.0
+    last_attempt = _CACHE.get("last_attempt_ts") or 0.0
+    last_error = _CACHE.get("last_error")
+    age = max(0.0, time.time() - ts) if ts else None
+    stale = (
+        total is None
+        or last_error is not None
+        or (age is not None and age > STALE_AFTER)
+        or (ts == 0.0 and last_attempt > 0.0)
+    )
+    return {"total": total, "per_bot": dict(_CACHE.get("per_bot") or {}),
+            "guild": _CACHE.get("guild"), "age_seconds": age,
+            "stale": bool(stale), "last_error": last_error}
+
+
+def format_total():
+    """Ticker text: '428', '428 (stale)', or '--' when nothing was
+    ever read. A stale total is the last real server number, shown
+    as old - never a guessed number."""
+    status = get_status()
+    if status["total"] is None:
+        return "--"
+    if status["stale"]:
+        return f"{status['total']} (stale)"
+    return str(status["total"])
