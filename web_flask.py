@@ -40,6 +40,10 @@ import db
 import squad_runner
 from gojo_logging import get_logger
 
+# GOODx Hub Features page — one shared list (goodx_features.py),
+# so Flask and FastAPI never drift apart.
+import goodx_features
+
 logger = get_logger(__name__)
 
 # Live glory reader is optional (same as in termux_runner.py).
@@ -267,6 +271,29 @@ def index_page():
         return send_from_directory(str(STATIC_DIR), "index.html")
     return "<h1>GOJO SQUAD OS - Static index.html not found</h1>", 200, \
         {"Content-Type": "text/html"}
+
+
+# --- GOODx Hub Features page ---
+# Public page (no login): it only lists what GOODx can do, no accounts,
+# no tokens, no secrets. Same data as the FastAPI version.
+@app.get("/features")
+def features_page():
+    return Response(goodx_features.render_features_html(), mimetype="text/html")
+
+
+@app.get("/api/features")
+def features_api():
+    return jsonify(goodx_features.features_as_dict())
+
+
+# --- Live Bot View: what the bot is doing right now ---
+# Public aggregate only: telemetry counts, last glory read, redacted
+# last-run log tail. No accounts, no tokens, no UIDs. No video feed
+# exists, so none is claimed. Glory is read-only here (no refresh:
+# a refresh logs in with a bot account, that stays behind login).
+@app.get("/api/live")
+def live_api():
+    return jsonify(goodx_features.live_snapshot_as_dict())
 
 
 # --- 1. AUTH ROUTES ---
