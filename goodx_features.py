@@ -42,8 +42,10 @@ SECTIONS = [
          "Login check in code, never run as a check"),
         ("Make fresh tokens (44)", IN_CODE,
          "18 made, rest stopped by the user"),
-        ("Rename a bot", PARTIAL,
-         "Name is set at creation only (gen_nickname / major_register in br_engine.py). No rename for an existing account."),
+        ("Rename existing account", TO_BUILD,
+         "No code — name is set at creation only (gen_nickname / "
+         "major_register in gojox_gen.py and br_engine.py "
+         "create_one_account). Menu option 8 says so plainly."),
     ]),
     ("Guild & glory", [
         ("Guild join", DONE,
@@ -83,9 +85,12 @@ SECTIONS = [
         ("Lone Wolf launch from Hub", TO_BUILD,
          "No LW runner to launch; the Hub cannot launch what does not exist."),
         ("Create custom team", IN_CODE,
-         "nggl_create_team in br_engine.py"),
+         "nggl_create_team in br_engine.py — needs a live session's "
+         "key/iv, so no standalone menu launch (option 8 explains); "
+         "already used by Guild Glory and Clash Squad"),
         ("Join custom team by code", IN_CODE,
-         "br_join_team_pkt in br_engine.py — team-code join is how the proven 4-bot squad joins"),
+         "br_join_team_pkt in br_engine.py — team-code join is how the proven 4-bot squad joins; "
+         "standalone launch needs a live session's key/iv, so option 8 explains instead"),
         ("Match scheduler (run at a set time)", TO_BUILD,
          "No code"),
         ("Rank tracking", TO_BUILD,
@@ -115,15 +120,29 @@ SECTIONS = [
     ]),
     ("Dress up & social", [
         ("Dress up / loadout", IN_CODE,
-         "SelectPresetLoadout in equip.py — frozen packet, never proven live"),
+         "SelectPresetLoadout in equip.py — frozen packet, never proven live. "
+         "Runs only as part of the whole 9-step equip workflow, never alone."),
+        ("Dress-up & equip workflow (menu option 8)", IN_CODE,
+         "dressup_cli.py equip -> equip.run_equip_workflow() — all 9 steps at "
+         "once (sign-in rewards, store, newbie roles, loadout, avatar award, "
+         "head pic, emote, activity rewards, banner). JWT from a saved pool "
+         "account, never printed. Never proven live."),
         ("Choose avatar / head pic", IN_CODE,
-         "ChooseHeadPic in equip.py — frozen packet, never proven live"),
+         "ChooseHeadPic in equip.py — frozen packet, never proven live. "
+         "Part of the equip workflow only, no separate call."),
         ("Choose banner", IN_CODE,
-         "ChooseBanner in equip.py — frozen packet, never proven live"),
+         "ChooseBanner in equip.py — frozen packet, never proven live. "
+         "Part of the equip workflow only, no separate call."),
         ("Bio set at creation", IN_CODE,
          "upload_bio in gojox_gen.py sets GOODxVAMPIRE when a bot is made"),
+        ("Set bio (GOODxVAMPIRE, menu option 8)", IN_CODE,
+         "dressup_cli.py bio -> gojox_gen.upload_bio_to() with the pool "
+         "account's own server URL. Custom bio text is NOT possible: "
+         "upload_bio() ignores the text and always sets GOODxVAMPIRE. "
+         "Never proven live."),
         ("Emote via code", IN_CODE,
-         "ChooseEmote in equip.py — frozen packet, never proven live"),
+         "ChooseEmote in equip.py — frozen packet, never proven live. "
+         "Part of the equip workflow only, no separate call."),
         ("Chat via code", PARTIAL,
          "Quick chat receive only (RUDP_QUICK_CHAT in br_engine.py) — bots follow the leader. No free-text send from Termux."),
         ("Friend request confirm", IN_CODE,

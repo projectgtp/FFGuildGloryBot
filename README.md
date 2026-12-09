@@ -785,3 +785,51 @@ cannot launch what does not exist. Verified statically only
 (`ast.parse`, Flask test_client `GET /features` 200, menu
 draws under piped input). No live server was run, no
 match/account code was run, nothing was pushed.
+
+## Dress Up & Social (2026-12-09, step 4)
+
+Dress up, emote, bio, rename, and team code are now reachable from
+the menu — option 8. What is wired, and what is honestly not.
+The Features page now lists 49 features: 7 Done, 22 In code,
+2 Partial, 18 To build.
+
+    python main.py            # menu, pick 8
+
+**Wired for real:**
+- **Dress up & equip (all 9 steps)** — `dressup_cli.py equip` →
+  `equip.run_equip_workflow()`: ClaimFreshSigninRewards, GetStore,
+  GiveAccountNewbieRoles, SelectPresetLoadout (dress up),
+  ClaimAvatarProficiencyAward, ChooseHeadPic (avatar), ChooseEmote,
+  ClaimFreshActivityRewards, ChooseBanner. The JWT comes from a
+  saved pool account (`like_pool.json`); the token is never printed.
+- **Set bio to GOODxVAMPIRE** — `dressup_cli.py bio` →
+  `gojox_gen.upload_bio_to()` with the pool account's own server
+  URL (`/UpdateSocialBasicInfo`).
+
+**Honest limits, on purpose:**
+- The 9 equip steps **cannot be run separately** — `equip.py`
+  has one workflow function and no per-step entry. So the menu
+  offers the whole workflow, never a fake "Avatar only" button.
+- **Custom bio text is not possible** — `upload_bio()` ignores
+  the text it is given and always sets `_get_active_bio()`
+  (GOODxVAMPIRE). The menu says so.
+- **Rename an existing account: no code.** A bot's name is set
+  at creation only (`gen_nickname` / `major_register` in
+  `gojox_gen.py` and `br_engine.py create_one_account`). Option 8
+  says so instead of launching anything. The Features page now
+  lists "Rename existing account" as **To build**.
+- **Create / join a team by code: no standalone launch.** The
+  code exists (`br_engine.py nggl_create_team` /
+  `br_join_team_pkt`) but needs a live session's key/iv, which
+  the menu cannot safely get. It is already used by option 1
+  (Guild Glory) and option 6 (Clash Squad), where the squad's
+  live session supplies the keys. Option 8 says so.
+
+Status: **In code, never proven on phone.** The equip packets
+are frozen from 2026-12-08. Verified statically only
+(`ast.parse`, Flask test_client `GET /features` 200, menu draws
+under piped input and stops at the missing pool file). No live
+server was run, no match/account code was run, nothing was
+pushed. Phone test still needed: put a pool account in
+`like_pool.json`, pick menu option 8, run the equip workflow,
+and check the account in game to see if anything changed.

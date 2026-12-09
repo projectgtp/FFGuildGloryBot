@@ -14,6 +14,8 @@ Menu:
     5. Advanced (sub menu: bots & pool, check setup, dashboards)
     6. Clash Squad (4 bots, mode 15 — Squad CS Bot, unproven on phone)
     7. Lone Wolf (1 bot, mode 43 — start packet exists, no runner yet)
+    8. Dress Up & Social (equip workflow, bio — frozen packets,
+       unproven on phone)
     0. Exit
 
 Looks: uses Rich (colors, panels, lines) when installed
@@ -279,6 +281,85 @@ def _lone_wolf():
     _pause()
 
 
+def _dressup_submenu():
+    """Dress Up & Social — wires the real equip / bio code, nothing invented.
+
+    Honest limits, checked statically (2026-12-09, step 4):
+    - equip.py has ONE workflow: run_equip_workflow() runs all 9 steps
+      at once (sign-in rewards, store, newbie roles, loadout,
+      avatar award, head pic, emote, activity rewards, banner).
+      There is no per-step entry, so the menu offers the whole
+      workflow — never a fake "Avatar only" button.
+    - Bio can only be GOODxVAMPIRE: gojox_gen.upload_bio() ignores
+      the text it is given and always sets _get_active_bio().
+      The runner (dressup_cli.py bio) says so and uses
+      upload_bio_to() with the pool account's own server URL.
+    - Rename an existing account: no code. Name is set at creation
+      only (gen_nickname / major_register). This option says so.
+    - Create / join a team by code: the code exists
+      (br_engine.py nggl_create_team / br_join_team_pkt) but it
+      needs a live session's key/iv, which the menu cannot safely
+      get. It is already used by option 1 (Guild Glory) and
+      option 6 (Clash Squad), so there is no standalone launch
+      here — this option says so.
+    The JWT comes from a saved pool account (like_pool.json) —
+    the runner reads it itself, the token is never printed.
+    """
+    while True:
+        _clear()
+        _rule("Dress Up & Social", style="magenta")
+        _show_menu("Dress Up & Social", [
+            ("1", "Dress up & equip (all 9 steps)", "loadout, avatar, banner, emote"),
+            ("2", "Set bio to GOODxVAMPIRE", "custom bio not possible"),
+            ("3", "Rename a bot", "creation only — no code to rename"),
+            ("4", "Create / join team by code", "used by options 1 & 6"),
+            ("0", "Back", ""),
+        ])
+        choice = _pick(["0", "1", "2", "3", "4"])
+        if choice == "0":
+            return
+        if choice == "1":
+            _out("Dress up & equip — all 9 steps at once. They cannot "
+                 "be run separately (equip.py has one workflow).",
+                 style="yellow")
+            _out("Steps: sign-in rewards, store, newbie roles, "
+                 "loadout, avatar award, head pic, emote, activity "
+                 "rewards, banner. Frozen packets, never proven live.",
+                 style="dim")
+            index = _ask("Which pool account", default="0",
+                         hint="0 = first in like_pool.json")
+            _run(["dressup_cli.py", "equip", "--pool", POOL,
+                  "--index", index])
+            _pause()
+        elif choice == "2":
+            _out("Bio can only be GOODxVAMPIRE — the code ignores "
+                 "custom text.", style="yellow")
+            index = _ask("Which pool account", default="0",
+                         hint="0 = first in like_pool.json")
+            _run(["dressup_cli.py", "bio", "--pool", POOL,
+                  "--index", index])
+            _pause()
+        elif choice == "3":
+            _out("Not available: no code renames an existing account.",
+                 style="red")
+            _out("A bot's name is set at creation only "
+                 "(gen_nickname / major_register in gojox_gen.py and "
+                 "br_engine.py create_one_account). Make a new bot "
+                 "with the name you want (menu option 1 or 4).",
+                 style="dim")
+            _pause()
+        elif choice == "4":
+            _out("Not available standalone: create / join by team code "
+                 "needs a live session's key/iv.", style="red")
+            _out("The code exists — br_engine.py nggl_create_team and "
+                 "br_join_team_pkt — and it is already used by option 1 "
+                 "(Guild Glory) and option 6 (Clash Squad), where the "
+                 "squad's live session supplies the keys. There is no "
+                 "safe way for this menu to get those keys on its own.",
+                 style="dim")
+            _pause()
+
+
 def _like_submenu():
     while True:
         _clear()
@@ -500,6 +581,7 @@ MENU = [
     ("5", "Advanced", "sub menu", _other_submenu, True),
     ("6", "Clash Squad", "4 bots, mode 15", _clash_squad, False),
     ("7", "Lone Wolf", "1 bot, mode 43", _lone_wolf, False),
+    ("8", "Dress Up & Social", "equip, bio", _dressup_submenu, True),
 ]
 
 
@@ -509,7 +591,7 @@ def main():
         _banner()
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
-        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7"])
+        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8"])
         if choice == "0":
             _out("Bye.", style="green")
             return
