@@ -3006,6 +3006,38 @@ async def _complete_major_and_getlogin(access_token, open_id, platform, client_v
     return acc_id_raw, region_raw, jwt_token, server_url_raw, server_time, aes_ak, iv_i, login_payload, getlogin_json
 
 
+# Cache-hit log dedupe (2026-12-09, phone proof): process_account_uid_pass /
+# process_account_token printed "[CACHE] <id> loaded" on EVERY cache hit,
+# and the Hub re-auths the same 4 bots every squad round (plus a force-fresh
+# retry when a cached attempt raises), so the Termux log flooded with the
+# same 4 lines forever — interleaved with the dashboard's /api/client/status
+# polls every few seconds, it looked like many accounts. It is the same 4
+# saved bots (GOJO_S2QH92, 7A5FE5, J4SO5Y, EPMXQ7). Log a cache hit only
+# once per account per process, and again only if the cached session
+# actually changed (new JWT). The fingerprint is a memory-only hash of the
+# token, never printed. The status endpoint itself never loads the cache
+# (it only reads the DB + telemetry); the flood came from the squad
+# pipeline's per-round re-auth in the same server process.
+_cache_hit_logged = set()
+
+
+def _log_cache_hit_once(text, token=None):
+    """Print one "[CACHE] <text>" line per cached session per process.
+
+    Same account + same token = already logged, stay silent. A new token
+    (session refreshed) logs again, so a real change is still visible.
+    """
+    try:
+        fp = hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()[:12]
+    except Exception:
+        fp = ""
+    key = (str(text), fp)
+    if key in _cache_hit_logged:
+        return
+    _cache_hit_logged.add(key)
+    print_success(f"[CACHE] {text}")
+
+
 async def process_account_uid_pass(uid, password, region_override=None, device_id=None, device_profile=None, reported_ip=None, force_fresh=False):
     uid = str(uid)
     # A device-specific match login must not reuse a payload from an old identity.
@@ -3021,7 +3053,7 @@ async def process_account_uid_pass(uid, password, region_override=None, device_i
             region=cached.get('region', 'IND'),
             level=cached.get('level', 1), exp=cached.get('exp', 0),
             likes=cached.get('likes', 0), auth_uid=uid)
-        print_success(f"[CACHE] {acc_id} loaded")
+        _log_cache_hit_once(f"{acc_id} loaded", cached.get("token"))
         _register_credentials(cached); return cached
 
     print_info(f"[LOGIN] UID {uid}...")
@@ -3099,7 +3131,7 @@ async def process_account_token(access_token, region_override=None, device_id=No
             region=cached.get('region', 'IND'),
             level=cached.get('level', 1), exp=cached.get('exp', 0),
             likes=cached.get('likes', 0))
-        print_success(f"[CACHE] token -> {acc_id}")
+        _log_cache_hit_once(f"token -> {acc_id}", cached.get("token"))
         _register_credentials(cached); return cached
 
     print_info("[LOGIN] Token...")

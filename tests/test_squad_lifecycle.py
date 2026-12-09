@@ -109,6 +109,6 @@ def test_features_step14_counts():
     summary = goodx_features.features_summary()
     assert summary["total"] == 66  # Step 14: +3 In code, +1 To build
     assert summary["counts"]["Done"] == 7
-    assert summary["counts"]["In code"] == 45
+    assert summary["counts"]["In code"] == 46  # Step 15: Hub CS launch
     assert summary["counts"]["Partial"] == 2
-    assert summary["counts"]["To build"] == 12
+    assert summary["counts"]["To build"] == 11  # Step 15: Hub CS launch left

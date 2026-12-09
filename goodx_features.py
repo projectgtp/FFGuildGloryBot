@@ -112,11 +112,22 @@ SECTIONS = [
         ("Clash Squad start", IN_CODE,
          "Squad CS Bot v3: homer_player/skilluse.py main() — game_mode 15 "
          "default, team-code squad join, play_game over UDP. Launch: "
-         "gojo_menu.py option 6. Never run on phone. Needs "
+         "gojo_menu.py option 6, or the Hub since Step 15 (real CS task "
+         "path in squad_runner.py, no BR fallback). Never run on phone. Needs "
          "homer_player/accounts.json with 4+ accounts (file does not exist yet)."),
-        ("Clash Squad launch from Hub", TO_BUILD,
-         "Dashboard launch-squad accepts mode CS, but squad_runner.py "
-         "falls back to BR Ranked — no CS task path yet. Use the menu."),
+        ("Clash Squad launch from Hub", IN_CODE,
+         "Step 15: squad_runner.py runs the real Squad CS Bot "
+         "(homer_player/skilluse.py --region BD --squads 1 --clan "
+         "<guild> --matches 0, game_mode 15) as a subprocess, streams "
+         "its log to the task, counts finished matches and refreshes "
+         "glory after each one. No BR fallback any more — a launch "
+         "without 4+ accounts in homer_player/accounts.json (or "
+         "without protobuf_decoder) is refused at launch with the "
+         "missing prerequisite named, no token deducted. The squad "
+         "card shows the real mode (Clash Squad / BR Ranked). Honest "
+         "limits: the CS runner stops by itself after 8h (its own "
+         "RUN_TIME_LIMIT) and moves its accounts to used; launch a "
+         "fresh CS squad to play more. Never proven live."),
         ("Lone Wolf start", IN_CODE,
          "Solo runner built Step 6: homer_player/lone_wolf_runner.py — "
          "login (skilluse.login_new_account), solo TCP matchmaking "
@@ -480,6 +491,7 @@ def build_live_snapshot():
             tasks.append({
                 "task_id": info.get("task_id", tid),
                 "region": info.get("region"),
+                "mode": info.get("mode"),
                 "guild_id": info.get("guild_id"),
                 "guild_name": info.get("guild_name"),
                 "round": info.get("round"),
@@ -804,7 +816,7 @@ async function loadLive(){
     else{h+='Scheduled run: off.<br>';}
     if(d.running_tasks&&d.running_tasks.length){
       d.running_tasks.forEach(function(t){
-        h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';
+        h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - '+(t.mode==='CS'?'Clash Squad':'BR Ranked')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';
         h+='<button onclick="stopTask('+t.task_id+',this)" style="padding:8px 14px;font-size:15px">Stop squad</button> ';
         h+='<button onclick="sendCommand('+t.task_id+',\'pause\',this)" style="padding:8px 14px;font-size:15px">Pause</button> ';
         h+='<button onclick="sendCommand('+t.task_id+',\'resume\',this)" style="padding:8px 14px;font-size:15px">Resume</button> ';

@@ -1340,6 +1340,10 @@ Audit first: the project already had a 24-hour auto-stop (squad_runner.SQUAD_AUT
 
 Status: **In code, never proven on phone.** Verified: `ast.parse` on the touched files — 0 failures; `pytest` — **123 passed** (full suite, incl. 9 new Step 13 tests; two older count assertions updated for the two entries that moved To build → In code); Flask test_client `GET /features` 200 (contains "Safe mode / ban guard", "Multi-guild support") and `GET /api/live` 200 (carries `safe_mode` ok + `guild` ANIMEHUN 3092262952); menu option 12 under piped input draws (guard OK, 0/8 matches, 2.0h/run) and exits cleanly. No live server was run, no match/account code was run, nothing was pushed. Phone test still needed: open option 12, change a limit and check it sticks, run the guard check after a live member refresh, and start a run with --hours 24 to see it capped to 2h.
 
+## Cache log flood fix — same 4 bots, not many accounts (2026-12-09)
+
+User report from the phone: the Termux log was flooded with the same 4 lines repeating forever, interleaved with `GET /api/client/status` 200 every few seconds — `[CACHE] 19372611869 loaded`, `...12077...`, `...12280...`, `...12471...`. It is NOT many accounts — it is the same 4 saved bots (GOJO_S2QH92, 7A5FE5, J4SO5Y, EPMXQ7). `nggl_core.process_account_uid_pass` printed `"[CACHE] <id> loaded"` on EVERY cache hit, and the Hub re-auths those 4 bots every squad round (plus a force-fresh retry when a cached attempt raises). Fixed in `nggl_core.py`: a new `_log_cache_hit_once()` helper logs a cache hit only once per account per process, and again only if the cached session actually changed (new JWT — the fingerprint is a memory-only hash, never printed). Both cache-hit paths use it (`process_account_uid_pass` and `process_account_token`). The status endpoint itself never loads the cache (it only reads the DB + telemetry); the flood came from the squad pipeline's per-round re-auth in the same server process. Fresh `[LOGIN]` / `[OK]` lines are untouched — a real network login is still visible. Verified: new `tests/test_cache_log_flood.py`, 4 passed (3 cache-hit logins print once, changed token re-logs, token path once, repeated status polls emit no `[CACHE]` lines).
+
 ## Admin telemetry crash fix — psutil blocked on Termux (2026-12-09)
 
 User report from the phone: `GET /api/admin/telemetry` returned 500. Traceback: `web_flask.py` `admin_telemetry` -> `psutil.cpu_percent()` -> `cpu_times()` -> `open("/proc/stat")` -> `PermissionError: [Errno 13] Permission denied: "/proc/stat"`. Termux on Android cannot read `/proc/stat`, even though psutil IS installed there — so the old code (which only handled psutil being *missing*) crashed anyway. Fixed in both dashboards (`web_flask.py`, `web_server.py`): a shared `_system_stats()` helper wraps every psutil read in try/except; on failure the endpoint returns 200 with the CPU/RAM fields at 0 and a plain `system_stats_note` ("System stats unavailable on this device (cannot read /proc/stat)."), and the rest of the telemetry (active squads, guilds, tasks) still comes through. No root required; when psutil works, the numbers shown are unchanged. The FastAPI startup CPU seed had the same unguarded call and is now guarded too. Verified: new `tests/test_telemetry.py`, 5 passed (psutil raising on both reads, psutil raising on CPU only, endpoint 200 with 0s + note, endpoint still 401 without admin, FastAPI helper degrades the same way).
@@ -1487,3 +1491,65 @@ Verified: Flask test_client GET / 200, GET /features 200, POST register
 still 403, unauthenticated POST /command still 401; full suite 152 passed.
 Phone check still needed: open the Hub on the phone and confirm the dark
 theme, header, and footer look right in Chrome.
+
+## Step 15 — Clash Squad Hub launch: real CS path, no BR fallback (2026-12-09)
+
+The user proved it on his phone: he created 2 squads — 1 CS, 1 BR —
+but ALL were BR. Both showed "BR Ranked - Bermuda" in the Hub. Cause:
+`squad_runner.py` accepted mode CS and silently rewrote it to BR
+("CS matchmaking not verified yet, running BR Ranked fallback").
+That fallback is deleted. There is no CS fallback any more.
+
+What a Hub CS launch does now (`cs_launch.py` + `squad_runner.py`):
+
+- Runs the real Squad CS Bot — `homer_player/skilluse.py` main()
+  ("Squad CS Bot — FINAL v3"), game_mode 15 (proven in
+  `homer_player/tools.py` `clash_start_packet()`), as a subprocess:
+  `--region BD --squads 1 --clan <guild> --matches 0`. It reads its
+  OWN account file (`homer_player/accounts.json`, NOT
+  `account_bd.json`), pops 4 accounts, joins them to the clan itself,
+  logs in, and plays Clash Squad over UDP. No CS packet or mode
+  number was invented.
+- The pipeline streams the runner's stdout into the task log (ANSI
+  colours stripped), counts finished matches from the runner's own
+  "MATCH #N finished" lines, records each one in safe_mode, and
+  triggers a live glory refresh after each one — exactly like a
+  finished BR match. It monitors the process until the 24h squad
+  deadline, a delete, or the runner exiting on its own.
+- If CS cannot run, the launch is REFUSED with the missing
+  prerequisite named in plain language — at the endpoint, before any
+  task is created or token deducted (both dashboards), and in the
+  pipeline as defence in depth (task failed + token refunded):
+  fewer than 4 accounts in `homer_player/accounts.json` (the count
+  is named), or `protobuf_decoder` not installed. It never silently
+  runs BR instead.
+- The squad card shows the real mode: a "Clash Squad" / "BR Ranked"
+  badge next to the region, and the replay-delay label reads "CS
+  replay delay 10-20s" for CS instead of "1.2s Fast Auto-Queue".
+  The launch form now says "Clash Squad (mode 15)". The Features
+  page Live Bot View line and `/api/live` running tasks also carry
+  the mode. BR launches are exactly as before.
+
+Honest limits: the CS runner stops by itself after 8h (its own
+`RUN_TIME_LIMIT` in `skilluse.py`) and moves its accounts to
+`used_accounts.json`, so one CS launch plays at most ~8h — launch a
+fresh CS squad to play more. This fix does NOT relaunch it or move
+accounts back, because "used" is the runner's own lifecycle and
+reusing those accounts immediately would be guessing. The CS runner
+also does its own login and clan join, so the BR steps (account
+generation, like, guild join, br_worker) do not run for a CS squad —
+a CS squad's roster comes from `homer_player/accounts.json`
+(uid + name only, never passwords).
+
+Status: **In code, never proven on phone.** Verified: `ast.parse` on
+the touched files — 0 failures; `pytest tests/test_cs_launch.py` —
+13 passed (prerequisites, roster order, command shape, no-fallback
+source check, endpoint refusal without accounts with no task and no
+token deducted, endpoint accept with accounts, BR launch still
+works, card/form mode text, live-snapshot mode, pipeline refusal
+with token refund); full suite — 169 passed, 0 failed. No live server
+was run, no match/account code was run, nothing was pushed. Phone
+test still needed: add 4+ accounts to `homer_player/accounts.json`,
+launch a CS squad from the Hub, confirm the card says "Clash Squad"
+(and the BR squad still says "BR Ranked"), and watch a match play
+in the task log.

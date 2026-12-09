@@ -166,9 +166,9 @@ def test_features_list_fire_as_in_code():
     counts = Counter(s for _t, items in goodx_features.SECTIONS
                      for _n, s, _p in items)
     assert counts["Done"] == 7
-    assert counts["In code"] == 45  # Step 14: +lobby hold, +lobby check, +TCP close detection
+    assert counts["In code"] == 46  # Step 15: Hub CS launch moved here from To build
     assert counts["Partial"] == 2   # (both moved from To build)
-    assert counts["To build"] == 12  # Step 14: +custom invite to random guild member
+    assert counts["To build"] == 11  # Step 15: Hub CS launch left To build
 
 
 def test_features_page_has_fire_button():

@@ -35,6 +35,7 @@ except Exception:
 
 import db
 import squad_runner
+import cs_launch
 from gojo_logging import get_logger
 
 # GOODx Hub Features page — one shared list (goodx_features.py),
@@ -340,6 +341,14 @@ def client_status(user: dict = Depends(get_current_user)):
 @app.post("/api/client/launch-squad")
 async def launch_squad(req: LaunchSquadRequest, request: Request, user: dict = Depends(get_current_user)):
     region, guild_id, guild_name, mode = _validate_launch_request(req)
+    # Step 15: a CS launch is refused HERE, before any task is created
+    # or token deducted, when the real CS runner cannot run (fewer
+    # than 4 accounts in homer_player/accounts.json, or no
+    # protobuf_decoder). It must never silently become a BR squad.
+    if mode == "CS":
+        _ok, _msg, _n = cs_launch.check_cs_prerequisites()
+        if not _ok:
+            raise HTTPException(status_code=400, detail=_msg)
     # Audit H6: squad launch is rate-limited (10/hour/IP) on top of the
     # 3-active-squad cap enforced atomically in the DB.
     _check_action_rate_limit(_client_ip(request), "launch-squad", 10, 3600)

@@ -6,6 +6,7 @@ No simulated data, no fake UIDs.
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -220,6 +221,165 @@ async def generate_real_squad_accounts(region: str, count: int = 4, task_id: int
     return accounts
 
 
+async def _run_cs_pipeline(task_id, region, guild_id, guild_name,
+                           squad_deadline):
+    """Clash Squad (mode 15) via the real Squad CS Bot — Step 15.
+
+    Runs homer_player/skilluse.py ("Squad CS Bot — FINAL v3") as a
+    subprocess with --matches 0 (keep playing until the runner's own
+    8h RUN_TIME_LIMIT), streams its stdout into the task log, and
+    monitors it until the 24h squad deadline, a delete, or the runner
+    exiting on its own. The runner logs in and joins the clan itself
+    from homer_player/accounts.json — no BR generation / like / join
+    steps run for CS, and no BR match is ever started as a fallback.
+
+    Finished matches are counted from the runner's own log lines
+    ("MATCH #N finished"), each one recorded in safe_mode and followed
+    by a live glory refresh, exactly like a finished BR match.
+
+    Honest limits: the runner stops by itself after 8h and moves its
+    accounts to used_accounts.json, so one CS launch plays at most
+    ~8h — launch a fresh CS squad to play more. The 8h limit and the
+    used-accounts move are the runner's own behaviour, not invented
+    here, and this function does NOT relaunch it or move accounts back.
+    """
+    import cs_launch
+
+    ok, message, count = cs_launch.check_cs_prerequisites()
+    if not ok:
+        # Refused: the execute_squad_pipeline handler marks the task
+        # failed and refunds the token. No BR match was started.
+        raise RuntimeError(message)
+
+    roster = cs_launch.cs_roster_accounts(region)
+    db.update_squad_task(
+        task_id,
+        status="running",
+        accounts_json=json.dumps(roster),
+        log_message=(
+            f"Clash Squad (mode 15) — Squad CS Bot v3, {count} account(s) "
+            f"in homer_player/accounts.json. The runner uses its own "
+            f"accounts and joins Guild {guild_id} itself; no BR fallback."
+        ),
+    )
+    if task_id in TELEMETRY["running_tasks"]:
+        TELEMETRY["running_tasks"][task_id]["accounts"] = roster
+
+    # Same env the menu launcher sets (gojo_menu._run): the protobuf
+    # decoder needs the pure-Python implementation here.
+    env = dict(os.environ)
+    env.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+    cmd = [sys.executable, "-u"] + cs_launch.cs_command(region, guild_id)
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(ROOT),
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    if task_id in TELEMETRY["running_tasks"]:
+        TELEMETRY["running_tasks"][task_id]["proc"] = proc
+
+    # The runner prints ANSI colours; strip them so the Hub log stays
+    # readable. Lines are capped like the BR worker's (8192 bytes in,
+    # 300 chars shown).
+    _ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+    matches_finished = 0
+    auto_stopped = False
+    cancelled = False
+    try:
+        while True:
+            if task_id in CANCELLED_TASKS:
+                cancelled = True
+                break
+            fresh = db.get_squad_task(task_id)
+            if not fresh or fresh.get("status") in ("deleted", "cancelled"):
+                cancelled = True
+                break
+            remaining = squad_deadline - time.time()
+            if remaining <= 0:
+                auto_stopped = True
+                await _terminate_running_worker(task_id)
+                break
+            try:
+                line_bytes = await asyncio.wait_for(
+                    proc.stdout.readline(), timeout=min(remaining, 5.0))
+            except asyncio.TimeoutError:
+                continue
+            if not line_bytes:
+                break
+            line = _ansi.sub(
+                "", line_bytes[:8192].decode("utf-8", errors="replace")
+            ).strip()
+            if not line:
+                continue
+            db.update_squad_task(
+                task_id,
+                status="running",
+                log_message=f"[CS R#{matches_finished + 1}] {line[:300]}",
+            )
+            if "MATCH #" in line and "finished" in line:
+                matches_finished += 1
+                if task_id in TELEMETRY["running_tasks"]:
+                    TELEMETRY["running_tasks"][task_id]["round"] = (
+                        matches_finished + 1)
+                try:
+                    import safe_mode as _sm
+                    _sm.record_match_finished(1)
+                except Exception:
+                    pass
+                _trigger_post_match_glory_refresh(guild_id)
+    finally:
+        # Safety net: the CS process must be gone before returning.
+        # (Delete-squad already terminates it; this covers auto-stop
+        # and the runner exiting on its own.)
+        try:
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                except Exception:
+                    proc.kill()
+        except Exception:
+            pass
+
+    if cancelled:
+        # Delete-squad removes the task row; leave the status alone.
+        return
+    if auto_stopped:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except Exception:
+            pass
+        db.update_squad_task(
+            task_id,
+            status="completed",
+            log_message=(
+                "[24H Auto-Stop] 24 hours complete — Clash Squad run "
+                f"stopped after {matches_finished} match(es). "
+                "(Glory: unknown — not measured in this build.)"
+            ),
+        )
+        return
+    rc = proc.returncode
+    if rc is None:
+        try:
+            rc = await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except Exception:
+            rc = "?"
+    db.update_squad_task(
+        task_id,
+        status="completed",
+        log_message=(
+            f"Clash Squad run ended (exit code {rc}) after "
+            f"{matches_finished} match(es). The CS runner stops by "
+            f"itself after 8h (its own RUN_TIME_LIMIT) and moves its "
+            f"accounts to used — launch a fresh CS squad to play more."
+        ),
+    )
+
+
 async def execute_squad_pipeline(task_id: int):
     """Full real asynchronous squad workflow."""
     task = db.get_squad_task(task_id)
@@ -228,13 +388,11 @@ async def execute_squad_pipeline(task_id: int):
 
     region = task["region"]
     mode = str(task.get("mode") or "BR").strip().upper()
-    if mode == "CS":
-        # v8: CS matchmaking is NOT verified in this build (no CS assignment
-        # values in the code, BR engine is game_mode=1/match_mode=2 only).
-        # Run BR Ranked as a fallback, and log it. Glory is not measured
-        # in this build (audit C7), so no glory claim is made here.
-        db.update_squad_task(task_id, log_message="CS selected - CS matchmaking not verified yet, running BR Ranked fallback (glory is not measured in this build).")
-        mode = "BR"
+    # Step 15: NO CS fallback any more. A CS launch either runs the
+    # real Squad CS Bot (_run_cs_pipeline below) or is refused there
+    # with the missing prerequisite named — it never silently becomes
+    # a BR squad. (Before Step 15 this block rewrote mode to "BR",
+    # which is exactly the lie the user proved on his phone.)
     guild_id = task["guild_id"]
     guild_name = task.get("guild_name") or f"Guild #{guild_id}"
 
@@ -249,6 +407,7 @@ async def execute_squad_pipeline(task_id: int):
         "region": region,
         "guild_id": guild_id,
         "guild_name": guild_name,
+        "mode": mode,
         "started_at": squad_started_at,
         "deadline_at": squad_deadline,
         "round": 1,
@@ -260,6 +419,18 @@ async def execute_squad_pipeline(task_id: int):
     }
 
     try:
+        if mode == "CS":
+            # Step 15: real Clash Squad path. The Squad CS Bot
+            # (skilluse.py, game_mode 15) runs in its own subprocess,
+            # uses homer_player/accounts.json and joins the clan
+            # itself — so the BR steps below (generate / like / join /
+            # br_worker) do NOT run for CS. Missing prerequisites
+            # raise here: the handler below marks the task failed and
+            # refunds the token. No BR match is ever started instead.
+            await _run_cs_pipeline(
+                task_id, region, guild_id, guild_name, squad_deadline)
+            return
+
         # ══════════════════════════════════════════════════════════
         # STEP 1: Real Account Generation (GOJOXGEN)
         # ══════════════════════════════════════════════════════════

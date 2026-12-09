@@ -173,11 +173,9 @@ def test_features_list_step11():
     assert items["Auto backup (local)"][0] == "In code"
     assert items["Backup upload to GitHub"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 66  # Step 14: +3 In code, +1 To build
-    assert summary["counts"]["In code"] == 45  # Step 14: lobby hold +
-    assert summary["counts"]["To build"] == 12  # lobby check + TCP close
-    # detection (In code); custom invite to a random guild member
-    # (To build)
+    assert summary["total"] == 66  # Step 15: no new feature, one moved To build -> In code
+    assert summary["counts"]["In code"] == 46  # Step 15: Hub CS launch
+    assert summary["counts"]["To build"] == 11  # (Hub CS launch left To build)
 
 
 def test_flask_features_and_live_step11():
