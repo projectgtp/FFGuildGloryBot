@@ -49,9 +49,9 @@
   },
   {
     "file": "README.md",
-    "lines": 1741,
-    "bytes": 100789,
-    "sha256": "d301dfddde4c72ec078bc0f5d6256f7cca2a6e748327a91faa4f0efbff7c97ce"
+    "lines": 1769,
+    "bytes": 102300,
+    "sha256": "7e943c36e2f8ee63f52eb99713e4fb119bcdf006d644734f181af6a8fe036ef4"
   },
   {
     "file": "app.py",
@@ -283,9 +283,9 @@
   },
   {
     "file": "gojo_menu.py",
-    "lines": 1064,
-    "bytes": 43690,
-    "sha256": "7dac491d7196406056de70672ecaba49bc31db9c29779bb16700325bba76bd1d"
+    "lines": 1092,
+    "bytes": 45280,
+    "sha256": "883886f5bc5a5419154c2da92ea4efc0a46c51aeca923e451d5370255514beb3"
   },
   {
     "file": "gojo_secrets.py",
@@ -307,9 +307,9 @@
   },
   {
     "file": "goodx_features.py",
-    "lines": 888,
-    "bytes": 46197,
-    "sha256": "3e78cae359a1add815840059fb0dc4f8576f879a0fa101f43c042d74b0dea1ad"
+    "lines": 895,
+    "bytes": 46661,
+    "sha256": "f77911883218087c525a859d3b842222a4ca8e3dbf95b1c1ebdc1fa6461c0388"
   },
   {
     "file": "google_dns.py",
@@ -649,9 +649,9 @@
   },
   {
     "file": "safe_mode.py",
-    "lines": 452,
-    "bytes": 17862,
-    "sha256": "988270ee64e26d568527a8bd25ff23bbeb194abd81ea2f94336f70ae1b37da6d"
+    "lines": 476,
+    "bytes": 18914,
+    "sha256": "857c5c8db9f93e66894049d51281a8c5ddb65d3134ae10d959a33e89be9dcb79"
   },
   {
     "file": "scheduler.py",
@@ -685,9 +685,9 @@
   },
   {
     "file": "static/index.html",
-    "lines": 1557,
-    "bytes": 78697,
-    "sha256": "b4813d434b6326e8da8df959db63a1a669c7bf52698a8ae8d20b31420fdc5bed"
+    "lines": 1579,
+    "bytes": 80161,
+    "sha256": "07c6cdf9535564bebe423e065d329d8c422515b874f09128b8ec427408e33cec"
   },
   {
     "file": "termux_runner.py",
@@ -858,6 +858,12 @@
     "sha256": "985c061ab2522ba96243b0276aa2fc6b74af3670b26195eeb84d5606465bf934"
   },
   {
+    "file": "tests/test_safe_mode_reset.py",
+    "lines": 203,
+    "bytes": 8073,
+    "sha256": "72c97929299f6214d786fd243bee25bf71bffa05f8ac2fa21cb8d99180c94768"
+  },
+  {
     "file": "tests/test_security_audit_a.py",
     "lines": 257,
     "bytes": 10800,
@@ -955,20 +961,20 @@
   },
   {
     "file": "web_flask.py",
-    "lines": 883,
-    "bytes": 32323,
-    "sha256": "d5f65572269012915f630abf5beac68d774ceeac14dd4b8a40b330e30a45c17f"
+    "lines": 904,
+    "bytes": 33337,
+    "sha256": "0e3f9ce06bb0f4c8728af1a94e7d171ce573ddd223ca4e02baa8b4a5cbc53437"
   },
   {
     "file": "web_server.py",
-    "lines": 833,
-    "bytes": 34521,
-    "sha256": "408c4ddc5cf0dcea434cafb920a53f7d9863dc653cbfa575632b3fa8bfc5bbf2"
+    "lines": 853,
+    "bytes": 35486,
+    "sha256": "b40e877753ed4bae00beeece6c16f007e91c2a982442c361d32476c39d057900"
   },
   {
     "file": "MANIFEST.json",
-    "lines": 968,
-    "bytes": 26078,
-    "sha256": "8a9f3ea90a566dbf03ab30ba84998d97c43934ad1853898f7ff410c07014b74a"
+    "lines": 974,
+    "bytes": 26250,
+    "sha256": "b9c00a973781c5f361228f18364fed44037dede202565fff68ef4ed9a9104247"
   }
 ]

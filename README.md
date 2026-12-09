@@ -1739,3 +1739,31 @@ test_client checks (unauthenticated launch/command 401, /features
 - **TERMUX local user** — termux_runner tops the TERMUX user to
   999999 tokens on every start (owner pays no points locally).
   By design, not a leak; the web token economy is untouched.
+
+## Safe-mode daily-count reset — counting-bug clean-up (2026-12-09)
+
+The user was locked out on his phone: menu option 1 refused the launch
+with "STOP: 45 matches already recorded today (limit 8)". 45 was wrong.
+Before the deep audit (finding C2), EVERY worker exit — crash,
+unconfirmed end, fallback timer — was counted as a finished match, so
+the stored count in `safe_mode_usage.json` was inflated with matches
+that never earned glory. The audit fixed counting going forward (only
+exit code 0 counts as finished), but it could not repair the count
+already stored — so the user stayed locked out today by bad data.
+
+Fix: `safe_mode.reset_today_matches()` clears ONLY today's recorded
+match count and returns how many it cleared. It never touches recorded
+bans, login failures, limits, or any other day.
+
+- Menu: option 12 (Safe Mode & Guild), item 9 — "Reset today's match
+  count". It shows the current count, explains the old counting bug,
+  and asks y/n first; anything but "y" cancels and the count is
+  unchanged.
+- Hub: admin-only endpoint `POST /api/admin/safe-mode/reset-today`
+  on both dashboards (Flask `web_flask.py`, FastAPI `web_server.py`),
+  with a "Reset Today's Matches" button in the Admin panel that asks
+  for confirmation before calling it. Non-admin calls get 401.
+
+Status: **In code, never proven on phone.** Phone test: menu option 12
+item 9 (or the Hub button), confirm, then launch option 1 — the gate
+must let the run start, and bans/limits must be exactly as before.

@@ -670,6 +670,26 @@ def admin_reset_all_tokens(admin: dict = Depends(require_admin)):
     return {"status": "ok", "message": "All non-admin users reset to 0 tokens"}
 
 
+@app.post("/api/admin/safe-mode/reset-today")
+def admin_reset_safe_mode_today(admin: dict = Depends(require_admin)):
+    # 2026-12-09 counting-bug clean-up: before the deep audit
+    # (finding C2) every worker exit — crash, unconfirmed end,
+    # fallback timer — was counted as a finished match, so today's
+    # stored count is inflated and the launch gate locks the user
+    # out on bad data. Admin-only; the Hub UI asks for confirmation
+    # before calling this. Only today's match count is cleared —
+    # bans, login failures and limits are untouched.
+    import safe_mode
+    result = safe_mode.reset_today_matches()
+    return {"status": "ok",
+            "date": result["date"],
+            "cleared": result["cleared"],
+            "matches_today": result["matches_today"],
+            "message": (f"Cleared {result['cleared']} recorded "
+                        f"matches for {result['date']}. "
+                        f"Matches today: 0.")}
+
+
 
 @app.delete("/api/admin/user/{user_id}")
 async def admin_delete_user(user_id: int, admin: dict = Depends(require_admin)):

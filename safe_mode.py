@@ -245,6 +245,30 @@ def matches_today():
     return int(_load_usage()["matches_finished"] or 0)
 
 
+def reset_today_matches():
+    """Clear ONLY today's recorded match count — for the 2026-12-09
+    counting-bug clean-up. Before the deep audit (finding C2), EVERY
+    worker exit — crash, unconfirmed end, fallback timer — was
+    counted as a finished match, so the stored count is inflated
+    with matches that never earned glory and the launch gate locks
+    the user out on bad data. The audit fixed counting going
+    forward (only rc 0 counts), but it could not repair the count
+    already stored. This clears that count so the user can run
+    again today.
+
+    Only ``matches_finished`` is touched. Login failures, recorded
+    bans, limits and every other day are left exactly as they are.
+    Returns {"date", "cleared", "matches_today"} — cleared is how
+    many inflated matches were removed."""
+    usage = _load_usage()
+    cleared = int(usage["matches_finished"] or 0)
+    usage["matches_finished"] = 0
+    _save_usage(usage)
+    return {"date": usage["date"],
+            "cleared": cleared,
+            "matches_today": 0}
+
+
 def can_start():
     """Launch gate. Returns (ok, reason). Safe mode off means
     'ok, safe mode off' — the 24h auto-stop still applies, that

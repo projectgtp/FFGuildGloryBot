@@ -493,6 +493,9 @@
             <button onclick="adminResetAllTokens()" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg border border-rose-200 transition">
               Reset All to 0
             </button>
+            <button onclick="adminResetSafeModeToday()" title="Clears only today's recorded match count (inflated by the old counting bug that counted crashes as finished matches). Bans, login failures and limits are untouched." class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded-lg border border-amber-200 transition">
+              Reset Today's Matches
+            </button>
           </div>
         </div>
         
@@ -1477,6 +1480,25 @@
         loadAdminData();
       })
       .catch(err => alert("Reset all tokens failed: " + err.message));
+    }
+
+    function adminResetSafeModeToday() {
+      // 2026-12-09 counting-bug clean-up: before the deep audit
+      // every worker exit was counted as a finished match, so
+      // today's stored count is inflated and the launch gate locks
+      // the user out. This clears only today's match count.
+      if (!confirm("Reset today's recorded match count to 0?\n\nBefore the deep audit, crashes and unconfirmed matches were wrongly counted as finished, so today's number is inflated. This clears ONLY today's match count — recorded bans, login failures and limits are NOT touched.")) return;
+      fetch('/api/admin/safe-mode/reset-today', {
+        method: 'POST',
+        headers: getTokenHeader()
+      })
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || ('Reset failed (' + r.status + ')'));
+        alert(data.message || 'Match count reset');
+        loadAdminData();
+      })
+      .catch(err => alert("Reset today's matches failed: " + err.message));
     }
 
     function adminAdjustTokens(userId, delta) {

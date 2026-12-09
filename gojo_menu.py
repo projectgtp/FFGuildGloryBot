@@ -945,8 +945,9 @@ def _safe_mode_guild_submenu():
             ("6", "Run the guard check", "recorded signals only"),
             ("7", "Change guild", "between runs only"),
             ("8", "Clear a recorded ban", "only when checked in game"),
+            ("9", "Reset today's match count", "old counting bug"),
         ])
-        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8"])
+        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
         if pick == "0":
             return
         elif pick == "1":
@@ -1011,6 +1012,33 @@ def _safe_mode_guild_submenu():
             uid = _ask("Bot UID to clear the ban for", default="")
             _out("Cleared." if safe_mode.clear_ban(uid)
                  else "No recorded ban for that UID.", style="green")
+            _pause()
+        elif pick == "9":
+            # 2026-12-09 counting-bug clean-up: before the deep audit
+            # (finding C2) EVERY worker exit — crash, unconfirmed
+            # end, fallback timer — was counted as a finished match,
+            # so today's stored count is inflated and the launch gate
+            # locks the user out on bad data. This clears ONLY that
+            # count; bans, login failures and limits are untouched.
+            today = safe_mode.matches_today()
+            _out(f"Matches recorded today: {today} "
+                 f"(limit {summary['max_matches_per_day']}).",
+                 style="yellow")
+            _out("Before the deep audit, crashes and unconfirmed "
+                 "matches were wrongly counted as finished matches, "
+                 "so this number is inflated. Resetting clears only "
+                 "today's match count — recorded bans, login "
+                 "failures and limits are NOT touched.", style="dim")
+            confirm = _ask(
+                f"Reset today's match count from {today} to 0? (y/n)",
+                default="n")
+            if confirm.strip().lower() != "y":
+                _out("Cancelled — count unchanged.", style="yellow")
+            else:
+                result = safe_mode.reset_today_matches()
+                _out(f"Cleared {result['cleared']} recorded matches "
+                     f"for {result['date']}. Matches today: 0. You "
+                     f"can launch again.", style="green")
             _pause()
 
 
