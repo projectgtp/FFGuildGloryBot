@@ -71,7 +71,17 @@ SECTIONS = [
          "Dashboard launch-squad accepts mode CS, but squad_runner.py "
          "falls back to BR Ranked — no CS task path yet. Use the menu."),
         ("Lone Wolf start", IN_CODE,
-         "Start packet (mode 43) in homer_player/config.py, never run on phone"),
+         "Solo start packet: homer_player/tools.py lone_wolf_packet() -> "
+         "ffcore.GenSoloCS43Packet, mode 43 from config.LoneWolf_Mode. "
+         "Defined but called nowhere — no runner uses it. Never run on phone."),
+        ("Lone Wolf launch from menu", TO_BUILD,
+         "Menu option 7 checks prerequisites and explains: no solo LW "
+         "runner exists. Squad CS Bot (skilluse.py) is 4-bot CS only — "
+         "running it would queue Clash Squad, not Lone Wolf, so it is "
+         "not launched. Needs a solo runner (login + lone_wolf_packet + "
+         "toolsudp.run_match with game_mode=43)."),
+        ("Lone Wolf launch from Hub", TO_BUILD,
+         "No LW runner to launch; the Hub cannot launch what does not exist."),
         ("Create custom team", IN_CODE,
          "nggl_create_team in br_engine.py"),
         ("Join custom team by code", IN_CODE,

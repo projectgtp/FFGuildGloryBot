@@ -743,3 +743,45 @@ was run, no match/account code was run, nothing was pushed.
 Phone test still needed: put 4 accounts in
 `homer_player/accounts.json`, pick menu option 6 with 1 match,
 and check a real Clash Squad match starts.
+
+## Lone Wolf (2026-12-09, step 3)
+
+Lone Wolf is reachable from the menu — option 7 — but it does
+**not** launch a match yet, on purpose. The check found no
+Lone Wolf runner in the project:
+
+    python main.py            # menu, pick 7
+
+What exists, exactly: the solo start packet
+`homer_player/tools.py` `lone_wolf_packet()` →
+`ffcore.GenSoloCS43Packet`, mode 43 from `config.LoneWolf_Mode`
+(1v1 / 2v2, `LoneWolf_MinLevel = 3`). It is defined but called
+nowhere — no script, no runner, and `bot.py` (the mode-select
+launcher `config.py` mentions) does not exist. The solo session
+machinery could take it — `homer_player/toolsudp.py`
+`run_match(..., game_mode=43)` — but nothing logs in a solo
+account, sends the packet, and hands off to it.
+
+Why the Squad CS Bot is **not** reused: `homer_player/skilluse.py`
+is a 4-bot squad runner (`br_start_squad_pkt` + team code, and
+the server picks the mode — match_info field 7, default 15 =
+Clash Squad). It has no `--mode` flag. Running it as "Lone Wolf"
+would queue Clash Squad while saying Lone Wolf, so option 7
+does not launch it. Lone Wolf also needs 1 solo bot, not a
+4-bot squad.
+
+What option 7 does: it checks `homer_player/tools.py` still
+has `lone_wolf_packet`, checks `homer_player/accounts.json`
+has 1+ account (same file as CS, still does not exist yet —
+it is not `account_bd.json`), then says plainly that no
+runner exists and what is still to build: a solo runner
+(login + `lone_wolf_packet` + `toolsudp.run_match` with
+`game_mode=43`).
+
+Status: **To build.** The Features page lists "Lone Wolf start"
+as **In code** (the packet), and both "Lone Wolf launch from
+menu" and "Lone Wolf launch from Hub" as **To build** — the Hub
+cannot launch what does not exist. Verified statically only
+(`ast.parse`, Flask test_client `GET /features` 200, menu
+draws under piped input). No live server was run, no
+match/account code was run, nothing was pushed.
