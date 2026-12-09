@@ -166,9 +166,9 @@ def test_features_list_fire_as_in_code():
     counts = Counter(s for _t, items in goodx_features.SECTIONS
                      for _n, s, _p in items)
     assert counts["Done"] == 7
-    assert counts["In code"] == 40  # Step 12: +members, +like target,
-    assert counts["Partial"] == 2   # +like history, +team invite
-    assert counts["To build"] == 13
+    assert counts["In code"] == 42  # Step 13: +safe mode, +multi-guild
+    assert counts["Partial"] == 2   # (both moved from To build)
+    assert counts["To build"] == 11
 
 
 def test_features_page_has_fire_button():

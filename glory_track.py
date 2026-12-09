@@ -54,7 +54,11 @@ def parse_log(path):
     matches = 0
     done = 0
     failed_total = 0
-    guild_id = "3092262952"
+    try:
+        from gojo_guild import DEFAULT_GUILD as _GUILD
+    except Exception:
+        _GUILD = "3092262952"
+    guild_id = _GUILD
     current = set()
     in_a_match = False
 

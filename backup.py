@@ -43,7 +43,8 @@ BACKUP_ROOT = ROOT / "backups"
 
 BACKUP_FILES = ["account_bd.json", "like_pool.json",
                 "token_cache.json", "glory_history.json",
-                "character_choice.json", "schedule.json"]
+                "character_choice.json", "schedule.json",
+                "safe_mode.json", "guild.json"]  # Step 13 settings
 BACKUP_DIRS = ["daily_reports"]
 
 # Refuse-list: even if a caller asks for one of these, it is

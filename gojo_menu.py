@@ -507,9 +507,9 @@ def _friends_guild_likes_submenu():
                      style="yellow")
             _pause()
         elif pick == "2":
-            _out("\nStarting: probe_clan_glory.py --guild 3092262952\n",
+            _out(f"\nStarting: probe_clan_glory.py --guild {DEFAULT_GUILD}\n",
                  style="bold green")
-            _run(["probe_clan_glory.py", "--guild", "3092262952"])
+            _run(["probe_clan_glory.py", "--guild", DEFAULT_GUILD])
             _pause()
         elif pick == "3":
             for t in like_targets.load_targets():
@@ -881,6 +881,124 @@ def _pick(valid):
         raise SystemExit(0)
 
 
+
+def _safe_mode_guild_submenu():
+    """Safe Mode & Guild — Step 13. Nothing invented.
+
+    Safe mode: safe_mode.py limits (max matches/day, max hours/
+    run, pause between matches, max login failures) + a launch
+    gate termux_runner.py checks before starting a squad. The
+    guard reads recorded signals only: a MajorLogin ban_msg is
+    the one real ban signal; a login failure is NOT proof of a
+    ban; a bot missing from the saved member list is a warning
+    (the member parse is unverified) — check in the game.
+    Guild: gojo_guild.py is the one setting (env GOODX_GUILD_ID
+    > guild.json > ANIMEHUN default). One guild at a time, change
+    it only between runs — never mid-run.
+    """
+    while True:
+        _clear()
+        _rule("Safe Mode & Guild", style="cyan")
+        try:
+            import gojo_guild
+            import safe_mode
+            summary = safe_mode.status_summary()
+            guard = safe_mode.check_guard()
+            guild = gojo_guild.get_guild()
+            guild_name = gojo_guild.get_guild_name()
+        except Exception as e:
+            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _pause()
+            return
+        _out(f"Guild: [bold]{guild_name} ({guild})[/bold]",
+             style="green")
+        _out(f"Safe mode: {'ON' if summary['enabled'] else 'OFF'} — "
+             f"guard: [bold]{summary['status'].upper()}[/bold] — "
+             f"matches today {summary['matches_today']}/"
+             f"{summary['max_matches_per_day']} — max "
+             f"{summary['max_hours_per_run']}h/run — pause "
+             f"{summary['pause_between_matches_sec']}s — banned: "
+             f"{summary['banned']}", style="dim")
+        for reason in guard["reasons"]:
+            _out(f"  - {reason}", style="yellow")
+        _show_menu("Safe Mode & Guild", [
+            ("1", "Turn safe mode on / off", "gate + cap on/off"),
+            ("2", "Set max matches per day", "default 8"),
+            ("3", "Set max hours per run", "default 2"),
+            ("4", "Set pause between matches (sec)", "setting only"),
+            ("5", "Record matches finished today", "manual count"),
+            ("6", "Run the guard check", "recorded signals only"),
+            ("7", "Change guild", "between runs only"),
+            ("8", "Clear a recorded ban", "only when checked in game"),
+        ])
+        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8"])
+        if pick == "0":
+            return
+        elif pick == "1":
+            on = _ask("Safe mode on? (y/n)", default="y")
+            safe_mode.set_limits(enabled=on.strip().lower() != "n")
+            _out("Safe mode ON." if on.strip().lower() != "n"
+                 else "Safe mode OFF — the 24h auto-stop still applies.",
+                 style="green")
+            _pause()
+        elif pick == "2":
+            try:
+                safe_mode.set_limits(max_matches_per_day=int(
+                    _ask("Max matches per day", default="8")))
+                _out("Saved.", style="green")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "3":
+            try:
+                safe_mode.set_limits(max_hours_per_run=float(
+                    _ask("Max hours per run", default="2")))
+                _out("Saved.", style="green")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "4":
+            try:
+                safe_mode.set_limits(pause_between_matches_sec=int(
+                    _ask("Pause between matches (seconds)",
+                         default="300")))
+                _out("Saved. Note: this is a setting only — no hook "
+                     "into the BR worker match loop enforces the "
+                     "pause mid-run yet.", style="yellow")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "5":
+            try:
+                total = safe_mode.record_match_finished(int(
+                    _ask("Matches finished to record", default="1")))
+                _out(f"Recorded. Matches today: {total}.", style="green")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "6":
+            for name, value in guard["checks"]:
+                _out(f"  {name}: {value}", style="dim")
+            _pause()
+        elif pick == "7":
+            new = _ask("New guild ID (digits, 6-15)", default=guild)
+            try:
+                got = gojo_guild.set_guild(new)
+                _out(f"Guild set to {got['guild']}. Change it only "
+                     f"between runs — bots already in a guild stay "
+                     f"there.", style="green")
+                if got.get("note"):
+                    _out(got["note"], style="yellow")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "8":
+            uid = _ask("Bot UID to clear the ban for", default="")
+            _out("Cleared." if safe_mode.clear_ban(uid)
+                 else "No recorded ban for that UID.", style="green")
+            _pause()
+
+
 MENU = [
     ("1", "Guild Glory", "bots, like, join, play", _run_squad, False),
     ("2", "Like a profile", "sub menu", _like_submenu, True),
@@ -896,6 +1014,8 @@ MENU = [
      _schedule_report_submenu, True),
     ("11", "Friends, Guild & Likes", "members, targets, history",
      _friends_guild_likes_submenu, True),
+    ("12", "Safe Mode & Guild", "limits, guard, guild",
+     _safe_mode_guild_submenu, True),
 ]
 
 
@@ -906,7 +1026,7 @@ def main():
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
         choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-                        "10", "11"])
+                        "10", "11", "12"])
         if choice == "0":
             _out("Bye.", style="green")
             return

@@ -38,7 +38,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SCHEDULE_FILE = ROOT / "schedule.json"
-DEFAULT_GUILD = "3092262952"
+try:
+    from gojo_guild import DEFAULT_GUILD  # Step 13: one guild setting
+except Exception:
+    DEFAULT_GUILD = "3092262952"
 DEFAULT_REGION = "BD"
 DEFAULT_HOURS = 2
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]

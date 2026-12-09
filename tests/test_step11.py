@@ -173,9 +173,10 @@ def test_features_list_step11():
     assert items["Auto backup (local)"][0] == "In code"
     assert items["Backup upload to GitHub"][0] == "To build"
     summary = goodx_features.features_summary()
-    assert summary["total"] == 59
-    assert summary["counts"]["In code"] == 36
-    assert summary["counts"]["To build"] == 14
+    assert summary["total"] == 62  # Step 12: +3 entries; Step 13:
+    assert summary["counts"]["In code"] == 42  # safe mode +
+    assert summary["counts"]["To build"] == 11  # multi-guild moved
+    # from To build to In code (total unchanged by Step 13)
 
 
 def test_flask_features_and_live_step11():

@@ -52,6 +52,11 @@ from Crypto.Util.Padding import pad, unpad
 
 import gojo_storage
 import infoClan_pb2
+
+try:
+    from gojo_guild import DEFAULT_GUILD  # Step 13: one guild setting
+except Exception:
+    DEFAULT_GUILD = "3092262952"
 from gojo_secrets import AES_IV, AES_KEY
 
 
@@ -129,7 +134,7 @@ def try_parse(raw):
 
 async def main():
     ap = argparse.ArgumentParser(description="Probe ANIMEHUN glory live")
-    ap.add_argument("--guild", default="3092262952")
+    ap.add_argument("--guild", default=DEFAULT_GUILD)
     ap.add_argument("--uid", default=None)
     args = ap.parse_args()
 

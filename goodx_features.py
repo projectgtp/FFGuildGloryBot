@@ -62,8 +62,14 @@ SECTIONS = [
          "level or XP data comes back from the server, so no rank "
          "can be tracked honestly. Glory history is the only "
          "progress tracking that exists."),
-        ("Multi-guild support", TO_BUILD,
-         "One guild per run"),
+        ("Multi-guild support", IN_CODE,
+         "gojo_guild.py (Step 13): ONE guild at a time, but the id "
+         "is a single setting now — GOODX_GUILD_ID env, guild.json, "
+         "or the ANIMEHUN default — read by the menu, the runner, "
+         "the glory reader, the scheduler, the history and the "
+         "member list. Change it in menu option 12, between runs. "
+         "No live switching: bots join one guild per run. Never "
+         "proven live."),
         ("Guild members list", IN_CODE,
          "guild_members.py (Step 12): reads clan_history.json, the "
          "cache fetch_clan_info_live() fills from a live "
@@ -288,8 +294,18 @@ SECTIONS = [
          "and logs are never copied. Never proven live."),
         ("Backup upload to GitHub", TO_BUILD,
          "No code — backup.py is local only, it never uploads."),
-        ("Safe mode / ban guard", TO_BUILD,
-         "No code"),
+        ("Safe mode / ban guard", IN_CODE,
+         "safe_mode.py (Step 13): limits (max 8 matches/day, max "
+         "2h/run, 300s pause, 3 login failures), a launch gate in "
+         "termux_runner.py (refuses to start on a recorded ban, a "
+         "bot at the failure limit, or a reached match limit), and "
+         "a guard that reads only recorded signals — MajorLogin "
+         "ban_msg, login failures, matches recorded, saved guild "
+         "member list, run log. Menu option 12 shows it; /api/live "
+         "carries it. Honest limits: no ban endpoint exists, the "
+         "member parse is unverified, the pause and the match "
+         "limit have no mid-run hook in the BR worker yet. Never "
+         "proven live."),
     ]),
 ]
 
@@ -493,6 +509,19 @@ def build_live_snapshot():
             "days": sched.get("days"),
             "next_run": nxt.isoformat() if nxt else None,
         }
+    except Exception:
+        pass
+
+    # 2e. Safe mode + guild (Step 13) — file reads only, never
+    # a login. The guard reads recorded signals only.
+    try:
+        import gojo_guild
+        import safe_mode
+        snapshot["guild"] = {
+            "id": gojo_guild.get_guild(),
+            "name": gojo_guild.get_guild_name(),
+        }
+        snapshot["safe_mode"] = safe_mode.status_summary()
     except Exception:
         pass
 

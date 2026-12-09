@@ -111,6 +111,15 @@ import db
 import squad_runner
 
 
+def _guild_default():
+    """Step 13: the guild setting (gojo_guild.py), not a literal."""
+    try:
+        import gojo_guild
+        return gojo_guild.get_guild()
+    except Exception:
+        return "3092262952"
+
+
 def _fmt(seconds):
     seconds = max(0, int(seconds))
     h, rem = divmod(seconds, 3600)
@@ -253,7 +262,7 @@ async def _monitor(task_id, runner):
             now = time.time()
             if now - last_refresh >= 60:
                 last_refresh = now
-                guild_id = task.get("guild_id") or "3092262952"
+                guild_id = task.get("guild_id") or _guild_default()
                 asyncio.create_task(glory_live.refresh(str(guild_id)))
             total = glory_live.get_total()
         else:
@@ -339,6 +348,26 @@ def main():
 
     if args.hours <= 0:
         parser.error("--hours must be greater than 0")
+
+    # Step 13 safe mode: launch gate + run-length cap. The gate
+    # refuses to start on a recorded ban, a bot at the login
+    # failure limit, or a reached daily match limit. The cap only
+    # ever shortens a run, never extends it.
+    try:
+        import safe_mode
+        ok, why = safe_mode.can_start()
+        if not ok:
+            print(f"\nSafe mode stopped the launch: {why}",
+                  file=sys.stderr, flush=True)
+            raise SystemExit(1)
+        args.hours, capped = safe_mode.capped_hours(args.hours)
+        if capped:
+            print(f"Safe mode: run capped to "
+                  f"{args.hours}h (max hours per run).")
+    except SystemExit:
+        raise
+    except Exception:
+        pass  # safe mode must never break a launch by itself
 
     db.init_db()
     squad_runner.SQUAD_AUTO_STOP_SECONDS = int(args.hours * 3600)

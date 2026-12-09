@@ -30,6 +30,11 @@ sys.path.insert(0, str(ROOT))
 
 import probe_clan_glory as p
 
+try:
+    from gojo_guild import DEFAULT_GUILD  # Step 13: one guild setting
+except Exception:
+    DEFAULT_GUILD = "3092262952"
+
 
 def varint(b, i):
     r = 0
@@ -141,7 +146,7 @@ def bot_names():
 
 async def main():
     ap = argparse.ArgumentParser(description="Read live guild glory")
-    ap.add_argument("--guild", default="3092262952")
+    ap.add_argument("--guild", default=DEFAULT_GUILD)
     args = ap.parse_args()
 
     name, jwt, base_url = await p.login_first_bot(None)

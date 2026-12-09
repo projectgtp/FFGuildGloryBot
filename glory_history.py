@@ -37,7 +37,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 HISTORY_FILE = ROOT / "glory_history.json"
-DEFAULT_GUILD = "3092262952"
+try:
+    from gojo_guild import DEFAULT_GUILD  # Step 13: one guild setting
+except Exception:
+    DEFAULT_GUILD = "3092262952"
 
 
 def load_history():
