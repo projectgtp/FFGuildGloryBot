@@ -87,6 +87,11 @@ SECTIONS = [
         ("Lone Wolf launch from Hub", TO_BUILD,
          "Runner is menu-only; the dashboard launches BR squads only, "
          "no LW task path yet."),
+        ("Player-join decode with version (user code, Step 7)", IN_CODE,
+         "player_join.py decode_player_join — verified on the user's "
+         "supplied hex body: RedZedKing!! / 1.132.11, same UserID / "
+         "PlayerID as game.parse_player_join. Decoder only, never "
+         "proven live."),
         ("Create custom team", IN_CODE,
          "nggl_create_team in br_engine.py — needs a live session's "
          "key/iv, so no standalone menu launch (option 8 explains); "
@@ -146,6 +151,20 @@ SECTIONS = [
         ("Emote via code", IN_CODE,
          "ChooseEmote in equip.py — frozen packet, never proven live. "
          "Part of the equip workflow only, no separate call."),
+        ("Build / decode emote (user code, Step 7)", IN_CODE,
+         "emote.py build_emote / decode_emote — the user's own builder, "
+         "rebuilt on game.py varint helpers, round-trip verified here "
+         "(default EmotionID 909000001). Body only, no send step, "
+         "never proven live. NeedCheck defaults False."),
+        ("Moco mark (cmd 970, user code, Step 7)", IN_CODE,
+         "mark_buff.py build_mark_info — TarPlayID / MarkerType / "
+         "MarkFlag / ScannerMarkFlag. Body only, no serialize step, "
+         "not wired into a match, never proven live."),
+        ("Buff behavior (cmd 170, Buff 333, user code, Step 7)", IN_CODE,
+         "mark_buff.py build_buffbehavior — the user's example "
+         "(BuffBehaviorID 333, Life 3000.0, BuffData [988]). Body "
+         "only, no serialize step, not wired into a match, never "
+         "proven live."),
         ("Chat via code", PARTIAL,
          "Quick chat receive only (RUDP_QUICK_CHAT in br_engine.py) — bots follow the leader. No free-text send from Termux."),
         ("Friend request confirm", IN_CODE,
@@ -206,6 +225,16 @@ NOTES = [
     "resume / cast_homer_now / follow_leader now reach a running "
     "match; Stop squad still terminates the process. No shoot command "
     "exists in this channel by design.",
+    "User code (Step 7): the user's own snippets are saved verbatim in "
+    "user_code_2026-12-09.py. Integrated: player-join decode "
+    "(player_join.py), emote build/decode (emote.py), Moco mark cmd "
+    "970 + buff behavior cmd 170 (mark_buff.py) — all In code, never "
+    "proven live. Reference only: Gacha event 89 (Taiwan server, no "
+    "spin claim built) and the MajorLogin fields dict (our login code "
+    "was not replaced). The join-post body (build_join_post_body) was "
+    "compared, not adopted: IsEmulator=1, CountryCode DZ and GroupMode "
+    "3-for-CS do not match our BD UDP join path, and changing it "
+    "without evidence would be guessing.",
 ]
 
 # --- Live Bot View: take over ---

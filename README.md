@@ -984,3 +984,62 @@ Status: **In code, never proven on phone.** Phone test still
 needed: run a squad, open `/features`, send Pause / Resume /
 Cast Homer now / Follow leader, and check the worker log; and
 run menu option 7 with 1 account for a real Lone Wolf match.
+
+## Step 7 — The user's own code (2026-12-09)
+
+The user sent his own code in chat (2026-12-09 13:53 Dhaka): "I'm
+poor, but I can give you Some existing code — If something useful
+maybe". It is saved verbatim in `user_code_2026-12-09.py` — do NOT
+run that file as-is (it references `udptool` / `serialize_packet` /
+`struct` that are not imported in the snippet, redefines `var` /
+`zz` twice, and the MajorLogin dict at the end is cut off mid-dict).
+
+### Integrated (all In code, never proven live)
+
+- **Player-join decode** — `player_join.py` `decode_player_join()`
+  (dict) + `Reader`. The user's decoder reads the same three
+  fields as `game.parse_player_join` — verified on his supplied
+  hex body, both return UserID 12947882969, PlayerID 67108868,
+  NickName "RedZedKing!!" — and adds a `Version` heuristic (last
+  printable run in the body): "1.132.11". Decoder only.
+- **Emote build / decode** — `emote.py` `build_emote()` /
+  `decode_emote()`, rebuilt on `game.py` varint helpers (same wire
+  bytes; round-trip verified). Default EmotionID 909000001.
+  `NeedCheck` defaults False. Body only, no send step.
+- **Moco mark (cmd 970)** — `mark_buff.py` `build_mark_info()`
+  (TarPlayID / MarkerType / MarkFlag / ScannerMarkFlag). Body only.
+- **Buff behavior (cmd 170)** — `mark_buff.py`
+  `build_buffbehavior()`, user's example BuffBehaviorID 333,
+  Life 3000.0, BuffData [988]. Body only.
+
+The mark/buff builders return bodies only: the user's snippets
+wrap them with `serialize_packet(cmd, ..., tea_key, udp_mask)` from
+a session object this project does not have here (equivalents are
+`skilluse.build_packet` / `br_engine.build_packet`, async, needing
+a live key + layout). Nothing is wired into a live match loop.
+
+### Compared, not adopted — reference only
+
+- **Join-post body** (`build_join_post_body`): an HTTP ReqInfo join
+  body, a different join path from our UDP packet join. Differences
+  noted, not adopted: `IsEmulator: 1`, `CountryCode: "DZ"`,
+  `GroupMode: 3` for CS, `MatchMode: 1`. Our join path is BD /
+  UDP-based; changing it to match a DZ emulator body without
+  evidence would be guessing.
+- **Gacha event 89** (Taiwan server): FREE SPIN, Field3 5510,
+  bundles 710055024 Infernosaur / 710055025 Firesaur, token
+  801047536. Reference only — no spin claim was built, there is no
+  proven spin endpoint in the project.
+- **MajorLogin fields dict** (OPPO PHM110, Android 9, etc.):
+  reference only — our login code was not replaced with it.
+
+Features total is now 56 (7 Done, 29 In code, 2 Partial, 18 To
+build). The verbatim save `user_code_2026-12-09.py` does NOT parse
+(py_compile fails, IndentationError at the stray indented
+`url = f'{server_url}MajorLogin'` line) — that is expected: it is a
+verbatim fragment save, reference only, never imported. All
+integrated modules parse clean. Phone test still needed for every
+new piece: emote, mark,
+and buff bodies need a live match to prove the server accepts
+them; the player-join decoder only needs a real join packet, which
+a live run produces.
