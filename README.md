@@ -1240,3 +1240,68 @@ still needed: run a squad, pick up a weapon, press Fire now on
 the Hub, and check the worker log for the `[CMD] fire` line —
 then check in game whether a shot actually happened. No live
 server was run, no match/account code was run, nothing was pushed.
+
+## Step 11 — Scheduler + daily report + auto backup (2026-12-09)
+
+### Scheduler — scheduler.py, menu option 10
+A run-at-a-set-time scheduler, built for Termux. There was no
+scheduler code before — only the 24h auto-stop inside a run
+(`squad_runner.SQUAD_AUTO_STOP_SECONDS`, overridable with
+`--hours`). This module is a CHECKER + LAUNCHER, not a daemon:
+Termux kills background daemons, so a daemon would launch runs
+nobody is watching. `python scheduler.py --check` prints due /
+next run and starts nothing (run it each morning, or from
+Termux:Widget / Termux:Boot). `python scheduler.py --run`
+launches ONLY when due, in the foreground, through the EXISTING
+entry point (`python main.py --termux --region BD --guild
+3092262952 --hours <n>`) — no new match path. One run per day
+max (`last_run` in schedule.json). The runner still asks its
+one "Reuse saved bots?" question, so a scheduled launch is not
+fully unattended — this does not pretend otherwise. Times are
+the phone's local time. Menu option 10 sets / clears / checks
+the schedule.
+
+### Daily report — daily_report.py, menu option 10, /api/live
+One Markdown file per day in `daily_reports/report-YYYY-MM-DD.md`,
+built ONLY from numbers already recorded — nothing invented:
+glory total + change vs the previous recorded day
+(glory_history.py snapshots; no snapshot yet = "not recorded",
+never 0), matches played / finished / failed + rounds from the
+run log (glory_track.py parse_log). Likes are always "not
+recorded": no like-count read has ever landed in this project
+(like count read is PARTIAL), so no like number is guessed.
+The Hub Live Bot View shows the report line, and /api/live
+carries a `daily_report` key.
+
+### Auto backup — backup.py, menu option 10
+A timestamped LOCAL backup into `backups/backup-YYYYMMDD-HHMMSS/`
+of account_bd.json, like_pool.json, token_cache.json (AES-256-GCM
+encrypted — the key is in the env, never in the file),
+glory_history.json, character_choice.json, schedule.json and
+daily_reports/, with a sha256 manifest per file. Local only: it
+NEVER uploads anywhere (backup upload to GitHub stays To build).
+`.env`, gojo.db and logs are NEVER copied. Restore needs an
+explicit confirm=True and refuses a backup whose manifest is
+missing or whose files no longer match their sha256.
+
+### What is NOT built
+- No background daemon / no Termux cron — Termux does not run
+  one reliably, so the scheduler is a checker the user runs.
+- No fully unattended launch — the runner's reuse question is
+  still asked.
+- No GitHub backup upload — backup.py is local only.
+- No like numbers in the report — none have ever been recorded.
+
+Status: **In code, never proven on phone.** Verified: `ast.parse`
+on the touched files — 0 failures; `pytest` — **51 passed**
+(Step 11 + Step 9 + fire + takeover + commands + parse + proto
++ user-code suites); Flask test_client `GET /features` 200
+(mentions Scheduler, Daily report, Auto backup) and
+`GET /api/live` 200 (carries `daily_report` and `schedule`
+keys); menu option 10 under piped input draws and exits cleanly;
+`scheduler.py --check` prints "Due: False, next run: None" with
+no schedule set. No live server was run, no match/account code
+was run, nothing was pushed. Phone test still needed: set a
+time in menu option 10, build a daily report after a live glory
+read, run a backup, and check the Hub shows the report and
+schedule lines.

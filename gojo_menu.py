@@ -18,6 +18,8 @@ Menu:
        unproven on phone)
     9. Character & Glory (Homer only — other characters and pets
        have no code; glory history from the live reader)
+    10. Scheduler, Report & Backup (daily run time, daily report,
+        local backup — no upload, no secrets)
     0. Exit
 
 Looks: uses Rich (colors, panels, lines) when installed
@@ -440,6 +442,131 @@ def _character_glory_submenu():
             _pause()
 
 
+def _schedule_report_submenu():
+    """Scheduler, Report & Backup — Step 11. Nothing invented.
+
+    Scheduler: scheduler.py reads schedule.json. --check only
+    reports; --run launches the EXISTING entry point (main.py
+    --termux) only when due, one run per day max. No background
+    daemon — Termux kills those — and the runner still asks its
+    one 'Reuse saved bots?' question, so a scheduled launch is
+    not fully unattended.
+    Daily report: daily_report.py builds one Markdown file per
+    day from recorded numbers only (glory_history snapshots,
+    run-log match counts); likes are 'not recorded' — no
+    like-count read has ever landed.
+    Backup: backup.py copies the account / token / glory files
+    to a timestamped local folder with a sha256 manifest. Local
+    only, never uploads; .env, gojo.db and logs are never copied.
+    Restore needs an explicit confirm and refuses a tampered
+    backup.
+    """
+    while True:
+        _clear()
+        _rule("Scheduler, Report & Backup", style="cyan")
+        try:
+            import backup as backup_mod
+            import daily_report
+            import scheduler
+            sched = scheduler.load_schedule()
+            nxt = scheduler.next_run()
+            summary = daily_report.report_summary()
+            backups = backup_mod.list_backups()
+        except Exception as e:
+            _out(f"Could not load: {type(e).__name__}: {e}", style="red")
+            _pause()
+            return
+        if sched.get("enabled"):
+            _out(f"Schedule: [bold]{sched.get('time')}[/bold] "
+                 f"{sched.get('days')} ({sched.get('hours')}h, "
+                 f"{sched.get('region')} {sched.get('guild')}) — "
+                 f"next run "
+                 f"{nxt.strftime('%Y-%m-%d %H:%M') if nxt else 'none'}",
+                 style="green")
+        else:
+            _out("Schedule: off — no daily run set.", style="dim")
+        _out(f"Daily report {summary['date']}: {summary['glory']} — "
+             f"{summary['matches']}"
+             + (" (saved)" if summary["saved"] else " (not saved yet)"),
+             style="dim")
+        _out(f"Backups: [bold]{len(backups)}[/bold]"
+             + (f" — latest {backups[0]}" if backups else " — none yet."),
+             style="dim")
+        _show_menu("Scheduler, Report & Backup", [
+            ("1", "Set daily run time", "e.g. 08:00, daily"),
+            ("2", "Turn schedule off", ""),
+            ("3", "Check if a run is due now", "starts nothing"),
+            ("4", "Build today's daily report", "saves a file"),
+            ("5", "Show today's daily report", ""),
+            ("6", "Backup now", "local only, no upload"),
+            ("7", "List backups", ""),
+            ("0", "Back", ""),
+        ])
+        pick = _pick(["0", "1", "2", "3", "4", "5", "6", "7"])
+        if pick == "0":
+            return
+        if pick == "1":
+            when = _ask("Run time (HH:MM, e.g. 08:00)", "08:00")
+            days = _ask("Days (daily, or Mon,Wed,Fri)", "daily")
+            hours = _ask("Run length in hours", "2")
+            try:
+                days_v = days if days.strip().lower() == "daily" \
+                    else [d.strip() for d in days.split(",")]
+                saved = scheduler.set_schedule(
+                    when, days=days_v, hours=float(hours))
+                _out(f"Saved: {saved['time']} {saved['days']} "
+                     f"({saved['hours']}h). Run "
+                     f"'python scheduler.py --check' each morning, "
+                     f"or use Termux:Widget — no background daemon.",
+                     style="green")
+            except ValueError as e:
+                _out(f"Not saved: {e}", style="red")
+            _pause()
+        elif pick == "2":
+            scheduler.clear_schedule()
+            _out("Schedule off.", style="green")
+            _pause()
+        elif pick == "3":
+            due = scheduler.is_due()
+            _out(f"Due now: {'yes' if due else 'no'} — "
+                 f"next run "
+                 f"{nxt.strftime('%Y-%m-%d %H:%M') if nxt else 'none'}. "
+                 f"Nothing was started.",
+                 style="green" if due else "dim")
+            _pause()
+        elif pick == "4":
+            report, path = daily_report.save_daily_report()
+            _out(f"Saved {path.name}: {summary['glory']} — "
+                 f"{summary['matches']}.", style="green")
+            _pause()
+        elif pick == "5":
+            text = daily_report.load_daily_report()
+            if text is None:
+                _out("No report saved for today yet — build one "
+                     "(option 4) first.", style="yellow")
+            else:
+                for line in text.splitlines():
+                    _out(line, style="dim")
+            _pause()
+        elif pick == "6":
+            result = backup_mod.backup_now()
+            _out(f"Backup {result['dir']}: copied "
+                 f"{len(result['files'])} file(s)"
+                 + (f", missing: {', '.join(result['missing'])}"
+                    if result["missing"] else "")
+                 + ". Local only — nothing was uploaded.",
+                 style="green")
+            _pause()
+        elif pick == "7":
+            if not backups:
+                _out("No backups yet — run option 6 first.",
+                     style="yellow")
+            else:
+                for name in backups[:10]:
+                    _out(f"  {name}", style="dim")
+            _pause()
+
+
 def _like_submenu():
     while True:
         _clear()
@@ -664,6 +791,8 @@ MENU = [
     ("8", "Dress Up & Social", "equip, bio", _dressup_submenu, True),
     ("9", "Character & Glory", "Homer only, glory history",
      _character_glory_submenu, True),
+    ("10", "Scheduler, Report & Backup", "daily run, report, backup",
+     _schedule_report_submenu, True),
 ]
 
 
@@ -673,7 +802,8 @@ def main():
         _banner()
         _show_menu("GOODx v8", [(k, n, d) for k, n, d, _f, _s in MENU] +
                    [("0", "Exit", "")])
-        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
+        choice = _pick(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                        "10"])
         if choice == "0":
             _out("Bye.", style="green")
             return

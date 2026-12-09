@@ -117,8 +117,13 @@ SECTIONS = [
         ("Join custom team by code", IN_CODE,
          "br_join_team_pkt in br_engine.py — team-code join is how the proven 4-bot squad joins; "
          "standalone launch needs a live session's key/iv, so option 8 explains instead"),
-        ("Match scheduler (run at a set time)", TO_BUILD,
-         "No code"),
+        ("Match scheduler (run at a set time)", IN_CODE,
+         "scheduler.py (Step 11): set a daily time in schedule.json; "
+         "--check prints due / next run, --run launches the EXISTING "
+         "entry point (main.py --termux, BD, guild 3092262952) only "
+         "when due, one run per day max. No background daemon — "
+         "Termux kills those; the runner still asks its one "
+         "'Reuse saved bots?' question. Never proven live."),
         ("Craftland / TDM / event modes", TO_BUILD,
          "No code"),
     ]),
@@ -234,10 +239,23 @@ SECTIONS = [
          "NOT decrypted (TEA key not in the capture), and the tick is "
          "the worker's local elapsed-ms tick, not server-anchored — "
          "a phone test is what proves the server accepts it."),
-        ("Daily report", TO_BUILD,
-         "No code"),
-        ("Auto backup to GitHub", TO_BUILD,
-         "No code"),
+        ("Daily report", IN_CODE,
+         "daily_report.py (Step 11): one Markdown file per day in "
+         "daily_reports/ — glory total + change vs the previous "
+         "recorded day (glory_history.py), matches from the run log "
+         "(glory_track.py). Likes are always 'not recorded': no "
+         "like-count read has ever landed. Nothing is invented. "
+         "Shown on /api/live. Never proven live."),
+        ("Auto backup (local)", IN_CODE,
+         "backup.py (Step 11): timestamped local copy of "
+         "account_bd.json, like_pool.json, token_cache.json "
+         "(encrypted), glory_history.json, character_choice.json, "
+         "schedule.json and daily_reports/ into backups/, with a "
+         "sha256 manifest. Restore needs confirm=True and refuses "
+         "a tampered backup. Never uploads anywhere; .env, gojo.db "
+         "and logs are never copied. Never proven live."),
+        ("Backup upload to GitHub", TO_BUILD,
+         "No code — backup.py is local only, it never uploads."),
         ("Safe mode / ban guard", TO_BUILD,
          "No code"),
     ]),
@@ -350,6 +368,10 @@ def build_live_snapshot():
         "video_feed": None,
         "glory_history": {"days": 0, "first": None, "last": None,
                           "change": None, "snapshots": []},
+        "daily_report": {"date": None, "glory": "not recorded",
+                         "matches": "not recorded", "saved": False},
+        "schedule": {"enabled": False, "time": None, "days": None,
+                     "next_run": None},
         "note": "No live video feed or live game screen exists in this project. "
                 "This is the bot's own status: telemetry, last glory read, and the last run log.",
     }
@@ -402,6 +424,28 @@ def build_live_snapshot():
     try:
         import glory_history
         snapshot["glory_history"] = glory_history.history_summary()
+    except Exception:
+        pass
+
+    # 2c. Daily report + schedule (Step 11) — file reads only,
+    # never triggers a login or a run. The report summary is
+    # built from recorded numbers only; the schedule shows the
+    # next run from schedule.json, or off when none is set.
+    try:
+        import daily_report
+        snapshot["daily_report"] = daily_report.report_summary()
+    except Exception:
+        pass
+    try:
+        import scheduler
+        sched = scheduler.load_schedule()
+        nxt = scheduler.next_run()
+        snapshot["schedule"] = {
+            "enabled": bool(sched.get("enabled")),
+            "time": sched.get("time"),
+            "days": sched.get("days"),
+            "next_run": nxt.isoformat() if nxt else None,
+        }
     except Exception:
         pass
 
@@ -597,6 +641,11 @@ async function loadLive(){
     var gh=d.glory_history||{};
     if(gh.days){h+='Glory history: '+gh.days+' day(s), '+esc(gh.first.total)+' ('+esc(gh.first.date)+') to '+esc(gh.last.total)+' ('+esc(gh.last.date)+'), change '+esc(gh.change)+'<br>';}
     else{h+='Glory history: none recorded yet.<br>';}
+    var dr=d.daily_report||{};
+    if(dr.date){h+='Daily report '+esc(dr.date)+': '+esc(dr.glory)+' - '+esc(dr.matches)+(dr.saved?' (saved)':' (not saved yet)')+'<br>';}
+    var sc=d.schedule||{};
+    if(sc.enabled){h+='Scheduled run: '+esc(sc.time)+' '+(sc.days==='daily'?'daily':(sc.days||[]).join(','))+' - next '+esc(sc.next_run||'none')+'<br>';}
+    else{h+='Scheduled run: off.<br>';}
     if(d.running_tasks&&d.running_tasks.length){
       d.running_tasks.forEach(function(t){
         h+='Task '+esc(t.task_id)+' - '+esc(t.guild_name||t.guild_id||'')+' - Round '+esc(t.round)+' - '+esc(t.last_log||'')+' ';
