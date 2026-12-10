@@ -1041,7 +1041,7 @@ async def _run_stacked_br_pipeline(task_id, region, guild_id, guild_name, squad_
         match_before_glory = last_glory_total
 
         # ---- Spawn the stacked worker (one per auth window) ----
-        _worker_env = br_worker_env(_zx_pace, _zx_max, True)
+        _worker_env = br_worker_env(zx_pace, zx_max, True)
         payload = {
             "accounts": authenticated[:4],
             "match_mode": "BR",

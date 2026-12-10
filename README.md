@@ -2742,6 +2742,30 @@ What was built (`br_engine.py`, `br_worker.py`, `squad_runner.py`,
   code, 2 Partial, 11 To build** (+1 In code: concurrent match
   stacking).
 
+**Step 21 fix — phone-found NameError (2026-12-10 23:42).** The
+first phone run after the env fix died before any match:
+`NameError: name '_zx_pace' is not defined` at
+`squad_runner.py:1044`, inside `_run_stacked_br_pipeline` — the
+worker-spawn line used `execute_squad_pipeline`'s locals
+(`_zx_pace`/`_zx_max`) instead of this function's own parameters
+(`zx_pace`/`zx_max`). One line fixed:
+`br_worker_env(_zx_pace, _zx_max, True)` →
+`br_worker_env(zx_pace, zx_max, True)`. Pyflakes over the whole
+project confirmed these were the ONLY undefined names anywhere.
+Regression test added (`test_stacked_pipeline_spawns_worker_with
+_resolved_env`): drives the real pipeline with a fake worker that
+exits at once, asserts the worker spawns with `GOODX_ZX_MAX=1` /
+`GOODX_ZX_STACK=1` and the run stops after 3 worker lifetimes
+without a match. The test FAILS with the bug put back in (proved
+by revert-check) and passes with the fix. Full suite after the
+fix: **680 passed, 0 failed** (21 Step 21 tests). The failed run
+refunded its 1 Point. The red `[Gen] MajorLogin response could
+not be decoded` / `Stopped at MajorLogin` lines during bot
+generation are non-fatal noise — all 4 accounts were still
+created. Note: this run's 4 guild joins returned HTTP 400 (the
+23:23 run's were 200 OK) — likely the guild is full at 35/35;
+check the member count in-game if joins 400 again.
+
 Honest limits — read before running it.
 - NOT phone-tested. Whether the server accepts a second team
   formation while a match is live is UNPROVEN until a phone run.

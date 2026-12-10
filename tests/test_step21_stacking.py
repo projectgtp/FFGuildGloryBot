@@ -553,3 +553,82 @@ def test_hub_has_zx_stack_checkbox_and_badge():
     assert 'id="squad-zx-stack"' in html
     assert "zx_stack" in html
     assert "ZX STACK" in html
+
+
+# --- 21. Phone-found fix (2026-12-10 23:42): the stacked pipeline
+# crashed at its first worker spawn with NameError: name '_zx_pace'
+# is not defined. The spawn line used execute_squad_pipeline's
+# locals (_zx_pace/_zx_max) instead of this function's own
+# parameters (zx_pace/zx_max). The 23:41 phone run died on it before
+# any match (1 Point refunded). This test drives the real pipeline
+# with a fake worker that exits at once, so the spawn line must run
+# cleanly three times (anti-spin stops the run after 3 worker
+# lifetimes without a match). ---
+
+class _FakeStackStdin:
+    def __init__(self):
+        self.written = []
+
+    def write(self, data):
+        self.written.append(data)
+
+    async def drain(self):
+        return None
+
+    def close(self):
+        return None
+
+
+class _FakeStackStdout:
+    async def readline(self):
+        return b""  # EOF at once: worker exits without a match
+
+
+class _FakeStackProc:
+    def __init__(self):
+        self.stdin = _FakeStackStdin()
+        self.stdout = _FakeStackStdout()
+
+    async def wait(self):
+        return 0
+
+
+def test_stacked_pipeline_spawns_worker_with_resolved_env(
+        tmp_path, monkeypatch, usage_file):
+    """Regression for the 23:42 phone crash: _run_stacked_br_pipeline
+    must build the worker env from its own zx_pace/zx_max parameters
+    (not the caller's _zx_* locals) and spawn the worker."""
+    _use_tmp_db(tmp_path, monkeypatch)
+    user = db.create_user("stack-fix", "password123", initial_tokens=5)
+    task = db.create_squad_task(user["id"], "BD", 3092262952,
+                                "ANIMEHUN", "BR")
+    task_id = task["id"]
+    accounts = [
+        {"uid": "85514879%d" % i, "name": "Goodx_T%d" % i,
+         "password": "x"}
+        for i in range(61, 65)
+    ]
+
+    async def _fake_auth(acc, tid, reasons, slot=0):
+        return dict(acc)
+
+    monkeypatch.setattr(squad_runner, "_auth_one_account", _fake_auth)
+    spawned_envs = []
+
+    async def _fake_spawn(*args, **kwargs):
+        spawned_envs.append(kwargs.get("env") or {})
+        return _FakeStackProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+    deadline = time.time() + 3600
+    # Must not raise NameError (the phone crash).
+    asyncio.run(squad_runner._run_stacked_br_pipeline(
+        task_id, "BD", 3092262952, "ANIMEHUN", deadline,
+        fast_mode=False, zx_pace=False, zx_max=True, accounts=accounts))
+    assert spawned_envs, "no stacked worker was spawned"
+    assert spawned_envs[0].get("GOODX_ZX_MAX") == "1"
+    assert spawned_envs[0].get("GOODX_ZX_STACK") == "1"
+    assert spawned_envs[0].get("GOODX_ZX_PACE") == "0"
+    final = db.get_squad_task(task_id)
+    assert final["status"] == "failed"
+    assert "3 times in a row" in (final.get("log_message") or "")

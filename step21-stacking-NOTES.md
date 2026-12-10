@@ -273,3 +273,31 @@ here.
 - Push ONLY on the user's word, then verify the GitHub head and
   update the sync record, as usual. Do NOT push from this build
   step.
+
+## Fix — phone-found NameError (2026-12-10 23:42)
+
+First phone run after the env fix (23:41, 4 fresh bots,
+likes 4/4 OK, joins HTTP 400) died before any match:
+
+```
+File ".../squad_runner.py", line 1644, in execute_squad_pipeline
+    await _run_stacked_br_pipeline(...)
+File ".../squad_runner.py", line 1044, in _run_stacked_br_pipeline
+    _worker_env = br_worker_env(_zx_pace, _zx_max, True)
+NameError: name '_zx_pace' is not defined.
+```
+
+Cause: the spawn line used `execute_squad_pipeline`'s locals
+(`_zx_pace`/`_zx_max`) instead of this function's own parameters
+(`zx_pace`/`zx_max`). One-line fix: `br_worker_env(zx_pace,
+zx_max, True)`. Pyflakes over the whole project confirmed these
+were the ONLY undefined names anywhere (the rest is unused-import
+noise). Regression test
+`test_stacked_pipeline_spawns_worker_with_resolved_env` drives the
+real pipeline with a fake worker that exits at once and asserts
+the spawn env has `GOODX_ZX_MAX=1` / `GOODX_ZX_STACK=1` — it
+FAILS with the bug put back in (revert-checked) and passes with
+the fix. Full suite after fix: 680 passed. The failed run
+refunded its 1 Point. The red `[Gen] MajorLogin ... could not be
+decoded` lines during generation are non-fatal — all 4 accounts
+were still created.

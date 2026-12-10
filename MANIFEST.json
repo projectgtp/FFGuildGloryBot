@@ -49,9 +49,9 @@
   },
   {
     "file": "README.md",
-    "lines": 2767,
-    "bytes": 157096,
-    "sha256": "86bb1e855c8bafe427e5c718c13531e6c4a86d1ddbf7eded51fc72a986061e23"
+    "lines": 2791,
+    "bytes": 158478,
+    "sha256": "d44bbb041b8b180e7c099868075e7b752b698006d18474fb0a3901f88feb6626"
   },
   {
     "file": "app.py",
@@ -680,8 +680,8 @@
   {
     "file": "squad_runner.py",
     "lines": 2444,
-    "bytes": 116642,
-    "sha256": "be341c0d090d3c3bcd1e0a9d428061216da64f8f3a4639e8bced6a843d4503f5"
+    "bytes": 116640,
+    "sha256": "13badbeea8024cb91f9044c6b709bf8980973947251a897ba261fcaf24efc613"
   },
   {
     "file": "static/index.html",
@@ -703,9 +703,9 @@
   },
   {
     "file": "step21-stacking-NOTES.md",
-    "lines": 275,
-    "bytes": 14552,
-    "sha256": "905d771caaa1850e171a8384e1b372820366db669bd82f1ead95cfb6b9397cd3"
+    "lines": 303,
+    "bytes": 15804,
+    "sha256": "c8a2eeee9f7188a4f6743b5e13efcea9ecfd09b7c2ed4f15e0f4dc027b65782e"
   },
   {
     "file": "termux_runner.py",
@@ -991,9 +991,9 @@
   },
   {
     "file": "tests/test_step21_stacking.py",
-    "lines": 555,
-    "bytes": 22192,
-    "sha256": "dcbb237ac979f2302f1ad78e8ef5e0dd8c5f08b9743dbec1dbc7c3cdcd8805db"
+    "lines": 634,
+    "bytes": 24972,
+    "sha256": "70637eadf59c09c24a129623fadedfae10272aead4cf422fef344747de9a21c5"
   },
   {
     "file": "tests/test_step9.py",
@@ -1125,6 +1125,6 @@
     "file": "MANIFEST.json",
     "lines": 1124,
     "bytes": 30536,
-    "sha256": "19ad74f09606e354f08fdf23e94005b451accad38d9d55d77bbe5ed075d23017"
+    "sha256": "fb062e66e419d12cd0a7e79151f4f78f9ea782675291b669aa1be8078bb5692c"
   }
 ]
